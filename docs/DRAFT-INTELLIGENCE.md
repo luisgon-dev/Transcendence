@@ -82,6 +82,8 @@ itemPath and runeSelections query parameters. It reports:
 
 - Build Lab's existing now-vs-before item and rune decision estimates, their weighted samples,
   gold adjustment, rank scope and documented fallback scope, preserving conditioning paths.
+  The draft endpoint reads only the requested decision section and omits the standalone
+  Build Lab recommendation summary; it does not read or request unrelated matchup snapshots.
 - Rank- and region-scoped complete builds using the existing bounded publication service.
   Preparing and unavailable scopes are explicit, not computed on an unbounded read path.
 - Relevant item choices among sample-supported alternatives, based on patch item tags and

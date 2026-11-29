@@ -14,6 +14,7 @@ public sealed record CoachingRefreshResult(int Matches, int FactRows, int Benchm
 public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<CoachingOptions> options,
     ILogger<CoachingFactMaterializer> logger)
 {
+    internal const int SourceSliceSize = 8;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private bool UsesPostgres => db.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
 
@@ -32,33 +33,39 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         var factsWritten = 0;
         var benchmarkCount = 0;
         db.Database.SetCommandTimeout(Math.Clamp(policy.CommandTimeoutSeconds, 5, 120));
+        async Task<bool> WithinFactBudgetAsync() => run.Elapsed.TotalSeconds < maxRunSeconds * .65 &&
+            await WithinWalBudgetAsync(initialWal, ct);
         try
         {
             for (var batch = 0; batch < Math.Clamp(policy.MaxDiscoveryPagesPerRun, 2, 200) &&
                  matched < maximumMatches && run.Elapsed.TotalSeconds < maxRunSeconds * .65; batch++)
             {
-                if (!await WithinWalBudgetAsync(initialWal, ct)) break;
+                if (!await WithinFactBudgetAsync()) break;
                 if (batch == 0)
                 {
                     var frozen = await LoadFrozenCandidatesAsync(Math.Min(batchSize, maximumMatches - matched), ct);
                     if (frozen.Count > 0)
                     {
-                        factsWritten += await MaterializeBatchAsync(frozen, ct);
-                        matched += frozen.Count;
-                        await PaceAsync(policy, ct);
+                        var progress = await MaterializeSlicesAsync(frozen, WithinFactBudgetAsync, ct);
+                        factsWritten += progress.Facts;
+                        matched += progress.Matches;
+                        if (progress.Matches < frozen.Count) break;
                     }
-                    if (matched >= maximumMatches) break;
+                    if (matched >= maximumMatches || !await WithinFactBudgetAsync()) break;
                 }
                 var page = await LoadCandidatesAsync(Math.Min(batchSize, maximumMatches - matched),
                     newestFirst: batch % 2 == 0, ct);
-                if (page.Candidates.Count > 0)
+                var committed = await MaterializeSlicesAsync(page.Candidates, WithinFactBudgetAsync, ct);
+                factsWritten += committed.Facts;
+                matched += committed.Matches;
+                if (page.AdvanceSweep)
                 {
-                    factsWritten += await MaterializeBatchAsync(page.Candidates, ct);
-                    matched += page.Candidates.Count;
+                    if (committed.Matches == page.Candidates.Count) await AdvanceCursorAsync(page.LastScanned, ct);
+                    else if (committed.Matches > 0) await AdvanceCursorAsync(page.Candidates[committed.Matches - 1], ct);
                 }
-                if (page.AdvanceSweep) await AdvanceCursorAsync(page.LastScanned, ct);
+                if (committed.Matches < page.Candidates.Count) break;
                 if (page.AdvanceSweep && page.LastScanned is null) break;
-                await PaceAsync(policy, ct);
+                if (committed.Matches == 0) await PaceAsync(policy, ct);
             }
 
             while (benchmarkCount < maximumScopes && run.Elapsed.TotalSeconds < maxRunSeconds &&
@@ -80,22 +87,38 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         return new CoachingRefreshResult(matched, factsWritten, benchmarkCount);
     }
 
+    private async Task<(int Matches, int Facts)> MaterializeSlicesAsync(IReadOnlyList<Match> candidates,
+        Func<Task<bool>> withinBudget, CancellationToken ct)
+    {
+        var matches = 0;
+        var facts = 0;
+        foreach (var slice in candidates.Chunk(SourceSliceSize))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!await withinBudget()) break;
+            facts += await MaterializeBatchAsync(slice, ct);
+            matches += slice.Length;
+            await PaceAsync(options.Value, ct);
+        }
+        return (matches, facts);
+    }
+
     private Task<List<Match>> LoadFrozenCandidatesAsync(int take, CancellationToken ct) =>
         (from entry in db.MatchArchiveEntries.AsNoTracking()
-            join match in db.Matches.AsNoTracking() on entry.MatchId equals match.Id
+            join match in db.Matches.IgnoreQueryFilters().AsNoTracking() on entry.MatchId equals match.Id
             where match.Status == FetchStatus.Success && match.Duration >= CoachingFactBuilder.MinimumDurationSeconds &&
                   (match.QueueId == 420 || (match.QueueId == 0 && match.QueueType == "420")) && match.Patch != null && match.Patch != "" &&
                   !db.Set<CoachingMatchMaterialization>().Any(l => l.MatchId == match.Id &&
                       l.Version >= CoachingFactBuilder.FactVersion &&
                       (match.FetchedAt == null || l.MaterializedAtUtc >= match.FetchedAt) &&
-                      !db.MatchTimelineFetchStates.Any(s => s.MatchId == match.Id && s.LastSuccessAtUtc != null &&
+                      !db.MatchTimelineFetchStates.IgnoreQueryFilters().Any(s => s.MatchId == match.Id && s.LastSuccessAtUtc != null &&
                           (l.SourceTimelineSuccessAtUtc == null || l.SourceTimelineSuccessAtUtc < s.LastSuccessAtUtc)) &&
                       (l.TimelineCapturedAtUtc == null
                           ? !db.Set<CoachingTimelinePayload>().Any(p => p.MatchId == match.Id)
                           : db.Set<CoachingTimelinePayload>().Any(p => p.MatchId == match.Id && p.CapturedAtUtc == l.TimelineCapturedAtUtc)) &&
                       db.Set<CoachingMatchFact>().Count(f => f.MatchId == match.Id) ==
-                          db.MatchParticipants.Where(p => p.MatchId == match.Id).Select(p => p.SummonerId).Distinct().Count() &&
-                      !db.MatchParticipants.Any(p => p.MatchId == match.Id && !db.Set<CoachingMatchFact>()
+                          db.MatchParticipants.IgnoreQueryFilters().Where(p => p.MatchId == match.Id).Select(p => p.SummonerId).Distinct().Count() &&
+                      !db.MatchParticipants.IgnoreQueryFilters().Any(p => p.MatchId == match.Id && !db.Set<CoachingMatchFact>()
                           .Any(f => f.MatchId == match.Id && f.SummonerId == p.SummonerId)))
             orderby match.MatchDate, match.Id
             select match).Take(take).ToListAsync(ct);
@@ -116,13 +139,14 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         var ids = rawPage.Where(m => m.Status == FetchStatus.Success && m.Duration >= CoachingFactBuilder.MinimumDurationSeconds &&
             (m.QueueId == 420 || (m.QueueId == 0 && m.QueueType == "420")) && !string.IsNullOrEmpty(m.Patch))
             .Select(m => m.Id).ToArray();
+        if (ids.Length == 0) return new([], !newestFirst, rawPage[^1]);
         var ledger = await db.Set<CoachingMatchMaterialization>().AsNoTracking().Where(l => ids.Contains(l.MatchId))
             .ToDictionaryAsync(l => l.MatchId, ct);
         var timeline = await db.MatchTimelineFetchStates.IgnoreQueryFilters().AsNoTracking().Where(s => ids.Contains(s.MatchId))
             .Select(s => new { s.MatchId, s.LastSuccessAtUtc }).ToDictionaryAsync(s => s.MatchId, s => s.LastSuccessAtUtc, ct);
         var payload = await db.Set<CoachingTimelinePayload>().AsNoTracking().Where(p => ids.Contains(p.MatchId))
             .Select(p => new { p.MatchId, p.CapturedAtUtc }).ToDictionaryAsync(p => p.MatchId, p => p.CapturedAtUtc, ct);
-        var sourceRoster = (await db.MatchParticipants.AsNoTracking().Where(p => ids.Contains(p.MatchId))
+        var sourceRoster = (await db.MatchParticipants.IgnoreQueryFilters().AsNoTracking().Where(p => ids.Contains(p.MatchId))
             .Select(p => new { p.MatchId, p.SummonerId }).Distinct().ToListAsync(ct)).ToLookup(p => p.MatchId, p => p.SummonerId);
         var factRoster = (await db.Set<CoachingMatchFact>().AsNoTracking().Where(f => ids.Contains(f.MatchId))
             .Select(f => new { f.MatchId, f.SummonerId }).ToListAsync(ct)).ToLookup(f => f.MatchId, f => f.SummonerId);
@@ -162,24 +186,27 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
 
     internal async Task<int> MaterializeBatchAsync(IReadOnlyCollection<Match> matches, CancellationToken ct)
     {
-        var matchIds = matches.Select(m => m.Id).ToArray();
+        var matchIds = matches.Select(m => m.Id).Distinct().ToArray();
+        if (matchIds.Length == 0) return 0;
         var now = DateTime.UtcNow;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        matches = await db.Matches.AsNoTracking().Where(m => matchIds.Contains(m.Id) && m.Status == FetchStatus.Success).ToListAsync(ct);
+        matches = await db.Matches.IgnoreQueryFilters().AsNoTracking().Where(m => matchIds.Contains(m.Id) &&
+            m.Status == FetchStatus.Success && m.Duration >= CoachingFactBuilder.MinimumDurationSeconds &&
+            (m.QueueId == 420 || (m.QueueId == 0 && m.QueueType == "420")) && m.Patch != null && m.Patch != "").ToListAsync(ct);
         matchIds = matches.Select(m => m.Id).ToArray();
+        if (matchIds.Length == 0) return 0;
         var matchById = matches.ToDictionary(m => m.Id);
-        var states = await db.MatchTimelineFetchStates.AsNoTracking().Where(x => matchIds.Contains(x.MatchId))
+        var states = await db.MatchTimelineFetchStates.IgnoreQueryFilters().AsNoTracking().Where(x => matchIds.Contains(x.MatchId))
             .ToDictionaryAsync(x => x.MatchId, ct);
-        var participants = await db.MatchParticipants.AsNoTracking().Where(p => matchIds.Contains(p.MatchId)).ToListAsync(ct);
+        var participants = await db.MatchParticipants.IgnoreQueryFilters().AsNoTracking().Where(p => matchIds.Contains(p.MatchId)).ToListAsync(ct);
         var participantsByMatch = participants.ToLookup(p => p.MatchId);
         var payloads = await db.Set<CoachingTimelinePayload>().AsNoTracking().Where(x => matchIds.Contains(x.MatchId))
             .ToDictionaryAsync(x => x.MatchId, ct);
         var needsFallback = matchIds.Where(id => !payloads.TryGetValue(id, out var payload) ||
             (states.GetValueOrDefault(id)?.LastSuccessAtUtc is { } renewed && renewed > payload.CapturedAtUtc)).ToArray();
-        var frames = await db.MatchParticipantTimelineSnapshots.AsNoTracking().Where(x => needsFallback.Contains(x.MatchId)).ToListAsync(ct);
-        var purchases = await db.MatchParticipantItemPurchases.AsNoTracking().Where(x => needsFallback.Contains(x.MatchId)).ToListAsync(ct);
-        var framesByMatch = frames.ToLookup(x => x.MatchId);
-        var purchasesByMatch = purchases.ToLookup(x => x.MatchId);
+        var fallback = await ReadTimelineFallbackAsync(needsFallback, ct);
+        var framesByMatch = fallback.Frames.ToLookup(x => x.MatchId);
+        var purchasesByMatch = fallback.Purchases.ToLookup(x => x.MatchId);
 
         var requests = participants.Where(p => matchById[p.MatchId].MatchDate is >= 0 and <= 253402300799999L)
             .Select(p => new RankObservationRequest(p.Id, p.SummonerId,
@@ -200,12 +227,9 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
                 catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException)
                 {
                     logger.LogError(ex, "Unreadable coaching timeline for {MatchId}", match.MatchId);
-                    var recoverableFrames = await db.MatchParticipantTimelineSnapshots.AsNoTracking()
-                        .Where(f => f.MatchId == match.Id).ToListAsync(ct);
-                    var recoverablePurchases = await db.MatchParticipantItemPurchases.AsNoTracking()
-                        .Where(p => p.MatchId == match.Id).ToListAsync(ct);
-                    if (recoverableFrames.Count == 0 && recoverablePurchases.Count == 0) continue;
-                    timeline = CoachingTimelineCodec.Reconstruct(recoverableFrames, recoverablePurchases,
+                    var recoverable = await ReadTimelineFallbackAsync([match.Id], ct);
+                    if (recoverable.Frames.Count == 0 && recoverable.Purchases.Count == 0) continue;
+                    timeline = CoachingTimelineCodec.Reconstruct(recoverable.Frames, recoverable.Purchases,
                         state is { Status: MatchTimelineFetchStatus.Success, SchemaVersion: >= 1 });
                     var repaired = CoachingTimelineCodec.CreatePayload(match.Id, CoachingTimelineCodec.ReconstructedCaptureVersion,
                         DateTime.UtcNow, timeline);
@@ -271,6 +295,36 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         await tx.CommitAsync(ct);
         db.ChangeTracker.Clear();
         return newFacts.Count;
+    }
+
+    private async Task<(List<MatchParticipantTimelineSnapshot> Frames, List<MatchParticipantItemPurchase> Purchases)>
+        ReadTimelineFallbackAsync(IReadOnlyCollection<Guid> eligibleMatchIds, CancellationToken ct)
+    {
+        var frames = new List<MatchParticipantTimelineSnapshot>();
+        var purchases = new List<MatchParticipantItemPurchase>();
+        foreach (var ids in eligibleMatchIds.Distinct().Chunk(SourceSliceSize))
+        {
+            ct.ThrowIfCancellationRequested();
+            var frameQuery = UsesPostgres
+                ? db.MatchParticipantTimelineSnapshots.FromSql($"""
+                    SELECT source.* FROM unnest({ids}::uuid[]) requested("MatchId")
+                    CROSS JOIN LATERAL (
+                        SELECT f.* FROM "MatchParticipantTimelineSnapshots" f WHERE f."MatchId" = requested."MatchId" OFFSET 0
+                    ) source
+                    """)
+                : db.MatchParticipantTimelineSnapshots.Where(f => ids.Contains(f.MatchId));
+            var purchaseQuery = UsesPostgres
+                ? db.MatchParticipantItemPurchases.FromSql($"""
+                    SELECT source.* FROM unnest({ids}::uuid[]) requested("MatchId")
+                    CROSS JOIN LATERAL (
+                        SELECT p.* FROM "MatchParticipantItemPurchases" p WHERE p."MatchId" = requested."MatchId" OFFSET 0
+                    ) source
+                    """)
+                : db.MatchParticipantItemPurchases.Where(p => ids.Contains(p.MatchId));
+            frames.AddRange(await frameQuery.IgnoreQueryFilters().AsNoTracking().ToListAsync(ct));
+            purchases.AddRange(await purchaseQuery.IgnoreQueryFilters().AsNoTracking().ToListAsync(ct));
+        }
+        return (frames, purchases);
     }
 
     private async Task<bool> ReplaceOlderPayloadAsync(string riotMatchId, DateTime priorCapturedAt, CoachingTimelinePayload payload,

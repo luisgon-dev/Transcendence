@@ -27,6 +27,23 @@ public sealed class BuildLabStatsRefresher(
     ILogger<BuildLabStatsRefresher> logger) : IBuildLabStatsRefresher
 {
     public const string AllRegions = "ALL";
+    private const int RetentionBatchSize = 500;
+    private const int RetentionMaxSeconds = 5;
+    internal const string RetentionLocalSettingsSql = "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL lock_timeout = '1s'";
+    internal const string DeleteExpiredStatsSql = """
+        DELETE FROM "BuildLabOptionStats" AS target
+        WHERE target.ctid = ANY(ARRAY(
+            SELECT source.ctid FROM "BuildLabOptionStats" AS source
+            WHERE source."Patch" = @patch LIMIT @batch
+        ))
+        """;
+    internal const string DeleteExpiredLedgerSql = """
+        DELETE FROM "BuildLabProcessedMatches" AS target
+        WHERE target.ctid = ANY(ARRAY(
+            SELECT source.ctid FROM "BuildLabProcessedMatches" AS source
+            WHERE source."Patch" = @patch LIMIT @batch
+        ))
+        """;
     private static readonly HashSet<string> Roles =
         new(["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"], StringComparer.Ordinal);
 
@@ -47,7 +64,6 @@ public sealed class BuildLabStatsRefresher(
         {
             var started = Stopwatch.StartNew();
             var initialWal = await ReadWalPositionAsync(ct);
-            await DeleteExpiredPatchesAsync(retained, ct);
 
             var refreshed = retained.Take(1 + Math.Max(0, options.PriorPatchesToRefresh)).ToList();
             var budget = Math.Max(1, options.MaxMatchesPerRun);
@@ -57,15 +73,13 @@ public sealed class BuildLabStatsRefresher(
             var rejected = new Dictionary<OpeningBuyRejection, int>();
             foreach (var patch in refreshed)
             {
+                if (counted >= budget || !await HasRemainingBudgetAsync(started, initialWal, ct))
+                    break;
                 var prices = await context.ItemVersions.AsNoTracking()
                     .Where(item => item.PatchVersion == patch)
                     .ToDictionaryAsync(item => item.ItemId, item => item.PriceTotal, ct);
-                while (counted < budget && started.Elapsed.TotalSeconds < Math.Max(1, options.MaxRunSeconds))
+                while (counted < budget && await HasRemainingBudgetAsync(started, initialWal, ct))
                 {
-                    if (initialWal is { } wal &&
-                        await ReadWalPositionAsync(ct) is { } currentWal &&
-                        currentWal >= wal && currentWal - wal >= (ulong)Math.Max(1, options.MaxWalMegabytesPerRun) * 1024 * 1024)
-                        break;
                     var matchIds = await NextBatchAsync(patch, Math.Min(batchSize, budget - counted), ct);
                     if (matchIds.Count == 0)
                         break;
@@ -87,12 +101,23 @@ public sealed class BuildLabStatsRefresher(
                     string.Join(", ", rejected.Select(pair => $"{pair.Key}={pair.Value}")));
 
             var backlog = await EligibleUncounted(refreshed).LongCountAsync(ct);
+            await TryDeleteExpiredPatchesAsync(retained, started, initialWal, ct);
             return new BuildLabRefreshResult(refreshed, counted, rowsWritten, backlog);
         }
         finally
         {
             context.Database.SetCommandTimeout(previousTimeout);
         }
+    }
+
+    private async Task<bool> HasRemainingBudgetAsync(Stopwatch started, ulong? initialWal, CancellationToken ct)
+    {
+        if (started.Elapsed.TotalSeconds >= Math.Max(1, options.MaxRunSeconds))
+            return false;
+        return initialWal is not { } wal ||
+            await ReadWalPositionAsync(ct) is not { } currentWal ||
+            currentWal < wal ||
+            currentWal - wal < (ulong)Math.Max(1, options.MaxWalMegabytesPerRun) * 1024 * 1024;
     }
 
     private async Task<ulong?> ReadWalPositionAsync(CancellationToken ct)
@@ -114,29 +139,71 @@ public sealed class BuildLabStatsRefresher(
             .Take(count)
             .ToListAsync(ct);
 
+    private async Task TryDeleteExpiredPatchesAsync(IReadOnlyList<string> retained, Stopwatch started, ulong? initialWal, CancellationToken ct)
+    {
+        var remainingSeconds = Math.Max(1, options.MaxRunSeconds) - started.Elapsed.TotalSeconds;
+        if (remainingSeconds < 1)
+            return;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Min(remainingSeconds, RetentionMaxSeconds)));
+        var previousTimeout = context.Database.GetCommandTimeout();
+        var currentTransaction = context.Database.CurrentTransaction;
+        context.Database.SetCommandTimeout((int)Math.Ceiling(Math.Min(remainingSeconds, RetentionMaxSeconds)));
+        try
+        {
+            if (!await HasRemainingBudgetAsync(started, initialWal, timeout.Token))
+                return;
+            await using var transaction = currentTransaction is null
+                ? await context.Database.BeginTransactionAsync(timeout.Token)
+                : null;
+            if (transaction != null && context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+                await context.Database.ExecuteSqlRawAsync(RetentionLocalSettingsSql, timeout.Token);
+            await DeleteExpiredPatchesAsync(retained, timeout.Token);
+            if (transaction != null)
+                await transaction.CommitAsync(timeout.Token);
+        }
+        catch (Exception exception) when (!ct.IsCancellationRequested && currentTransaction is null &&
+            exception is NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Build Lab deferred expired patch retention; counted batches remain committed.");
+        }
+        finally
+        {
+            context.Database.SetCommandTimeout(previousTimeout);
+        }
+    }
+
     private async Task DeleteExpiredPatchesAsync(IReadOnlyList<string> retained, CancellationToken ct)
     {
-        // Never turn a small counting run into an unbounded retention delete. Remove stats before
-        // their ledger/coverage so an interrupted cleanup cannot make an expired patch count twice.
-        // Coverage is created atomically with every counted batch (and seeded from the ledger by
-        // its migration). Finding an expired patch must not scan millions of option rows each run.
         var expired = await context.BuildLabCoverage.AsNoTracking()
-            .Where(row => !retained.Contains(row.Patch)).Select(row => row.Patch)
-            .Union(context.BuildLabProcessedMatches.Where(row => !retained.Contains(row.Patch)).Select(row => row.Patch))
-            .OrderBy(patch => patch).FirstOrDefaultAsync(ct);
+            .Where(row => !retained.Contains(row.Patch)).OrderBy(row => row.Patch)
+            .Select(row => row.Patch).FirstOrDefaultAsync(ct);
+        expired ??= await context.Patches.AsNoTracking()
+            .Where(patch => !retained.Contains(patch.Version) &&
+                (context.BuildLabProcessedMatches.Any(row => row.Patch == patch.Version) ||
+                 context.BuildLabOptionStats.Any(row => row.Patch == patch.Version)))
+            .OrderBy(patch => patch.Version).Select(patch => patch.Version).FirstOrDefaultAsync(ct);
         if (expired == null)
             return;
-        var stats = await context.BuildLabOptionStats.Where(row => row.Patch == expired)
-            .Take(500).ExecuteDeleteAsync(ct);
-        if (!await context.BuildLabOptionStats.AnyAsync(row => row.Patch == expired, ct))
+
+        var usesPostgres = context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL";
+        var stats = usesPostgres
+            ? await context.Database.ExecuteSqlRawAsync(DeleteExpiredStatsSql, RetentionParameters(expired), ct)
+            : await context.BuildLabOptionStats.Where(row => row.Patch == expired).Take(RetentionBatchSize).ExecuteDeleteAsync(ct);
+        var ledger = 0;
+        if (stats < RetentionBatchSize && !await context.BuildLabOptionStats.AnyAsync(row => row.Patch == expired, ct))
         {
-            await context.BuildLabProcessedMatches.Where(row => row.Patch == expired)
-                .Take(500).ExecuteDeleteAsync(ct);
-            if (!await context.BuildLabProcessedMatches.AnyAsync(row => row.Patch == expired, ct))
+            ledger = usesPostgres
+                ? await context.Database.ExecuteSqlRawAsync(DeleteExpiredLedgerSql, RetentionParameters(expired), ct)
+                : await context.BuildLabProcessedMatches.Where(row => row.Patch == expired).Take(RetentionBatchSize).ExecuteDeleteAsync(ct);
+            if (ledger < RetentionBatchSize && !await context.BuildLabProcessedMatches.AnyAsync(row => row.Patch == expired, ct))
                 await context.BuildLabCoverage.Where(row => row.Patch == expired).ExecuteDeleteAsync(ct);
         }
-        logger.LogInformation("Build Lab removed {Rows} expired stat rows for {Patch}; cleanup resumes next run.", stats, expired);
+        logger.LogInformation("Build Lab removed {StatsRows} expired stat rows and {LedgerRows} ledger rows for {Patch}; cleanup resumes next run.", stats, ledger, expired);
     }
+
+    private static NpgsqlParameter[] RetentionParameters(string patch) =>
+        [new NpgsqlParameter("patch", patch), new NpgsqlParameter("batch", RetentionBatchSize)];
 
     // Eligible = a completed ranked solo/duo game long enough not to be a remake, whose timeline was
     // captured at the detailed schema (the item events and one-minute frames only exist there). Query

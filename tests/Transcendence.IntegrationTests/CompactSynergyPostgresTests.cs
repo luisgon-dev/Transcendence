@@ -101,9 +101,10 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
         db.Patches.Add(new Patch { Version = retained, IsActive = true, ReleaseDate = DateTime.UtcNow });
         for (var i = 0; i < 601; i++)
             db.BuildLabOptionStats.Add(new BuildLabOptionStat { ChampionId = i + 1, Patch = expired });
-        for (var i = 0; i < 10; i++)
+        db.BuildLabOptionStats.Add(new BuildLabOptionStat { ChampionId = 1, Patch = retained });
+        for (var i = 0; i < 601; i++)
             db.BuildLabProcessedMatches.Add(new BuildLabProcessedMatch { MatchId = Guid.NewGuid(), Patch = expired, ProcessedAtUtc = DateTime.UtcNow });
-        db.BuildLabCoverage.Add(new BuildLabCoverage { Patch = expired, Region = "ALL", Matches = 10, LastCountedAtUtc = DateTime.UtcNow });
+        db.BuildLabCoverage.Add(new BuildLabCoverage { Patch = expired, Region = "ALL", Matches = 601, LastCountedAtUtc = DateTime.UtcNow });
         await db.SaveChangesAsync();
         var refresher = new BuildLabStatsRefresher(db, Options.Create(new BuildLabOptions
         {
@@ -111,9 +112,14 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
         }), NullLogger<BuildLabStatsRefresher>.Instance);
         await refresher.RefreshAsync(CancellationToken.None);
         (await db.BuildLabOptionStats.CountAsync(row => row.Patch == expired)).Should().Be(101);
-        (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == expired)).Should().Be(10);
+        (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == expired)).Should().Be(601);
+        (await db.BuildLabCoverage.CountAsync(row => row.Patch == expired)).Should().Be(1);
         await refresher.RefreshAsync(CancellationToken.None);
         (await db.BuildLabOptionStats.CountAsync(row => row.Patch == expired)).Should().Be(0);
+        (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == expired)).Should().Be(101);
+        (await db.BuildLabCoverage.CountAsync(row => row.Patch == expired)).Should().Be(1);
+        await refresher.RefreshAsync(CancellationToken.None);
+        (await db.BuildLabOptionStats.CountAsync(row => row.Patch == retained)).Should().Be(1);
         (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == expired)).Should().Be(0);
         (await db.BuildLabCoverage.CountAsync(row => row.Patch == expired)).Should().Be(0);
     }

@@ -47,8 +47,16 @@ public sealed class ChampionScopedSectionService(
     private IQueryable<AnalyticsResponseSnapshot> Demands => db.AnalyticsResponseSnapshots
         .Where(row => row.Feature == BuildDemand || row.Feature == MatchupDemand);
 
-    public async Task<ChampionScopedSections> GetAsync(
-        ChampionSectionScope scope, int scopedRoleGames, CancellationToken ct)
+    public Task<ChampionScopedSections> GetAsync(
+        ChampionSectionScope scope, int scopedRoleGames, CancellationToken ct) =>
+        ReadAsync(scope, scopedRoleGames, includeMatchups: true, ct);
+
+    public async Task<ChampionScopedSection<ChampionBuildsResponse>> GetBuildsAsync(
+        ChampionSectionScope scope, int scopedRoleGames, CancellationToken ct) =>
+        (await ReadAsync(scope, scopedRoleGames, includeMatchups: false, ct)).Builds;
+
+    private async Task<ChampionScopedSections> ReadAsync(
+        ChampionSectionScope scope, int scopedRoleGames, bool includeMatchups, CancellationToken ct)
     {
         var normalized = scope.Normalize();
         if (normalized is null)
@@ -58,13 +66,13 @@ public sealed class ChampionScopedSectionService(
         var key = normalized.Key;
         var rows = await db.AnalyticsResponseSnapshots.AsNoTracking()
             .Where(row => row.ScopeKey == key && row.Patch == normalized.Patch &&
-                          (row.Feature == BuildDemand || row.Feature == MatchupDemand ||
-                           row.Feature == BuildOutput || row.Feature == MatchupOutput))
+                          (row.Feature == BuildDemand || row.Feature == BuildOutput ||
+                           (includeMatchups && (row.Feature == MatchupDemand || row.Feature == MatchupOutput))))
             .ToDictionaryAsync(row => row.Feature, ct);
 
         var build = Latest(await builds.ReadBuildsSnapshotAsync(normalized, ct),
             ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now));
-        var hasRoles = AnalyticsQueueCatalog.HasRoles(normalized.QueueFamily);
+        var hasRoles = includeMatchups && AnalyticsQueueCatalog.HasRoles(normalized.QueueFamily);
         var matchup = hasRoles
             ? Latest(await matchups.ReadMatchupsSnapshotAsync(normalized, ct),
                 ReadOutput<ChampionMatchupsResponse>(rows.GetValueOrDefault(MatchupOutput), now))

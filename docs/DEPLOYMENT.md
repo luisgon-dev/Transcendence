@@ -107,6 +107,14 @@ expand first, migrate data separately, remove obsolete schema in a later release
 after rollback support expires. Destructive/hot-table migrations require a
 separate reviewed maintenance plan; image rollback never runs EF `Down`.
 
+`LiveAnalyticsRetentionIndex` adds the Build Lab patch-leading index with
+`CREATE INDEX CONCURRENTLY`, outside the migration transaction. The previous version can continue
+serving while PostgreSQL builds it, but construction on the historical option corpus consumes disk
+space and I/O and may take several minutes. Monitor the migration and `pg_stat_progress_create_index`
+until completion. If construction is interrupted, inspect `pg_index.indisvalid` for
+`IX_BuildLabOptionStats_Patch` and resolve any invalid index artifact through reviewed maintenance
+before retrying the release; an application rollback does not remove the index.
+
 A failed release stays quarantined across polls and reports a nonzero exit and
 degraded metrics. A newer verified release can proceed. Inspect the private
 `attempts/<release>/` directory before an explicit retry:

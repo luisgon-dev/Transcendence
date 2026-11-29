@@ -4,16 +4,19 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Tests.Support;
+using Match = Transcendence.Data.Models.LoL.Match.Match;
 
 namespace Transcendence.Service.Core.Tests;
 
@@ -119,6 +122,13 @@ public sealed class ChampionScopedSectionTests
         exact.Builds.ComputedAtUtc.Should().Be(now.AddMinutes(1));
         exact.Builds.Data!.GlobalCoreItems.Should().Equal(3031);
         exact.Matchups.State.Should().Be(ChampionSectionState.Unavailable);
+
+        var unusedMatchups = new Mock<IChampionMatchupComputeService>(MockBehavior.Strict);
+        var buildOnly = new ChampionScopedSectionService(db, builds, unusedMatchups.Object,
+            Options.Create(new MatchArchiveOptions()), Options.Create(new WorkerJobScheduleOptions()),
+            NullLogger<ChampionScopedSectionService>.Instance);
+        (await buildOnly.GetBuildsAsync(Solo, scopedRoleGames: 5, CancellationToken.None)).Should().BeEquivalentTo(exact.Builds);
+        unusedMatchups.VerifyNoOtherCalls();
 
         var region = await service.GetAsync(Solo with { Region = "NA1" }, scopedRoleGames: 5, CancellationToken.None);
         region.Builds.State.Should().Be(ChampionSectionState.Unavailable);

@@ -44,13 +44,13 @@ public sealed class DraftBuildService(
                 new(catalog.PatchSelection.State == AnalyticsPatchSelectionState.Preparing ? ChampionSectionState.Preparing : ChampionSectionState.Unavailable, null, null), [], notes);
         var selectedChampion = champions.GetValueOrDefault(championId);
         var roleGames = selectedChampion?.Roles.FirstOrDefault(x => x.Role == draft.Role)?.Observed.Games ?? 0;
-        var sections = await scopedSections.GetAsync(new ChampionSectionScope(effective, DraftEvidenceReader.Queue,
+        var builds = await scopedSections.GetBuildsAsync(new ChampionSectionScope(effective, DraftEvidenceReader.Queue,
             catalog.Region, catalog.RankTier, draft.Role, championId), roleGames, ct);
-        var lab = await buildLab.GetAsync(new BuildLabQuery(championId, draft.Role, opponentChampionId, effective,
+        var lab = await buildLab.GetDecisionSectionAsync(new BuildLabQuery(championId, draft.Role, opponentChampionId, effective,
             catalog.Region, section, mode, itemPath, runeSelections), ct);
         var composition = DraftAnalysisService.Composition(draft.Enemies, champions);
         var situational = await SituationalItemsAsync(effective, lab, composition, ct);
-        return new(catalog.PatchSelection, catalog.RankTier, catalog.Region, draft.Role, lab, sections.Builds, situational, notes);
+        return new(catalog.PatchSelection, catalog.RankTier, catalog.Region, draft.Role, lab, builds, situational, notes);
     }
 
     private async Task<IReadOnlyList<DraftSituationalItem>> SituationalItemsAsync(string patch,

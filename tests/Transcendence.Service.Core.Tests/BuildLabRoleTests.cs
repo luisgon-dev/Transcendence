@@ -1,6 +1,8 @@
+using System.Data.Common;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -48,6 +50,60 @@ public class BuildLabRoleTests
         var missing = await service.GetAsync(query with { ChampionId = 64 });
         missing.Context.Role.Should().BeNull();
         missing.Available.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task DecisionSectionReadsOneOptionCellQueryWithoutBuildingAnUnrequestedSummary()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var counter = new OptionReadCounter();
+        var options = new DbContextOptionsBuilder<TranscendenceContext>().UseSqlite(connection)
+            .AddInterceptors(counter).Options;
+        await using var db = new SqliteCompatibleTranscendenceContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        const string patch = "16.14";
+        db.Patches.Add(new Patch { Version = patch, ReleaseDate = DateTime.UtcNow, IsActive = true });
+        db.BuildLabCoverage.Add(new BuildLabCoverage { Patch = patch, Region = "ALL", Matches = 500 });
+        db.BuildLabOptionStats.Add(new BuildLabOptionStat
+        {
+            ChampionId = 103, Role = "MIDDLE", Region = "ALL", Patch = patch,
+            Family = BuildLabFamily.Item, Stage = 1, PrefixHash = BuildLabPath.Hash([]),
+            ActionKey = "6655", GoldBucket = 2, Games = 120, Wins = 72
+        });
+        await db.SaveChangesAsync();
+
+        var services = new ServiceCollection().AddLogging();
+        services.AddHybridCache();
+        await using var provider = services.BuildServiceProvider();
+        var service = new BuildLabService(db, provider.GetRequiredService<HybridCache>(),
+            Options.Create(new BuildLabOptions { Enabled = true }));
+        var query = new BuildLabQuery(103, "MIDDLE", 238, patch, null, "items", "supported", [], []);
+
+        var decision = await service.GetDecisionSectionAsync(query);
+        decision.Available.Should().BeTrue();
+        decision.Summary.Should().BeNull();
+        decision.Stages.Should().ContainSingle().Which.Options.Should().ContainSingle().Which.Games.Should().Be(120);
+        counter.OptionReads.Should().Be(1);
+
+        var complete = await service.GetAsync(query);
+        complete.Stages.Should().BeEquivalentTo(decision.Stages, assertions => assertions.WithStrictOrdering());
+        complete.Summary!.Items.Should().ContainSingle().Which.ActionKey.Should().Be("6655");
+        counter.OptionReads.Should().BeGreaterThan(1);
+    }
+
+    private sealed class OptionReadCounter : DbCommandInterceptor
+    {
+        public int OptionReads { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"BuildLabOptionStats\"", StringComparison.Ordinal))
+                OptionReads++;
+            return new(result);
+        }
     }
 
     private static ChampionRoleTierStat RoleGames(string patch, string region, string role, int games) => new()

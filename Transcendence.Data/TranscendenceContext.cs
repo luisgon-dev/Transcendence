@@ -1070,6 +1070,9 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             entity.Property(x => x.Region).HasMaxLength(16);
             entity.Property(x => x.Patch).HasMaxLength(32);
             entity.Property(x => x.ActionKey).HasMaxLength(128);
+            entity.HasIndex(x => x.Patch)
+                .HasDatabaseName("IX_BuildLabOptionStats_Patch")
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
             // The read path as an index-only scan. Batches insert a champion's rows a few at a time
             // across the whole heap, so one request touched ~400 random heap pages -- seconds each on
             // this box's spinning disk once the table fell out of cache, 30-70s for a page view while

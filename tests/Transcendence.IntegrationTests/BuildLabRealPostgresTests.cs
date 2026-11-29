@@ -1,11 +1,13 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using System.Data.Common;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -381,6 +383,93 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
                     plan.Add(reader.GetString(0));
 
             string.Join('\n', plan).Should().Contain("IX_BuildLabOptionStats_ItemPurchases");
+        }
+    }
+
+    [Fact]
+    public async Task ExpiredRetention_UsesPatchIndexAndPhysicalTupleLookup()
+    {
+        await using var db = NewDb();
+        await db.Database.OpenConnectionAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync(BuildLabStatsRefresher.RetentionLocalSettingsSql);
+        foreach (var (sql, index) in new[]
+                 {
+                     (BuildLabStatsRefresher.DeleteExpiredStatsSql, "IX_BuildLabOptionStats_Patch"),
+                     (BuildLabStatsRefresher.DeleteExpiredLedgerSql, "IX_BuildLabProcessedMatches_Patch")
+                 })
+        {
+            await using var command = db.Database.GetDbConnection().CreateCommand();
+            command.Transaction = transaction.GetDbTransaction();
+            command.CommandText = "EXPLAIN " + sql;
+            command.Parameters.Add(new NpgsqlParameter("patch", "16.20"));
+            command.Parameters.Add(new NpgsqlParameter("batch", 500));
+            await using var reader = await command.ExecuteReaderAsync();
+            var plan = new List<string>();
+            while (await reader.ReadAsync())
+                plan.Add(reader.GetString(0));
+            var explain = string.Join('\n', plan);
+            explain.Should().Contain("Tid Scan").And.Contain(index).And.Contain("Limit");
+            explain.Should().NotContain("Seq Scan").And.NotContain("Bitmap Heap Scan");
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_CountsCurrentPatchBeforeLockedExpiredRetention_AndLaterResumesCleanup()
+    {
+        var patch = await SeedPatchAsync();
+        var expired = $"!retention-{Guid.NewGuid():N}"[..24];
+        await using (var seed = NewDb())
+        {
+            await seed.Patches.Where(row => row.Version == patch)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.ReleaseDate, DateTime.UtcNow.AddYears(100)));
+            AddGame(seed, patch, ahriWins: true, firstItem: Luden, ahriGoldLead: 0);
+            seed.BuildLabOptionStats.Add(new BuildLabOptionStat { ChampionId = Ahri, Patch = expired });
+            seed.BuildLabProcessedMatches.Add(new BuildLabProcessedMatch { MatchId = Guid.NewGuid(), Patch = expired, ProcessedAtUtc = DateTime.UtcNow });
+            seed.BuildLabCoverage.Add(new BuildLabCoverage { Patch = expired, Region = "ALL", Matches = 1, LastCountedAtUtc = DateTime.UtcNow });
+            await seed.SaveChangesAsync();
+        }
+
+        var options = Options.Create(new BuildLabOptions
+        {
+            Enabled = true, PatchesToRetain = 1, PriorPatchesToRefresh = 0, BatchDelayMilliseconds = 0,
+            MaxMatchesPerRun = 1, MaxRunSeconds = 60, MaxWalMegabytesPerRun = 64
+        });
+        try
+        {
+            await using (var locked = NewDb())
+            await using (var transaction = await locked.Database.BeginTransactionAsync())
+            {
+                await locked.Database.ExecuteSqlAsync($"""SELECT 1 FROM "BuildLabOptionStats" WHERE "Patch" = {expired} FOR UPDATE""");
+                await using var db = NewDb();
+                var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+                var result = await refresher.RefreshAsync(CancellationToken.None);
+                result.Patches.Should().Equal(patch);
+                result.MatchesCounted.Should().Be(1);
+                result.StatRowsWritten.Should().BeGreaterThan(0);
+                (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(1);
+                (await db.BuildLabCoverage.SingleAsync(row => row.Patch == patch && row.Region == "ALL")).Matches.Should().Be(1);
+                (await db.BuildLabOptionStats.CountAsync(row => row.Patch == expired)).Should().Be(1);
+                (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == expired)).Should().Be(1);
+                (await db.BuildLabCoverage.CountAsync(row => row.Patch == expired)).Should().Be(1);
+            }
+
+            await using var retry = NewDb();
+            var retryRefresher = new BuildLabStatsRefresher(retry, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            (await retryRefresher.RefreshAsync(CancellationToken.None)).MatchesCounted.Should().Be(0);
+            (await retry.BuildLabOptionStats.CountAsync(row => row.Patch == expired)).Should().Be(0);
+            (await retry.BuildLabProcessedMatches.CountAsync(row => row.Patch == expired)).Should().Be(0);
+            (await retry.BuildLabCoverage.CountAsync(row => row.Patch == expired)).Should().Be(0);
+            (await retry.BuildLabCoverage.SingleAsync(row => row.Patch == patch && row.Region == "ALL")).Matches.Should().Be(1);
+        }
+        finally
+        {
+            await using var cleanup = NewDb();
+            await cleanup.Patches.Where(row => row.Version == patch)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.IsActive, false));
+            await cleanup.BuildLabOptionStats.Where(row => row.Patch == expired).ExecuteDeleteAsync();
+            await cleanup.BuildLabProcessedMatches.Where(row => row.Patch == expired).ExecuteDeleteAsync();
+            await cleanup.BuildLabCoverage.Where(row => row.Patch == expired).ExecuteDeleteAsync();
         }
     }
 

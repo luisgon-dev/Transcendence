@@ -9,7 +9,7 @@ If you change endpoints, request/response shapes, or auth semantics, update the 
 ## Competitive intelligence
 
 - [Personal performance and match review](COACHING.md): public player reports and captured post-game timelines, with authenticated owner-scoped practice goals.
-- [Draft intelligence](DRAFT-INTELLIGENCE.md): published catalog, bounded app/user composition analysis, contextual builds, champion pool coverage and authenticated saved scenarios.
+- [Draft intelligence](DRAFT-INTELLIGENCE.md): published catalog, bounded app/user composition analysis, contextual builds, champion pool coverage and authenticated saved scenarios. Contextual builds return the requested Build Lab decision section; the standalone Build Lab endpoint owns the recommendation summary.
 - [Historical research](HISTORICAL-ANALYTICS.md): public patch catalog, champion performance, matchup, item adoption and rank/region series using durable point-in-time facts.
 
 The generated OpenAPI contract is authoritative for request and response shapes; the linked documents explain methodology, coverage and operational boundaries.

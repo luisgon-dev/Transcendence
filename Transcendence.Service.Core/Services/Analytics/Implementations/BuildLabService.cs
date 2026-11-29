@@ -72,7 +72,13 @@ public sealed class BuildLabService(
     };
     private static readonly BuildLabCoverageDto EmptyCoverage = new([], [], 0, null, [], RankScope);
 
-    public async Task<BuildLabResponse> GetAsync(BuildLabQuery query, CancellationToken ct = default)
+    public Task<BuildLabResponse> GetAsync(BuildLabQuery query, CancellationToken ct = default) =>
+        ReadAsync(query, includeSummary: true, ct);
+
+    public Task<BuildLabResponse> GetDecisionSectionAsync(BuildLabQuery query, CancellationToken ct = default) =>
+        ReadAsync(query, includeSummary: false, ct);
+
+    private async Task<BuildLabResponse> ReadAsync(BuildLabQuery query, bool includeSummary, CancellationToken ct)
     {
         var normalized = Normalize(query);
         if (!options.Value.Enabled)
@@ -87,7 +93,7 @@ public sealed class BuildLabService(
             normalized = normalized with { Role = role };
         }
         var response = await GetAsync(normalized, coverage, ct);
-        return response.Available
+        return includeSummary && response.Available
             ? response with { Summary = await SummaryAsync(normalized, coverage, ct) }
             : response;
     }

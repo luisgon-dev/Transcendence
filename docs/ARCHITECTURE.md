@@ -770,11 +770,16 @@ events, snapshot gold, and runes, replays and aggregates in memory, then commits
 the batch's rows in the `BuildLabProcessedMatches` ledger (`MatchId` PK, `Patch`, `ProcessedAtUtc`).
 A crash leaves a batch either fully counted or not at all, eligibility excludes ledgered matches, and
 the next run resumes exactly where the last stopped — nothing can be double counted. A run refreshes
-the active patch plus `PriorPatchesToRefresh` (2) older ones for late matches, keeps the
-`PatchesToRetain` (4) newest patches and drains older stats and then ledger rows in bounded cleanup
-batches. It checks limits between committed batches: `MaxMatchesPerRun` (500), `MaxRunSeconds`
-(120) and `MaxWalMegabytesPerRun` (32, cluster-wide), with 500 ms pacing and 60-second commands.
-Catch-up duration depends on I/O load and can span days on the HDD.
+the active patch first, then `PriorPatchesToRefresh` (2) older ones for late matches. It checks limits
+between committed batches: `MaxMatchesPerRun` (500), `MaxRunSeconds` (120) and
+`MaxWalMegabytesPerRun` (32, cluster-wide), with 500 ms pacing and 60-second commands. Only after
+counting does it attempt one expired-patch cleanup if time and WAL budget remain. Cleanup retains
+the `PatchesToRetain` (4) newest patches, deletes at most 500 option rows using an exact patch
+index lookup and same-statement physical tuple identifiers, then at most 500 ledger rows after
+the option rows are gone. Coverage is removed only after both are empty. Cleanup has a five-second
+maximum time allowance and a one-second lock timeout; canceled or locked maintenance defers to a
+later run without invalidating current-patch counts. Catch-up and retention duration depend on I/O
+load and can span days on the HDD.
 
 **Job.** `RefreshBuildLabStatsJob` (recurring id `refresh-build-lab-stats`, default `*/15 * * * *`) runs
 on the `analytics-batch` lane under the PostgreSQL session advisory lock
@@ -876,9 +881,12 @@ expanded scoreboard loads only when opened; collapsed cards do not load the anim
 Build Lab upserts follow primary-key order in statements of at most 500 option rows, all in the same
 transaction as their match ledger and coverage. A failed chunk rolls back the entire match batch. Its PostgreSQL session
 advisory lock remains authoritative; overlapping triggers skip instead of waiting on an additional
-hour-long Hangfire execution lock. Retention discovers expired patches from coverage and the indexed
-ledger rather than scanning the option-stats corpus on every refresh. Existing time/WAL limits,
-transaction sizes, pacing, and worker counts remain in force.
+hour-long Hangfire execution lock. Retention discovers expired patches from coverage, with exact
+indexed existence checks against known expired patches for missing coverage. The dedicated
+`IX_BuildLabOptionStats_Patch` covers all decision families, unlike the partial item-purchase index;
+it is created concurrently so existing reads and writes are not blocked by a table-wide write lock.
+The bounded cleanup described in *Build Lab* runs only after counting, within its existing time/WAL
+limits, transaction sizes, pacing, and worker counts.
 
 ## November audit reliability boundaries
 

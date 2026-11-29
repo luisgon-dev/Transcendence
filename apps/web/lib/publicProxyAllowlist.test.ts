@@ -3,6 +3,21 @@ import { describe, expect, it } from "vitest";
 import { isAllowedPublicProxyPath } from "@/lib/publicProxyAllowlist";
 
 describe("isAllowedPublicProxyPath", () => {
+  it("allows published research and draft reads but not user goals or draft mutations", () => {
+    expect(isAllowedPublicProxyPath("GET", ["lol", "draft", "catalog"])).toBe(true);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "draft", "build", "103"])).toBe(true);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "analytics", "history", "catalog"])).toBe(true);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "analytics", "history", "103"])).toBe(true);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "analytics", "history", "103", "extra"])).toBe(false);
+    expect(isAllowedPublicProxyPath("POST", ["lol", "draft", "analyze"])).toBe(false);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "draft", "scenarios"])).toBe(false);
+    const player = "11111111-1111-4111-8111-111111111111";
+    expect(isAllowedPublicProxyPath("GET", ["lol", "summoners", player, "coaching"])).toBe(true);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "summoners", player, "coaching", "matches", "NA1_123"])).toBe(true);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "summoners", player, "coaching", "goals"])).toBe(false);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "summoners", player, "Coaching", "Goals"])).toBe(false);
+    expect(isAllowedPublicProxyPath("GET", ["lol", "summoners", "na", "coaching", "goals"])).toBe(true);
+  });
   describe("allows the real public summoner surface", () => {
     it.each([
       ["lol", ["lol", "summoners", "na", "Faker", "NA1"]],

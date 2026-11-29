@@ -366,6 +366,30 @@ class DeploymentTests(ReleaseFixture):
             with self.assertRaisesRegex(RuntimeError, 'Web-to-API'):
                 deploy.http_probe('https://example.com', SHA, '/profile')
 
+    def test_competitive_intelligence_requires_a_populated_report_and_captured_timeline(self):
+        player = '11111111-1111-4111-8111-111111111111'
+        payloads = [
+            {'champions': [{'championId': 103}], 'catalogPatch': '99.1'},
+            {'candidates': [{'championId': 103, 'laneMatchup': {'games': 50}}]},
+            {'buildLab': {'available': True, 'stages': [{'options': [{'actionKey': '6655'}]}]}},
+            {'trend': [{'patch': '99.1', 'games': 50}]},
+            {'status': 'ready', 'profile': {'summonerId': player}},
+            {'summonerId': player, 'recentGames': [{'matchId': 'NA1_FIXTURE'}]},
+            {'status': 'ready', 'frames': [{'timestampMs': 900000}]}
+        ]
+        def responses(values):
+            for value in values:
+                response = MagicMock()
+                response.__enter__.return_value = response
+                response.status = 200
+                response.read.return_value = json.dumps(value).encode()
+                yield response
+        with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads)):
+            deploy.probe_competitive_intelligence('https://example.com')
+        with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads[:-1] + [{'status': 'summaryOnly', 'frames': []}])):
+            with self.assertRaisesRegex(RuntimeError, 'captured timeline'):
+                deploy.probe_competitive_intelligence('https://example.com')
+
     def test_asset_failure_reports_only_known_failed_checks(self):
         home = MagicMock()
         home.__enter__.return_value = home

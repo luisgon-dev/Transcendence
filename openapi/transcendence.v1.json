@@ -40,7 +40,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -78,7 +80,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -116,7 +120,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -163,7 +169,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -221,7 +229,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -279,7 +289,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -337,7 +349,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -386,7 +400,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -507,7 +523,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -574,7 +592,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -632,7 +652,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -700,7 +722,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -758,7 +782,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -847,7 +873,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -926,7 +954,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -964,7 +994,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -1022,7 +1054,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -1119,7 +1153,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -1468,7 +1504,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       },
       "post": {
@@ -1545,7 +1583,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -1604,7 +1644,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -1663,7 +1705,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -2226,8 +2270,12 @@
           }
         },
         "security": [
-          { },
-          { }
+          {
+            "ApiKey": [ ]
+          },
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -3182,6 +3230,464 @@
         }
       }
     },
+    "/api/lol/summoners/{summonerId}/coaching": {
+      "get": {
+        "tags": [
+          "Coaching"
+        ],
+        "operationId": "GetCoachingDashboard",
+        "parameters": [
+          {
+            "name": "summonerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "championId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rankTier",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingDashboardResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingDashboardResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingDashboardResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lol/summoners/{summonerId}/coaching/matches/{matchId}": {
+      "get": {
+        "tags": [
+          "Coaching"
+        ],
+        "operationId": "GetCoachingMatchReview",
+        "parameters": [
+          {
+            "name": "summonerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "matchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingMatchReviewResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingMatchReviewResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingMatchReviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lol/summoners/{summonerId}/coaching/goals": {
+      "get": {
+        "tags": [
+          "Coaching"
+        ],
+        "operationId": "GetCoachingGoals",
+        "parameters": [
+          {
+            "name": "summonerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CoachingGoalResponse"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CoachingGoalResponse"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CoachingGoalResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Coaching"
+        ],
+        "operationId": "SaveCoachingGoal",
+        "parameters": [
+          {
+            "name": "summonerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SaveCoachingGoalRequest"
+                  }
+                ]
+              }
+            },
+            "text/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SaveCoachingGoalRequest"
+                  }
+                ]
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SaveCoachingGoalRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingGoalResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingGoalResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingGoalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
+    "/api/lol/summoners/{summonerId}/coaching/goals/{goalId}": {
+      "delete": {
+        "tags": [
+          "Coaching"
+        ],
+        "operationId": "DeleteCoachingGoal",
+        "parameters": [
+          {
+            "name": "summonerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "goalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
     "/api/lol/analytics/dataset": {
       "get": {
         "tags": [
@@ -3265,6 +3771,484 @@
           },
           "413": {
             "description": "Content Too Large",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lol/draft/catalog": {
+      "get": {
+        "tags": [
+          "Draft"
+        ],
+        "operationId": "GetDraftCatalog",
+        "parameters": [
+          {
+            "name": "rankTier",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "patch",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftCatalogResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftCatalogResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftCatalogResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lol/draft/analyze": {
+      "post": {
+        "tags": [
+          "Draft"
+        ],
+        "operationId": "AnalyzeDraft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftAnalysisRequest"
+                  }
+                ]
+              }
+            },
+            "text/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftAnalysisRequest"
+                  }
+                ]
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftAnalysisRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftAnalysisResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftAnalysisResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftAnalysisResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "ApiKey": [ ]
+          },
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
+    "/api/lol/draft/build/{championId}": {
+      "get": {
+        "tags": [
+          "Draft"
+        ],
+        "operationId": "GetDraftBuild",
+        "parameters": [
+          {
+            "name": "championId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "opponentChampionId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "rankTier",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "patch",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "enemyChampionIds",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "name": "enemyRoles",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "items"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "supported"
+            }
+          },
+          {
+            "name": "itemPath",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "name": "runeSelections",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftBuildResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftBuildResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftBuildResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lol/analytics/history/catalog": {
+      "get": {
+        "tags": [
+          "HistoricalResearch"
+        ],
+        "operationId": "GetHistoricalResearchCatalog",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoricalResearchCatalog"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoricalResearchCatalog"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoricalResearchCatalog"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lol/analytics/history/{championId}": {
+      "get": {
+        "tags": [
+          "HistoricalResearch"
+        ],
+        "operationId": "GetHistoricalChampionResearch",
+        "parameters": [
+          {
+            "name": "championId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rankTier",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 12
+            }
+          },
+          {
+            "name": "endingPatch",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "opponentChampionId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "itemId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoricalResearchResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoricalResearchResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoricalResearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3466,7 +4450,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "ApiKey": [ ]
+          }
         ]
       }
     },
@@ -3550,7 +4536,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "ApiKey": [ ]
+          }
         ]
       }
     },
@@ -3616,8 +4604,12 @@
           }
         },
         "security": [
-          { },
-          { }
+          {
+            "ApiKey": [ ]
+          },
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -3783,7 +4775,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       },
       "post": {
@@ -3860,7 +4854,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -3919,7 +4915,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       },
       "put": {
@@ -4007,7 +5005,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       },
       "delete": {
@@ -4047,7 +5047,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -4104,7 +5106,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -4194,7 +5198,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -4236,7 +5242,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -4305,7 +5313,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -4880,7 +5890,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -4969,7 +5981,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "ApiKey": [ ]
+          }
         ]
       }
     },
@@ -5525,6 +6539,343 @@
         }
       }
     },
+    "/api/users/me/draft/pool": {
+      "get": {
+        "tags": [
+          "UserDraft"
+        ],
+        "operationId": "GetDraftPersonalPool",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftPersonalPoolResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftPersonalPoolResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftPersonalPoolResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
+    "/api/users/me/draft/scenarios": {
+      "get": {
+        "tags": [
+          "UserDraft"
+        ],
+        "operationId": "GetDraftScenarios",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DraftScenarioDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DraftScenarioDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DraftScenarioDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "UserDraft"
+        ],
+        "operationId": "CreateDraftScenario",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftScenarioWriteRequest"
+                  }
+                ]
+              }
+            },
+            "text/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftScenarioWriteRequest"
+                  }
+                ]
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftScenarioWriteRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftScenarioDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftScenarioDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftScenarioDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
+    "/api/users/me/draft/scenarios/{id}": {
+      "put": {
+        "tags": [
+          "UserDraft"
+        ],
+        "operationId": "UpdateDraftScenario",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftScenarioWriteRequest"
+                  }
+                ]
+              }
+            },
+            "text/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftScenarioWriteRequest"
+                  }
+                ]
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftScenarioWriteRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftScenarioDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftScenarioDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftScenarioDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "UserDraft"
+        ],
+        "operationId": "DeleteDraftScenario",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
     "/api/users/me/riot-account": {
       "get": {
         "tags": [
@@ -5569,7 +6920,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       },
       "delete": {
@@ -5598,7 +6951,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -5690,7 +7045,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -5737,7 +7094,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       },
       "post": {
@@ -5814,7 +7173,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -5856,7 +7217,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     },
@@ -5894,7 +7257,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       },
       "put": {
@@ -5961,7 +7326,9 @@
           }
         },
         "security": [
-          { }
+          {
+            "Bearer": [ ]
+          }
         ]
       }
     }
@@ -8030,6 +9397,35 @@
         },
         "additionalProperties": false
       },
+      "ChampionBuildsResponseChampionScopedSection": {
+        "required": [
+          "state"
+        ],
+        "type": "object",
+        "properties": {
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChampionSectionState"
+              }
+            ]
+          },
+          "computedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "data": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChampionBuildsResponse"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "ChampionGradeDto": {
         "required": [
           "banRate",
@@ -8793,6 +10189,1044 @@
         },
         "additionalProperties": false
       },
+      "CoachingBenchmarkEvidence": {
+        "required": [
+          "championId",
+          "computedAtUtc",
+          "lowerQuartile",
+          "mean",
+          "median",
+          "patch",
+          "players",
+          "role",
+          "sampleLimited",
+          "samples",
+          "upperQuartile"
+        ],
+        "type": "object",
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "type": "string"
+          },
+          "rankTier": {
+            "type": "string",
+            "nullable": true
+          },
+          "opponentChampionId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "samples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "players": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "computedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sampleLimited": {
+            "type": "boolean"
+          },
+          "mean": {
+            "type": "number",
+            "format": "double"
+          },
+          "median": {
+            "type": "number",
+            "format": "double"
+          },
+          "lowerQuartile": {
+            "type": "number",
+            "format": "double"
+          },
+          "upperQuartile": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingBenchmarkSummary": {
+        "required": [
+          "anySampleLimited",
+          "cohortLowerQuartile",
+          "cohortMean",
+          "cohortMedian",
+          "cohortUpperQuartile",
+          "exactMatchupGames",
+          "matchedGames",
+          "maximumCohortSamples",
+          "minimumCohortPlayers",
+          "minimumCohortSamples",
+          "oldestComputedAtUtc",
+          "patches",
+          "playerMean",
+          "rankMatchedGames",
+          "rankTiers"
+        ],
+        "type": "object",
+        "properties": {
+          "matchedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "minimumCohortSamples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maximumCohortSamples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "minimumCohortPlayers": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "oldestComputedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "exactMatchupGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "rankMatchedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "anySampleLimited": {
+            "type": "boolean"
+          },
+          "rankTiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "patches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "playerMean": {
+            "type": "number",
+            "format": "double"
+          },
+          "cohortMean": {
+            "type": "number",
+            "format": "double"
+          },
+          "cohortMedian": {
+            "type": "number",
+            "format": "double"
+          },
+          "cohortLowerQuartile": {
+            "type": "number",
+            "format": "double"
+          },
+          "cohortUpperQuartile": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingCoverage": {
+        "required": [
+          "archivedWithoutFacts",
+          "pendingGames",
+          "previousAnalyzedGames",
+          "previousKnownGames",
+          "recentAnalyzedGames",
+          "recentKnownGames",
+          "recentPreMatchRankGames",
+          "recentTimelineGames"
+        ],
+        "type": "object",
+        "properties": {
+          "recentKnownGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "recentAnalyzedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "recentTimelineGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "previousKnownGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "previousAnalyzedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "recentPreMatchRankGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pendingGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "archivedWithoutFacts": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingDashboardResponse": {
+        "required": [
+          "availableChampionIds",
+          "availableRankTiers",
+          "availableRoles",
+          "coverage",
+          "filters",
+          "insights",
+          "metrics",
+          "recentGames",
+          "summonerId",
+          "weeklyProgress"
+        ],
+        "type": "object",
+        "properties": {
+          "summonerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filters": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CoachingFilters"
+              }
+            ]
+          },
+          "coverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CoachingCoverage"
+              }
+            ]
+          },
+          "availableChampionIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "availableRoles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "availableRankTiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingMetricProgress"
+            }
+          },
+          "insights": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingInsight"
+            }
+          },
+          "weeklyProgress": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingWeeklyProgress"
+            }
+          },
+          "recentGames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingGameSummary"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingFilters": {
+        "required": [
+          "window"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "role": {
+            "type": "string",
+            "nullable": true
+          },
+          "rankTier": {
+            "type": "string",
+            "nullable": true
+          },
+          "window": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingGameSummary": {
+        "required": [
+          "assists",
+          "championId",
+          "deaths",
+          "durationSeconds",
+          "hasTimeline",
+          "kills",
+          "matchDate",
+          "matchId",
+          "materialized",
+          "patch",
+          "rankProvenance",
+          "region",
+          "role",
+          "win"
+        ],
+        "type": "object",
+        "properties": {
+          "matchId": {
+            "type": "string"
+          },
+          "matchDate": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "type": "string"
+          },
+          "durationSeconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "win": {
+            "type": "boolean"
+          },
+          "kills": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "deaths": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "assists": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "materialized": {
+            "type": "boolean"
+          },
+          "hasTimeline": {
+            "type": "boolean"
+          },
+          "rankTier": {
+            "type": "string",
+            "nullable": true
+          },
+          "rankProvenance": {
+            "type": "string"
+          },
+          "rankObservedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingGoalResponse": {
+        "required": [
+          "baselineSamples",
+          "createdAtUtc",
+          "currentSamples",
+          "higherIsBetter",
+          "id",
+          "label",
+          "metric",
+          "summonerId",
+          "target",
+          "targetMet",
+          "unit",
+          "updatedAtUtc"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "summonerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "higherIsBetter": {
+            "type": "boolean"
+          },
+          "target": {
+            "type": "number",
+            "format": "double"
+          },
+          "championId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "role": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "baseline": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "baselineSamples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "currentValue": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "currentSamples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "targetMet": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingInsight": {
+        "required": [
+          "games",
+          "kind",
+          "label",
+          "metric",
+          "playerValue",
+          "referenceGames",
+          "referenceValue",
+          "unit"
+        ],
+        "type": "object",
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "playerValue": {
+            "type": "number",
+            "format": "double"
+          },
+          "referenceValue": {
+            "type": "number",
+            "format": "double"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "referenceGames": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingItemMilestone": {
+        "required": [
+          "category",
+          "itemId",
+          "participantId",
+          "timestampMs"
+        ],
+        "type": "object",
+        "properties": {
+          "participantId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "itemId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "timestampMs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "category": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingMatchReviewResponse": {
+        "required": [
+          "eventCoverageComplete",
+          "events",
+          "frames",
+          "game",
+          "itemCoverageComplete",
+          "items",
+          "metrics",
+          "moments",
+          "participants",
+          "selectedParticipantId",
+          "status"
+        ],
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "game": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CoachingGameSummary"
+              }
+            ]
+          },
+          "eventCoverageComplete": {
+            "type": "boolean"
+          },
+          "itemCoverageComplete": {
+            "type": "boolean"
+          },
+          "timelineCapturedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "captureVersion": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "selectedParticipantId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "roleOpponentParticipantId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingReviewParticipant"
+            }
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingReviewMetric"
+            }
+          },
+          "moments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingReviewMoment"
+            }
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingTimelineFrame"
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingTimelineEvent"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingItemMilestone"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingMetricProgress": {
+        "required": [
+          "goalSupported",
+          "higherIsBetter",
+          "key",
+          "label",
+          "maximumTarget",
+          "minimumTarget",
+          "previousMatchedGames",
+          "previousSamples",
+          "recentSamples",
+          "unit"
+        ],
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "higherIsBetter": {
+            "type": "boolean"
+          },
+          "goalSupported": {
+            "type": "boolean"
+          },
+          "minimumTarget": {
+            "type": "number",
+            "format": "double"
+          },
+          "maximumTarget": {
+            "type": "number",
+            "format": "double"
+          },
+          "recentValue": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "recentSamples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "previousValue": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "previousSamples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "change": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "comparableChange": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "previousMatchedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "benchmark": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CoachingBenchmarkSummary"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingReviewMetric": {
+        "required": [
+          "higherIsBetter",
+          "key",
+          "label",
+          "unit"
+        ],
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "higherIsBetter": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "benchmark": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CoachingBenchmarkEvidence"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingReviewMoment": {
+        "required": [
+          "kind",
+          "timestampMs"
+        ],
+        "type": "object",
+        "properties": {
+          "timestampMs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "actorId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "victimId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "goldChange": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "detail": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingReviewParticipant": {
+        "required": [
+          "assists",
+          "championId",
+          "cs",
+          "damage",
+          "deaths",
+          "gold",
+          "kills",
+          "participantId",
+          "role",
+          "roleOpponent",
+          "selected",
+          "teamId",
+          "vision"
+        ],
+        "type": "object",
+        "properties": {
+          "participantId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "teamId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "type": "string"
+          },
+          "selected": {
+            "type": "boolean"
+          },
+          "roleOpponent": {
+            "type": "boolean"
+          },
+          "kills": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "deaths": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "assists": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "gold": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "vision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "damage": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingTimelineEvent": {
+        "required": [
+          "assistIds",
+          "kind",
+          "timestampMs"
+        ],
+        "type": "object",
+        "properties": {
+          "timestampMs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "actorId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "victimId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "teamId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "detail": {
+            "type": "string",
+            "nullable": true
+          },
+          "assistIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "x": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "y": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingTimelineFrame": {
+        "required": [
+          "participants",
+          "timestampMs"
+        ],
+        "type": "object",
+        "properties": {
+          "timestampMs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingTimelinePoint"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingTimelinePoint": {
+        "required": [
+          "cs",
+          "gold",
+          "level",
+          "participantId",
+          "xp"
+        ],
+        "type": "object",
+        "properties": {
+          "participantId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "gold": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "xp": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "x": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "y": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingWeeklyMetric": {
+        "required": [
+          "comparedGames",
+          "key",
+          "samples",
+          "value"
+        ],
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number",
+            "format": "double"
+          },
+          "samples": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "comparableDeviation": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "comparedGames": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CoachingWeeklyProgress": {
+        "required": [
+          "analyzedGames",
+          "games",
+          "metrics",
+          "weekStartedUtc",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "weekStartedUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "analyzedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachingWeeklyMetric"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "CommonProBuildDto": {
         "required": [
           "games",
@@ -9033,6 +11467,1088 @@
         },
         "additionalProperties": false
       },
+      "DraftAnalysisRequest": {
+        "required": [
+          "allies",
+          "bans",
+          "championPool",
+          "enemies",
+          "role"
+        ],
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "allies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPick"
+            }
+          },
+          "enemies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPick"
+            }
+          },
+          "bans": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "championPool": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "rankTier": {
+            "type": "string",
+            "nullable": true
+          },
+          "region": {
+            "type": "string",
+            "nullable": true
+          },
+          "patch": {
+            "type": "string",
+            "nullable": true
+          },
+          "localChampionId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftAnalysisResponse": {
+        "required": [
+          "allies",
+          "candidates",
+          "enemies",
+          "evidenceNotes",
+          "observedAllyPairs",
+          "patchSelection",
+          "pool",
+          "rankTier",
+          "region",
+          "role"
+        ],
+        "type": "object",
+        "properties": {
+          "patchSelection": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AnalyticsPatchSelection"
+              }
+            ]
+          },
+          "rankTier": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "allies": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftComposition"
+              }
+            ]
+          },
+          "enemies": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftComposition"
+              }
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftCandidate"
+            }
+          },
+          "observedAllyPairs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPairEvidence"
+            }
+          },
+          "pool": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftPoolCoverage"
+              }
+            ]
+          },
+          "evidenceNotes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftBlindPickEvidence": {
+        "required": [
+          "favorableMatchups",
+          "laneGames",
+          "supportedMatchups",
+          "unfavorableMatchups",
+          "unresolvedMatchups"
+        ],
+        "type": "object",
+        "properties": {
+          "supportedMatchups": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "favorableMatchups": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "unfavorableMatchups": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "unresolvedMatchups": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "laneGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "scope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftEvidenceScope"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftBuildResponse": {
+        "required": [
+          "evidenceNotes",
+          "patchSelection",
+          "rankedBuilds",
+          "rankTier",
+          "region",
+          "role",
+          "situationalItems"
+        ],
+        "type": "object",
+        "properties": {
+          "patchSelection": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AnalyticsPatchSelection"
+              }
+            ]
+          },
+          "rankTier": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "buildLab": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BuildLabResponse"
+              }
+            ],
+            "nullable": true
+          },
+          "rankedBuilds": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChampionBuildsResponseChampionScopedSection"
+              }
+            ]
+          },
+          "situationalItems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftSituationalItem"
+            }
+          },
+          "evidenceNotes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftCandidate": {
+        "required": [
+          "addedCapabilities",
+          "alias",
+          "allySynergies",
+          "blindPick",
+          "capabilities",
+          "championId",
+          "explanations",
+          "flexRoles",
+          "inChampionPool",
+          "name",
+          "role"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "inChampionPool": {
+            "type": "boolean"
+          },
+          "roleEvidence": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftObservedRate"
+              }
+            ],
+            "nullable": true
+          },
+          "flexRoles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "laneMatchup": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftPairEvidence"
+              }
+            ],
+            "nullable": true
+          },
+          "allySynergies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPairEvidence"
+            }
+          },
+          "blindPick": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftBlindPickEvidence"
+              }
+            ]
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "addedCapabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "explanations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftCatalogResponse": {
+        "required": [
+          "champions",
+          "patches",
+          "patchSelection",
+          "rankTier",
+          "region"
+        ],
+        "type": "object",
+        "properties": {
+          "patchSelection": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AnalyticsPatchSelection"
+              }
+            ]
+          },
+          "catalogPatch": {
+            "type": "string",
+            "nullable": true
+          },
+          "rankTier": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "computedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "patches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublishedAnalyticsPatchOptionDto"
+            }
+          },
+          "champions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftChampion"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftChampion": {
+        "required": [
+          "alias",
+          "capabilities",
+          "capabilitiesReviewed",
+          "championId",
+          "classes",
+          "name",
+          "roles"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "classes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilitiesReviewed": {
+            "type": "boolean"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftRoleEvidence"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftComposition": {
+        "required": [
+          "damageProfileCount",
+          "engage",
+          "frontline",
+          "observations",
+          "peel",
+          "pickCount",
+          "reviewedPicks",
+          "scaling",
+          "unfilledRoles",
+          "unknownRolePicks"
+        ],
+        "type": "object",
+        "properties": {
+          "pickCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reviewedPicks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "unfilledRoles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unknownRolePicks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "damageProfileCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "physicalShare": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "magicShare": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "trueShare": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "frontline": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "engage": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "peel": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "scaling": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "damageScope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftEvidenceScope"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftDamageProfile": {
+        "required": [
+          "games",
+          "magicShare",
+          "meanTotalDamage",
+          "physicalShare",
+          "scope",
+          "trueShare"
+        ],
+        "type": "object",
+        "properties": {
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "physicalShare": {
+            "type": "number",
+            "format": "double"
+          },
+          "magicShare": {
+            "type": "number",
+            "format": "double"
+          },
+          "trueShare": {
+            "type": "number",
+            "format": "double"
+          },
+          "meanTotalDamage": {
+            "type": "number",
+            "format": "double"
+          },
+          "scope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftEvidenceScope"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftEvidenceScope": {
+        "required": [
+          "patch",
+          "rankProvenance",
+          "rankTier",
+          "region",
+          "source"
+        ],
+        "type": "object",
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "rankTier": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "rankProvenance": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftObservedRate": {
+        "required": [
+          "confidenceHigh",
+          "confidenceLow",
+          "games",
+          "isLowSample",
+          "scope",
+          "winRate",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "winRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "confidenceLow": {
+            "type": "number",
+            "format": "double"
+          },
+          "confidenceHigh": {
+            "type": "number",
+            "format": "double"
+          },
+          "isLowSample": {
+            "type": "boolean"
+          },
+          "scope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftEvidenceScope"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPairEvidence": {
+        "required": [
+          "observed",
+          "pairType",
+          "partnerChampionId",
+          "partnerRole",
+          "signal"
+        ],
+        "type": "object",
+        "properties": {
+          "partnerChampionId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "partnerRole": {
+            "type": "string"
+          },
+          "pairType": {
+            "type": "string"
+          },
+          "observed": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftObservedRate"
+              }
+            ]
+          },
+          "baseline": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftObservedRate"
+              }
+            ],
+            "nullable": true
+          },
+          "delta": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "signal": {
+            "type": "string"
+          },
+          "focalChampionId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "focalRole": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPersonalPoolResponse": {
+        "required": [
+          "entries",
+          "hasTrackedHistory",
+          "limit",
+          "linkedAccount",
+          "roles",
+          "sampledMatches"
+        ],
+        "type": "object",
+        "properties": {
+          "linkedAccount": {
+            "type": "boolean"
+          },
+          "hasTrackedHistory": {
+            "type": "boolean"
+          },
+          "sampledMatches": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "oldestMatchAt": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "latestMatchAt": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPoolEntry"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPoolRoleHistory"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPick": {
+        "required": [
+          "championId"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPoolAddition": {
+        "required": [
+          "championId",
+          "favorableOpponentIds",
+          "pairGames"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "favorableOpponentIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "pairGames": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPoolBlindOption": {
+        "required": [
+          "championId",
+          "evidence"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "evidence": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftBlindPickEvidence"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPoolCoverage": {
+        "required": [
+          "blindOptions",
+          "blindPickOptions",
+          "challengingOpponents",
+          "championIds",
+          "complementaryChampionIds",
+          "complementaryOptions",
+          "coveredOpponents",
+          "supportedRolePicks",
+          "unresolvedOpponents"
+        ],
+        "type": "object",
+        "properties": {
+          "championIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "supportedRolePicks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "blindPickOptions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "coveredOpponents": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "challengingOpponents": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "unresolvedOpponents": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "complementaryChampionIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "matchupScope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftEvidenceScope"
+              }
+            ],
+            "nullable": true
+          },
+          "blindOptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPoolBlindOption"
+            }
+          },
+          "complementaryOptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftPoolAddition"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPoolEntry": {
+        "required": [
+          "championId",
+          "games",
+          "lastPlayedAt",
+          "role",
+          "winRate",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "type": "string"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "winRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "lastPlayedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftPoolRoleHistory": {
+        "required": [
+          "assignedGames",
+          "championsUnderThreeGames",
+          "role",
+          "topThreeGameShare",
+          "uniqueChampions"
+        ],
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "assignedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "uniqueChampions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "topThreeGameShare": {
+            "type": "number",
+            "format": "double"
+          },
+          "championsUnderThreeGames": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftRoleEvidence": {
+        "required": [
+          "observed",
+          "playShare",
+          "role"
+        ],
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "playShare": {
+            "type": "number",
+            "format": "double"
+          },
+          "observed": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftObservedRate"
+              }
+            ]
+          },
+          "damage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftDamageProfile"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftScenarioDto": {
+        "required": [
+          "createdAtUtc",
+          "draft",
+          "id",
+          "name",
+          "revision",
+          "updatedAtUtc"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "draft": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftAnalysisRequest"
+              }
+            ]
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftScenarioWriteRequest": {
+        "required": [
+          "draft",
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "draft": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DraftAnalysisRequest"
+              }
+            ]
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftSituationalItem": {
+        "required": [
+          "adjustedWinRate",
+          "games",
+          "isFallback",
+          "itemId",
+          "name",
+          "reason",
+          "scope",
+          "stageLabel"
+        ],
+        "type": "object",
+        "properties": {
+          "itemId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "stageLabel": {
+            "type": "string"
+          },
+          "games": {
+            "type": "number",
+            "format": "double"
+          },
+          "adjustedWinRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "isFallback": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "FavoriteSummonerDto": {
         "required": [
           "createdAtUtc",
@@ -9112,6 +12628,379 @@
           "sameTeamWins": {
             "type": "integer",
             "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalArchiveCoverage": {
+        "required": [
+          "completedChunks",
+          "failedChunks",
+          "partiallyImportedChunks"
+        ],
+        "type": "object",
+        "properties": {
+          "completedChunks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "partiallyImportedChunks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failedChunks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lastImportedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalDimensionPoint": {
+        "required": [
+          "games",
+          "laneGames",
+          "patch",
+          "sufficientSample",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "winRate": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "adoptionRate": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "laneGames": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "averageGoldDiffAt15": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "sufficientSample": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalDimensionSeries": {
+        "required": [
+          "id",
+          "points",
+          "totalGames"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "totalGames": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalDimensionPoint"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalPatchOption": {
+        "required": [
+          "isActive",
+          "patch",
+          "releaseDateUtc"
+        ],
+        "type": "object",
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "releaseDateUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "isActive": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalProvenanceCounts": {
+        "required": [
+          "postMatch",
+          "recentPreMatch",
+          "stalePreMatch",
+          "unknown"
+        ],
+        "type": "object",
+        "properties": {
+          "recentPreMatch": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "stalePreMatch": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "postMatch": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unknown": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalResearchCatalog": {
+        "required": [
+          "archiveCoverage",
+          "enabled",
+          "patches",
+          "schemaVersion"
+        ],
+        "type": "object",
+        "properties": {
+          "patches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalPatchOption"
+            }
+          },
+          "archiveCoverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HistoricalArchiveCoverage"
+              }
+            ]
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalResearchResponse": {
+        "required": [
+          "championId",
+          "enabled",
+          "items",
+          "matchups",
+          "minimumGames",
+          "ranks",
+          "rankTier",
+          "region",
+          "regions",
+          "role",
+          "schemaVersion",
+          "trend"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "rankTier": {
+            "type": "string"
+          },
+          "minimumGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "trend": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalTrendPoint"
+            }
+          },
+          "matchups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalDimensionSeries"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalDimensionSeries"
+            }
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalScopeSeries"
+            }
+          },
+          "ranks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalScopeSeries"
+            }
+          },
+          "previousWindowEndPatch": {
+            "type": "string",
+            "nullable": true
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalScopePoint": {
+        "required": [
+          "games",
+          "patch"
+        ],
+        "type": "object",
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "winRate": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalScopeSeries": {
+        "required": [
+          "points",
+          "scope",
+          "totalGames"
+        ],
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "totalGames": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalScopePoint"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoricalTrendPoint": {
+        "required": [
+          "games",
+          "laneGames",
+          "patch",
+          "provenance",
+          "releaseDateUtc",
+          "sufficientSample",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "releaseDateUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "winRate": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "laneGames": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "averageGoldDiffAt15": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "averageXpDiffAt15": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "averageCsDiffAt15": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "sufficientSample": {
+            "type": "boolean"
+          },
+          "provenance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HistoricalProvenanceCounts"
+              }
+            ]
+          },
+          "updatedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -11659,6 +15548,32 @@
         },
         "additionalProperties": false
       },
+      "SaveCoachingGoalRequest": {
+        "required": [
+          "metric",
+          "target"
+        ],
+        "type": "object",
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "target": {
+            "type": "number",
+            "format": "double"
+          },
+          "championId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "role": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "SituationalSlotDto": {
         "required": [
           "options",
@@ -12858,10 +16773,19 @@
       "name": "ChampionAnalytics"
     },
     {
+      "name": "Coaching"
+    },
+    {
       "name": "DatasetStats"
     },
     {
       "name": "DesktopTelemetry"
+    },
+    {
+      "name": "Draft"
+    },
+    {
+      "name": "HistoricalResearch"
     },
     {
       "name": "Leaderboards"
@@ -12886,6 +16810,9 @@
     },
     {
       "name": "SummonerStats"
+    },
+    {
+      "name": "UserDraft"
     },
     {
       "name": "UserPreferences"

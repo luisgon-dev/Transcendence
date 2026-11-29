@@ -219,6 +219,9 @@ jobs:
         run: |
           psql -h localhost -U postgres -d transcendence_perf -f scripts/perf/seed-leaderboard.sql
           psql -h localhost -U postgres -d transcendence_perf -f scripts/e2e/seed-profile.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d transcendence_perf -f scripts/e2e/seed-coaching.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d transcendence_perf -f scripts/e2e/seed-draft.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d transcendence_perf -f scripts/e2e/seed-research.sql
 
       - name: Start WebAPI
         env:
@@ -228,6 +231,7 @@ jobs:
           ConnectionStrings__MainDatabase: "Host=localhost;Port=5432;Database=transcendence_perf;Username=postgres;Password=postgres;Application Name=transcendence-performance-ci;Maximum Pool Size=20;Minimum Pool Size=0"
           ConnectionStrings__Redis: "localhost:6379"
           Database__AutoMigrate: "false"
+          Analytics__BuildLab__Enabled: "true"
         run: |
           mkdir -p .performance-artifacts
           dotnet run \

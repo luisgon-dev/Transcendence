@@ -5,5 +5,8 @@
   "/account/register",
   "/lol",
   "/lol/multi-search",
-  "/lol/live"
+  "/lol/live",
+  "/lol/draft",
+  "/lol/research",
+  "/lol/summoners/na/Kronic-NA1/coaching"
 ]

@@ -18,6 +18,8 @@ const NAV_LINKS: NavLink[] = [
   { href: "/lol/tierlist", label: "Tier List" },
   { href: "/lol/leaderboards", label: "Leaderboards", mobileLabel: "Ranks" },
   { href: "/lol/champions", label: "Champions" },
+  { href: "/lol/draft", label: "Draft Lab", mobileLabel: "Draft" },
+  { href: "/lol/research", label: "Patch Research", mobileLabel: "Research" },
   { href: "/lol/builds", label: "Build Lab", mobileLabel: "Builds", requiresBuildLab: true },
   { href: "/lol/items", label: "Items" },
   { href: "/lol/pro-builds", label: "Pro Solo Queue", mobileLabel: "Pro" }

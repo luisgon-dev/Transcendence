@@ -1,5 +1,6 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Repositories.Interfaces;
 
 namespace Transcendence.Data.Repositories.Implementations;
@@ -21,15 +22,38 @@ public class RankRepository(TranscendenceContext context) : IRankRepository
         {
             var existing = existingRanks.FirstOrDefault(r => r.QueueType == incoming.QueueType);
 
+            var changed = existing == null || existing.Tier != incoming.Tier ||
+                          existing.RankNumber != incoming.RankNumber ||
+                          existing.LeaguePoints != incoming.LeaguePoints ||
+                          existing.Wins != incoming.Wins || existing.Losses != incoming.Losses;
+            var observedAt = incoming.UpdatedAt.Kind == DateTimeKind.Utc && incoming.UpdatedAt > DateTime.UnixEpoch && incoming.UpdatedAt <= DateTime.UtcNow
+                ? incoming.UpdatedAt : DateTime.UtcNow;
+            var queue = incoming.QueueType.Trim().ToUpperInvariant();
+            var tier = incoming.Tier.Trim().ToUpperInvariant();
+            if (queue == "RANKED_SOLO_5X5" && tier.Length is > 0 and <= 16)
+            {
+                var cutoff = observedAt.AddHours(-6);
+                var local = context.Set<ObservedRankFact>().Local.Where(x => x.SummonerId == summoner.Id && x.QueueType == queue &&
+                        x.ObservedAtUtc >= cutoff && x.ObservedAtUtc <= observedAt)
+                    .OrderByDescending(x => x.ObservedAtUtc).FirstOrDefault();
+                var stored = await context.Set<ObservedRankFact>().AsNoTracking().Where(x => x.SummonerId == summoner.Id &&
+                        x.QueueType == queue && x.ObservedAtUtc >= cutoff && x.ObservedAtUtc <= observedAt)
+                    .OrderByDescending(x => x.ObservedAtUtc).FirstOrDefaultAsync(cancellationToken);
+                var latest = local is null || stored?.ObservedAtUtc > local.ObservedAtUtc ? stored : local;
+                if (latest is null || latest.Tier != tier || latest.Division != incoming.RankNumber || latest.LeaguePoints != incoming.LeaguePoints ||
+                    latest.Wins != incoming.Wins || latest.Losses != incoming.Losses)
+                {
+                    context.Set<ObservedRankFact>().Add(new ObservedRankFact
+                    {
+                        Id = Guid.NewGuid(), SummonerId = summoner.Id, QueueType = queue, Tier = tier,
+                        Division = incoming.RankNumber, LeaguePoints = incoming.LeaguePoints,
+                        Wins = incoming.Wins, Losses = incoming.Losses, ObservedAtUtc = observedAt
+                    });
+                }
+            }
+
             if (existing != null)
             {
-                // Determine if any relevant fields changed
-                var changed = existing.Tier != incoming.Tier ||
-                              existing.RankNumber != incoming.RankNumber ||
-                              existing.LeaguePoints != incoming.LeaguePoints ||
-                              existing.Wins != incoming.Wins ||
-                              existing.Losses != incoming.Losses;
-
                 if (changed)
                 {
                     // Snapshot the previous state into history unless it is already the latest

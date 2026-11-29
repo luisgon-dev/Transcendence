@@ -74,6 +74,18 @@ const NAVIGATION_ITEMS: readonly NavigationItem[] = [
     requiresBuildLab: true
   },
   {
+    label: "Draft Lab",
+    detail: "Compare picks, teams, and your champion pool",
+    href: "/lol/draft",
+    keywords: "draft champion select team composition pool synergy"
+  },
+  {
+    label: "Patch Research",
+    detail: "Explore champion, matchup, and item trends across patches",
+    href: "/lol/research",
+    keywords: "historical data analytics patch history trends"
+  },
+  {
     label: "Items",
     detail: "Item usage and win rates",
     href: "/lol/items",

@@ -399,6 +399,8 @@ during normal serving.
 
 ## Monitoring and network requirements
 
+The competitive-intelligence release includes new Grafana dashboard and alert provisioning files in its signed bundle. After the application release is healthy, sync `config/monitoring/grafana/dashboards/competitive-intelligence.json` and `config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml` to the existing monitoring stack. Confirm historical and coaching last-success gauges, processed-match counters, archive replay failures and dirty-benchmark age at the actual worker metrics target. Initial historical coverage grows incrementally and should not be presented as fully backfilled until its reported archive coverage confirms that.
+
 The release and backup services write textfile metrics into the existing
 `/var/lib/transcendence-perf/textfile` collector directory. Override with
 `TRN_RELEASE_TEXTFILE_DIR` only if node-exporter mounts that same directory.

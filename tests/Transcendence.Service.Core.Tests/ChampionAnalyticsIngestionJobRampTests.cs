@@ -9,11 +9,13 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.Service;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Diagnostics;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
@@ -422,6 +424,30 @@ public class ChampionAnalyticsIngestionJobRampTests
     }
 
     [Fact]
+    public async Task ExecuteForRegionAsync_CoverageReservesOnlyExistingBudgetForUnderrepresentedTier()
+    {
+        var fixedBudget = new FixedAdaptiveBudgetPolicy(new AdaptiveThroughputBudgetDecision(
+            AdaptiveThroughputBudgetMode.Balanced, MaxCandidates: 10, QueueTarget: 4, IncludeAllModes: false,
+            CoverageRatio: 0.2d, BacklogAgeMinutes: 120d, RecentVelocityPerHour: 2d, CandidatePressureRatio: 2d));
+        await using var harness = await Harness.CreateAsync(fixedBudget, coverageAwareSampling: true);
+        harness.SeedActivePatch("15.2", DateTime.UtcNow.AddHours(-2));
+        harness.SeedSuccessfulMatch("15.2");
+        for (var i = 0; i < 6; i++) harness.SeedRankedSummoner($"Apex{i}", "NA1", DateTime.UtcNow.AddHours(-12), DateTime.UtcNow.AddDays(-3));
+        harness.SeedRankedSummoner("Undercovered", "NA1", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow.AddDays(-3), "GOLD");
+        foreach (var tier in RankTierCatalog.AllTiers.Where(t => t != "GOLD"))
+        foreach (var role in new[] { "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY" })
+            harness.Db.Add(new HistoricalCoverageStat { Patch = "15.2", PlatformRegion = "NA1", Role = role, RankTier = tier,
+                RankProvenance = RankObservationProvenance.RecentPreMatch, Games = 200, UpdatedAtUtc = DateTime.UtcNow });
+        await harness.Db.SaveChangesAsync();
+        var queued = new List<Job>();
+        harness.BackgroundJobClient.Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>())).Callback<Job,IState>((job,_) => queued.Add(job)).Returns("job-id");
+        await harness.Job.ExecuteForRegionAsync("NA1", CancellationToken.None);
+        queued.Should().HaveCount(4);
+        queued[0].Args[0].Should().Be("Undercovered");
+        queued.Skip(1).Select(job => (string)job.Args[0]).Should().OnlyContain(name => name.StartsWith("Apex"));
+    }
+
+    [Fact]
     public async Task ExecuteForRegionAsync_PrefersApexPlayersWhoseRankMovedSinceTheirLastSync()
     {
         var fixedBudgetPolicy = new FixedAdaptiveBudgetPolicy(new AdaptiveThroughputBudgetDecision(
@@ -552,7 +578,8 @@ public class ChampionAnalyticsIngestionJobRampTests
 
         public static async Task<Harness> CreateAsync(
             IAdaptiveThroughputBudgetPolicy? adaptiveBudgetPolicy = null,
-            MultiRegionIngestionOptions? multiRegionOptions = null)
+            MultiRegionIngestionOptions? multiRegionOptions = null,
+            bool coverageAwareSampling = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -625,6 +652,7 @@ public class ChampionAnalyticsIngestionJobRampTests
                     MaxRefreshJobsToQueuePerRun = 2,
                     RefreshLockMinutes = 10,
                     PrioritizeFavoriteSummoners = false,
+                    CoverageAwareSamplingEnabled = coverageAwareSampling,
                     FallbackToTrackedSummoners = true,
                     PauseWhenApiPriorityRefreshActive = true,
                     NewPatchRampHours = 48,

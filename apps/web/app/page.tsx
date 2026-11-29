@@ -67,9 +67,9 @@ const SAMPLE_PROFILE = {
 const GAME_PHASES = [
   {
     phase: "Champ select",
-    title: "Scout your lobby",
-    description: "Paste the lobby chat to compare ranks, roles, recent form, and champion pools.",
-    href: "/lol/multi-search"
+    title: "Explore your draft",
+    description: "Compare champion choices, team compositions, lane matchups, and your own champion pool.",
+    href: "/lol/draft"
   },
   {
     phase: "Loading screen",
@@ -79,9 +79,9 @@ const GAME_PHASES = [
   },
   {
     phase: "Post-game",
-    title: "Review the match",
-    description: `Open ${SAMPLE_PROFILE.label} to see match scoreboards, gold leads, and builds.`,
-    href: SAMPLE_PROFILE.href
+    title: "Review performance",
+    description: `Open ${SAMPLE_PROFILE.label} for performance benchmarks, recent progress, and detailed match reviews.`,
+    href: `${SAMPLE_PROFILE.href}/coaching`
   }
 ] as const;
 

@@ -22,7 +22,22 @@ export function isAllowedPublicProxyPath(method: string, path: string[]): boolea
   if (!PUBLIC_NAMESPACES.has(path[0])) return false;
   if (method !== "GET") return false;
 
-  if (path[1] === "summoners") return true;
+  if (path[1] === "summoners") {
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path[2] ?? "") &&
+        path[3]?.toLowerCase() === "coaching") {
+      return path.length === 4 || (path.length === 6 && path[4].toLowerCase() === "matches");
+    }
+    return true;
+  }
+
+  if (path[1] === "draft") {
+    return (path.length === 3 && path[2] === "catalog") ||
+      (path.length === 4 && path[2] === "build" && /^\d+$/.test(path[3]));
+  }
+
+  if (path[1] === "analytics" && path[2] === "history" && path.length === 4) {
+    return path[3] === "catalog" || /^\d+$/.test(path[3]);
+  }
 
   // `lol/analytics/build-lab/{championId}` only. Other analytics routes keep
   // using server-side rendering or their existing authenticated boundaries.

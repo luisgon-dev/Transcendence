@@ -13,6 +13,9 @@ public class ChampionAnalyticsIngestionJobOptions
     public bool PrioritizeTrackedHighValueSummoners { get; set; } = true;
     public bool PrioritizeRankedHighEloSummoners { get; set; } = true;
     public bool FallbackToTrackedSummoners { get; set; } = true;
+    public bool CoverageAwareSamplingEnabled { get; set; }
+    public int CoverageSamplingPercent { get; set; } = 25;
+    public int CoverageTargetPerRankRole { get; set; } = 200;
     public bool PauseWhenApiPriorityRefreshActive { get; set; } = true;
     public int NewPatchRampHours { get; set; } = 48;
 

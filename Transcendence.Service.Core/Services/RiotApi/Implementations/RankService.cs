@@ -10,6 +10,7 @@ public class RankService(ILeagueEntriesClient leagueEntriesClient) : IRankServic
         CancellationToken cancellationToken = default)
     {
         var entries = await leagueEntriesClient.GetLeagueEntriesAsync(summonerPuuid, platformRoute, cancellationToken);
+        var observedAt = DateTime.UtcNow;
 
         // Normalize and return Rank models without binding to a Summoner; caller will attach.
         return entries.Select(e => new Rank
@@ -19,7 +20,8 @@ public class RankService(ILeagueEntriesClient leagueEntriesClient) : IRankServic
             RankNumber = e.Rank ?? string.Empty,
             LeaguePoints = e.LeaguePoints,
             Wins = e.Wins,
-            Losses = e.Losses
+            Losses = e.Losses,
+            UpdatedAt = observedAt
         }).ToList();
     }
 }

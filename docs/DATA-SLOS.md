@@ -17,6 +17,8 @@ changing query or index policy. Never label a stored observation as a fresh prob
 
 ## Provenance and equivalence
 
+The new historical, draft and coaching datasets retain observation provenance separately from the legacy current-rank analytics. A rank-specific historical cohort requires a genuine pre-match observation within 72 hours. Stale prior observations, observations after the match, and unknown rank remain available only in all-rank counts with explicit coverage breakdowns. No historical rank is inferred from a player's current ladder position. See [historical analytics](HISTORICAL-ANALYTICS.md) for eligibility and archive coverage.
+
 Rank segmentation uses the **latest stored rank**, not rank at match time. Flex
 uses current Flex rank; ARAM/Arena use Solo/Duo as a skill segment. Rank refreshes
 can therefore move old games between cohorts. These are observed tracked-game

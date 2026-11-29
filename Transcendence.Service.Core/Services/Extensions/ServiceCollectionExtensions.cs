@@ -8,6 +8,9 @@ using Transcendence.Service.Core.Services.Analysis.Implementations;
 using Transcendence.Service.Core.Services.Analysis.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
+using Transcendence.Service.Core.Services.Analytics.Historical;
+using Transcendence.Service.Core.Services.Coaching;
+using Transcendence.Service.Core.Services.Draft;
 using Transcendence.Service.Core.Services.Auth.Implementations;
 using Transcendence.Service.Core.Services.Auth.Interfaces;
 using Transcendence.Service.Core.Services.Cache;
@@ -43,6 +46,9 @@ public static class ServiceCollectionExtensions
     // Shared services used by both the keyless WebAPI host and the worker host.
     public static IServiceCollection AddTranscendenceCore(this IServiceCollection services)
     {
+        services.AddCoachingCore();
+        services.AddHistoricalAnalytics();
+        services.AddDraftCore();
         services.AddDataProtection().SetApplicationName("Transcendence");
         services.AddScoped<IBackgroundOperationTracker, BackgroundOperationTracker>();
         services.AddScoped<IBackgroundOperationDispatcher, BackgroundOperationDispatcher>();
@@ -88,6 +94,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IChampionAnalyticsService, ChampionAnalyticsService>();
         services.AddScoped<ChampionScopedSectionService>();
         services.AddScoped<IAnalyticsPatchQueryService, AnalyticsPatchQueryService>();
+        services.AddScoped<IAnalyticsPublicationService, AnalyticsPublicationService>();
         services.AddScoped<IDatasetStatsService, DatasetStatsService>();
         services.AddScoped<IBuildResourceAnalyticsService, BuildResourceAnalyticsService>();
         services.AddScoped<IBuildResourceSnapshotRefresher, BuildResourceSnapshotRefresher>();
@@ -140,6 +147,9 @@ public static class ServiceCollectionExtensions
     // Worker-only orchestration, bootstrap, and recurring job graph.
     public static IServiceCollection AddTranscendenceWorkerCore(this IServiceCollection services)
     {
+        services.AddHistoricalAnalyticsWriter();
+        services.AddCoachingWorker();
+        services.AddScoped<RefreshCoachingFactsJob>();
         services.AddSingleton<IMatchArchiveDestination, NetworkMatchArchiveDestination>();
         services.AddSingleton<MatchArchiveTelemetry>();
         services.AddSingleton<StorageMaintenanceFilter>();

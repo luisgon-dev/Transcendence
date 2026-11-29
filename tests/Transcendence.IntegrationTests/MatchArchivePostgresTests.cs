@@ -15,6 +15,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
 using Transcendence.Service.Core.Services.Operations;
+using Transcendence.Service.Core.Services.Analytics.Historical;
 
 namespace Transcendence.IntegrationTests;
 
@@ -78,6 +79,119 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
             MatchId = match.MatchId, Puuid = summoner.Puuid!, SeasonKey = "2026", Patch = match.Patch });
         if (facts) db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch
             { MatchId = match.Id, Patch = match.Patch!, MaterializedAtUtc = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+        return match;
+    }
+
+    [Fact]
+    public async Task HistoricalFacts_ReplacementArchiveGateAndVerifiedReplayAreIdempotent()
+    {
+        var options = Options.Create(new HistoricalAnalyticsOptions { MatchBatchSize = 10, MinimumGames = 10 });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(), NullLogger<HistoricalArchiveReplay>.Instance);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        var now = DateTime.UtcNow.AddDays(-80);
+        var match = await SeedCompetitiveAsync(now, 103, 112);
+        var focalId = match.Participants.Single(p => p.ChampionId == 103).Id;
+        (await materializer.MaterializeRawBatchAsync(10, false, CancellationToken.None)).Should().Be(1);
+        var first = await db.Set<HistoricalParticipantFact>().SingleAsync(p => p.SourceParticipantId == focalId);
+        first.RankProvenance.Should().Be(RankObservationProvenance.RecentPreMatch);
+        first.RankTier.Should().Be("GOLD");
+        first.GoldDiffAt15.Should().BeNull();
+        var opponentFact = await db.Set<HistoricalParticipantFact>().SingleAsync(p => p.MatchId == match.Id && p.ChampionId == 112);
+        opponentFact.RankProvenance.Should().Be(RankObservationProvenance.PostMatch);
+        db.ChangeTracker.Clear();
+
+        var raw = await db.Matches.Include(m => m.Participants).ThenInclude(p => p.Items).SingleAsync(m => m.Id == match.Id);
+        var focal = raw.Participants.Single(p => p.Id == focalId);
+        focal.Items.First(item => item.SlotIndex == 0).ItemId = 3002;
+        raw.FetchedAt = DateTime.UtcNow;
+        db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState { MatchId = raw.Id, Match = raw, Status = MatchTimelineFetchStatus.Success,
+            LastSuccessAtUtc = DateTime.UtcNow, SchemaVersion = 2, SourcePatch = raw.Patch });
+        db.MatchParticipantTimelineSnapshots.AddRange(raw.Participants.Select(p => new MatchParticipantTimelineSnapshot
+        {
+            MatchId = raw.Id, Match = raw, ParticipantId = p.ParticipantId, MinuteMark = 15, FrameTimestampMs = 900000,
+            Gold = p.TeamId == 100 ? 6000 : 5200, Xp = 9000, Cs = 110, QualityFlags = "EXACT", DerivedAtUtc = DateTime.UtcNow
+        }));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        (await materializer.MaterializeRawBatchAsync(10, false, CancellationToken.None, preferRecent: true)).Should().Be(1);
+        var corrected = await db.Set<HistoricalParticipantFact>().AsNoTracking().SingleAsync(f => f.SourceParticipantId == focalId);
+        corrected.GoldDiffAt15.Should().Be(800);
+        corrected.ItemIds.Should().Equal(3002);
+        var stat = await db.Set<HistoricalResearchStat>().AsNoTracking().SingleAsync(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion);
+        stat.Games.Should().Be(1);
+        stat.LaneGames.Should().Be(1);
+        stat.GoldDiffAt15Sum.Should().Be(800);
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Item && s.DimensionId == 3001).SumAsync(s => s.Games)).Should().Be(0);
+        await materializer.ReconcileAsync(10, CancellationToken.None);
+
+        var second = await SeedCompetitiveAsync(now.AddHours(1), 103, 112);
+        await db.Set<HistoricalParticipantFact>().Where(f => f.SourceParticipantId == focalId).ExecuteDeleteAsync();
+        db.ChangeTracker.Clear();
+        settings.RequireHistoricalFacts = true;
+        await retention.RunAsync(CancellationToken.None);
+        (await db.MatchArchiveEntries.CountAsync()).Should().BeGreaterThan(0);
+        (await db.Matches.IgnoreQueryFilters().AnyAsync(m => m.Id == second.Id)).Should().BeTrue("archive must wait for committed historical facts");
+        db.ChangeTracker.Clear();
+        (await materializer.MaterializeRawBatchAsync(10, true, CancellationToken.None)).Should().Be(1);
+        (await materializer.MaterializeRawBatchAsync(10, true, CancellationToken.None)).Should().Be(1);
+        await retention.RunAsync(CancellationToken.None);
+        (await db.Matches.IgnoreQueryFilters().AnyAsync(m => m.Id == match.Id || m.Id == second.Id)).Should().BeFalse();
+        (await db.Set<HistoricalParticipantFact>().CountAsync(f => f.MatchId == match.Id || f.MatchId == second.Id)).Should().Be(4);
+
+        var legacy = await SeedCompetitiveAsync(now.AddHours(2), 103, 112);
+        settings.RequireHistoricalFacts = false;
+        await retention.RunAsync(CancellationToken.None);
+        (await db.Matches.IgnoreQueryFilters().AnyAsync(m => m.Id == legacy.Id)).Should().BeFalse();
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == legacy.Id)).Should().BeFalse();
+        db.ChangeTracker.Clear();
+        var count = await replay.ReplayNextAsync(materializer, 10, () => Task.FromResult(true), CancellationToken.None);
+        count += await replay.ReplayNextAsync(materializer, 10, () => Task.FromResult(true), CancellationToken.None);
+        count.Should().Be(3);
+        (await replay.ReplayNextAsync(materializer, 10, () => Task.FromResult(true), CancellationToken.None)).Should().Be(0);
+        (await db.Set<HistoricalArchiveImport>().CountAsync(a => a.ImportedAtUtc != null)).Should().Be(2);
+        (await db.Set<HistoricalArchiveImport>().CountAsync(a => a.CoachingImportedAtUtc != null)).Should().Be(2);
+        (await db.Set<CoachingMatchFact>().CountAsync(f => f.MatchId == match.Id || f.MatchId == second.Id || f.MatchId == legacy.Id)).Should().Be(6);
+        (await db.Set<HistoricalParticipantFact>().CountAsync(f => f.ChampionId == 103)).Should().Be(3);
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(3);
+
+        var research = new HistoricalResearchService(db, options);
+        var all = await research.GetChampionAsync(103, "MIDDLE", "NA1", "ALL", 2, "archive-old", 112, 3002, CancellationToken.None);
+        all.Trend.Single(t => t.Patch == "archive-old").Games.Should().Be(3);
+        all.Trend.Single(t => t.Patch == "archive-old").WinRate.Should().BeNull("a thin sample must not show an authoritative rate");
+        all.Items.Single(i => i.Id == 3002).Points.Single(p => p.Patch == "archive-old").Games.Should().Be(1);
+        var filtered = await research.GetChampionAsync(112, "MIDDLE", "NA1", "EMERALD", 2, "archive-old", null, null, CancellationToken.None);
+        filtered.Trend.Sum(p => p.Games).Should().Be(0,"post-match observations cannot create rank cohorts");
+        filtered.Trend.Sum(p => p.Provenance.PostMatch).Should().Be(3);
+        await db.Set<HistoricalMatchManifest>().Where(m => m.MatchId == match.Id).ExecuteUpdateAsync(set => set.SetProperty(m => m.FactPayload, new byte[] { 1, 2, 3 }));
+        await materializer.ReconcileAsync(10, CancellationToken.None);
+        var repairedManifest = await db.Set<HistoricalMatchManifest>().AsNoTracking().SingleAsync(m => m.MatchId == match.Id);
+        HistoricalFactJournal.TryDecode(repairedManifest, out _).Should().BeTrue();
+        await db.Set<HistoricalParticipantFact>().Where(f => f.SourceParticipantId == focalId).ExecuteDeleteAsync();
+        await materializer.ReconcileAsync(10, CancellationToken.None);
+        (await db.Set<HistoricalParticipantFact>().AnyAsync(f => f.SourceParticipantId == focalId)).Should().BeTrue();
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(3);
+    }
+
+    private async Task<Match> SeedCompetitiveAsync(DateTime start, int champion, int opponent)
+    {
+        var match = new Match { Id = Guid.NewGuid(), MatchId = "NA1_" + Guid.NewGuid().ToString("N"), Patch = "archive-old",
+            Status = FetchStatus.Success, QueueId = 420, QueueType = "420", QueueFamily = "RANKED_SOLO_DUO", PlatformRegion = "NA1", Duration = 1800,
+            MatchDate = new DateTimeOffset(start).ToUnixTimeMilliseconds(), FetchedAt = start.AddHours(1) };
+        db.Add(match);
+        foreach (var (team, id, sequence) in new[] { (100, champion, 1), (200, opponent, 6) })
+        {
+            var player = new Summoner { Id = Guid.NewGuid(), Puuid = Guid.NewGuid().ToString("N"), PlatformRegion = "NA1", Region = "AMERICAS" };
+            var participant = new MatchParticipant { Id = Guid.NewGuid(), MatchId = match.Id, Match = match, Summoner = player, SummonerId = player.Id,
+                ParticipantId = sequence, ChampionId = id, TeamId = team, TeamPosition = "MIDDLE", Win = team == 100, GoldEarned = 12000,
+                TotalMinionsKilled = 180, MagicDamageDealtToChampions = 20000, VisionScore = 19 };
+            db.Add(player); db.Add(participant);
+            db.Add(new ObservedRankFact { Id = Guid.NewGuid(), SummonerId = player.Id, QueueType = RankProvenanceResolver.SoloQueueType,
+                Tier = team == 100 ? "GOLD" : "EMERALD", ObservedAtUtc = team == 100 ? start.AddHours(-1) : start.AddHours(1) });
+            if (team == 100) db.Add(new MatchParticipantItem { MatchParticipantId = participant.Id, MatchParticipant = participant,
+                ItemId = 3001, PatchVersion = match.Patch!, SlotIndex = 0 });
+        }
+        db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch { MatchId = match.Id, Patch = match.Patch!, MaterializedAtUtc = DateTime.UtcNow });
         await db.SaveChangesAsync();
         return match;
     }

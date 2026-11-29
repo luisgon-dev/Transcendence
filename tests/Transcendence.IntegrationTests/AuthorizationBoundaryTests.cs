@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.OpenApi;
+using Swashbuckle.AspNetCore.Swagger;
 using Transcendence.Data.Models.Auth;
 using Transcendence.Service.Core.Services.Auth.Interfaces;
 using Transcendence.Service.Core.Services.Auth.Models;
@@ -22,6 +25,27 @@ namespace Transcendence.IntegrationTests;
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class AuthorizationBoundaryTests(PostgresIntegrationFixture fixture)
 {
+    [Fact]
+    public void Competitive_intelligence_openapi_serializes_named_operations_and_actual_security_schemes()
+    {
+        var document = fixture.Factory.Services.GetRequiredService<ISwaggerProvider>().GetSwagger("v1");
+        using var output = new StringWriter();
+        document.SerializeAsV3(new OpenApiJsonWriter(output));
+        using var serialized = JsonDocument.Parse(output.ToString());
+        var paths = serialized.RootElement.GetProperty("paths");
+        var analysis = paths.GetProperty("/api/lol/draft/analyze").GetProperty("post");
+        analysis.GetProperty("operationId").GetString().Should().Be("AnalyzeDraft");
+        analysis.GetProperty("security").EnumerateArray().SelectMany(x => x.EnumerateObject().Select(p => p.Name))
+            .Should().BeEquivalentTo("ApiKey", "Bearer");
+        var goals = paths.GetProperty("/api/lol/summoners/{summonerId}/coaching/goals").GetProperty("post");
+        goals.GetProperty("operationId").GetString().Should().Be("SaveCoachingGoal");
+        goals.GetProperty("security").EnumerateArray().SelectMany(x => x.EnumerateObject().Select(p => p.Name))
+            .Should().Equal("Bearer");
+        var research = paths.GetProperty("/api/lol/analytics/history/{championId}").GetProperty("get");
+        research.GetProperty("operationId").GetString().Should().Be("GetHistoricalChampionResearch");
+        (research.TryGetProperty("security", out var requirements) && requirements.GetArrayLength() > 0).Should().BeFalse();
+    }
+
     private const string PublicEndpoint = "/api/lol/analytics/regions";
     private const string AppOnlyEndpoint = "/api/lol/summoners/multi-search";               // POST
     private const string UserOnlyEndpoint = "/api/users/me/favorites";                       // GET
@@ -38,7 +62,7 @@ public sealed class AuthorizationBoundaryTests(PostgresIntegrationFixture fixtur
         var response = await client.GetAsync("/api/admin/release");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var release = await response.Content.ReadFromJsonAsync<Transcendence.Service.Core.Services.Admin.Models.AdminReleaseResponse>();
-        release!.LatestAppliedMigration.Should().EndWith("RetireUnusedTimelineEventPayloads");
+        release!.LatestAppliedMigration.Should().EndWith("CompetitiveIntelligence");
         release.SourceRevision.Should().NotBeNullOrWhiteSpace();
     }
 

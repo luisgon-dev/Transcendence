@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -34,7 +35,7 @@ public class AddOrUpdateHighEloProfiles(
     private static readonly TimeSpan RunLockReleaseTimeout = TimeSpan.FromSeconds(5);
 
     internal sealed record ApexLeagueState(
-        string Puuid, string Tier, string Division, int LeaguePoints, int Wins, int Losses);
+        string Puuid, string Tier, string Division, int LeaguePoints, int Wins, int Losses, DateTime ObservedAtUtc = default);
 
     [Queue(HangfireQueues.ApexCrawl)]
     public async Task Execute(CancellationToken stoppingToken)
@@ -144,20 +145,26 @@ public class AddOrUpdateHighEloProfiles(
 
         var challengerLeague = await riotApiContext.Api.LeagueV4()
             .GetChallengerLeagueAsync(platform, QueueType.RANKED_SOLO_5x5, stoppingToken);
+        var challengerObservedAt = DateTime.UtcNow;
         var grandmasterLeague = await riotApiContext.Api.LeagueV4()
             .GetGrandmasterLeagueAsync(platform, QueueType.RANKED_SOLO_5x5, stoppingToken);
+        var grandmasterObservedAt = DateTime.UtcNow;
         var masterLeague = await riotApiContext.Api.LeagueV4()
             .GetMasterLeagueAsync(platform, QueueType.RANKED_SOLO_5x5, stoppingToken);
+        var masterObservedAt = DateTime.UtcNow;
 
-        var leagueStates = new[] { challengerLeague, grandmasterLeague, masterLeague }
-            .SelectMany(league => league.Entries.Select(entry => new ApexLeagueState(
-                entry.Puuid, league.Tier.ToString(), entry.Rank.ToString(), entry.LeaguePoints, entry.Wins, entry.Losses)))
+        var leagueStates = new[] { (League: challengerLeague, At: challengerObservedAt), (League: grandmasterLeague, At: grandmasterObservedAt),
+                (League: masterLeague, At: masterObservedAt) }
+            .SelectMany(observation => observation.League.Entries.Select(entry => new ApexLeagueState(
+                entry.Puuid, observation.League.Tier.ToString(), entry.Rank.ToString(), entry.LeaguePoints, entry.Wins, entry.Losses, observation.At)))
             .Where(state => !string.IsNullOrWhiteSpace(state.Puuid))
             .GroupBy(state => state.Puuid, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var unchanged = await FindUnchangedSinceLastRefreshAsync(
             context, leagueStates, DateTime.UtcNow, stoppingToken);
         var summonerPuuids = leagueStates.Keys.Where(puuid => !unchanged.Contains(puuid)).ToList();
+
+        await RecordApexRankObservationsAsync(context, leagueStates, platform.ToString(), stoppingToken);
 
         logger.LogInformation(
             "High-elo profile refresh starting for {Platform}: {Count} summoners to process, {Skipped} unchanged since their last refresh.",
@@ -265,6 +272,39 @@ public class AddOrUpdateHighEloProfiles(
         }
 
         return unchanged;
+    }
+
+    internal static async Task RecordApexRankObservationsAsync(TranscendenceContext db, IReadOnlyDictionary<string, ApexLeagueState> leagueStates,
+        string platform, CancellationToken ct)
+    {
+        const string observationQueue = "RANKED_SOLO_5X5";
+        foreach (var chunk in leagueStates.Values.Where(state => state.ObservedAtUtc.Kind == DateTimeKind.Utc && state.ObservedAtUtc > DateTime.UnixEpoch)
+                     .Chunk(500))
+        {
+            var puuids = chunk.Select(state => state.Puuid).ToArray();
+            var known = await db.Summoners.AsNoTracking().Where(s => puuids.Contains(s.Puuid) && s.PlatformRegion == platform)
+                .Select(s => new { s.Id, s.Puuid }).ToListAsync(ct);
+            var ids = known.Select(s => s.Id).ToArray();
+            var cutoff = chunk.Min(s => s.ObservedAtUtc).AddHours(-24);
+            var recent = (await db.Set<ObservedRankFact>().AsNoTracking().Where(o => ids.Contains(o.SummonerId) && o.QueueType == observationQueue &&
+                o.ObservedAtUtc >= cutoff).ToListAsync(ct)).ToLookup(o => o.SummonerId);
+            var observed = new List<ObservedRankFact>();
+            foreach (var player in known)
+            {
+                var state = leagueStates[player.Puuid!];
+                var previous = recent[player.Id].Where(o => o.ObservedAtUtc <= state.ObservedAtUtc && o.ObservedAtUtc >= state.ObservedAtUtc.AddHours(-24))
+                    .OrderByDescending(o => o.ObservedAtUtc).FirstOrDefault();
+                if (previous is not null && previous.Tier == state.Tier && previous.Division == state.Division && previous.LeaguePoints == state.LeaguePoints &&
+                    previous.Wins == state.Wins && previous.Losses == state.Losses) continue;
+                observed.Add(new ObservedRankFact { Id = Guid.NewGuid(), SummonerId = player.Id, QueueType = observationQueue,
+                    Tier = state.Tier, Division = state.Division, LeaguePoints = state.LeaguePoints, Wins = state.Wins, Losses = state.Losses,
+                    ObservedAtUtc = state.ObservedAtUtc });
+            }
+            if (observed.Count == 0) continue;
+            db.Set<ObservedRankFact>().AddRange(observed);
+            await db.SaveChangesAsync(ct);
+            foreach (var observation in observed) db.Entry(observation).State = EntityState.Detached;
+        }
     }
 
     private async Task<bool> ReconcileTrackedOtpAsync(

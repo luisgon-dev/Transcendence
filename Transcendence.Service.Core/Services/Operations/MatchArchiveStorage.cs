@@ -12,6 +12,8 @@ namespace Transcendence.Service.Core.Services.Operations;
 public sealed class MatchArchiveOptions
 {
     public bool Enabled { get; set; }
+    public bool RequireHistoricalFacts { get; set; }
+    public bool RequireCoachingFacts { get; set; }
     public string Directory { get; set; } = "/var/lib/transcendence/archive";
     public string MaintenanceDirectory { get; set; } = "/var/lib/transcendence/maintenance";
     public int KeepPatches { get; set; } = 3;
@@ -44,8 +46,20 @@ public sealed class NetworkMatchArchiveDestination : IMatchArchiveDestination
 
     internal static bool IsNetworkMount(string directory, IEnumerable<string> mountInfo)
     {
-        var path = Path.GetFullPath(directory).TrimEnd('/');
-        if (path.Length == 0 || !Path.IsPathRooted(directory)) return false;
+        if (!directory.StartsWith("/", StringComparison.Ordinal) || directory.Contains('\0')) return false;
+        var segments = new List<string>();
+        foreach (var segment in directory.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".") continue;
+            if (segment == "..")
+            {
+                if (segments.Count > 0) segments.RemoveAt(segments.Count - 1);
+                continue;
+            }
+            segments.Add(segment);
+        }
+        var path = "/" + string.Join('/', segments);
+        if (path == "/") return false;
         var matches = new List<(string Path, string Type)>();
         foreach (var line in mountInfo)
         {

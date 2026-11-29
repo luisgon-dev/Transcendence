@@ -328,6 +328,10 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
       {expanded ? (
         <div id={matchPanelId} className="overflow-hidden">
           <div className="mt-4 border-t border-border/55 px-4 pt-4 md:px-5">
+            {match.queueId === 420 || (match.queueId === 0 && match.queueType === "420") ? (
+              <Link href={`/lol/summoners/${encodeURIComponent(region.toLowerCase())}/${encodeRiotIdPath({ gameName, tagLine })}/matches/${encodeURIComponent(match.matchId)}/review`}
+                className="mb-3 inline-flex min-h-11 items-center rounded-control border border-border bg-surface px-3 text-sm font-semibold text-primary hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-primary">Open post-game review</Link>
+            ) : null}
             {/* `undefined` is "not fetched yet" (the first frame before the load starts), so it
                 shares the skeleton; only a stored null means the match has no detail. */}
             {!detail && (detailBusy || (detail === undefined && !detailFailed)) ? (

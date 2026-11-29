@@ -13,8 +13,15 @@ describe("webVitalsRouteTemplate", () => {
   });
 
   it("keeps known static routes", () => {
+    expect(webVitalsRouteTemplate("/lol/draft")).toBe("/lol/draft");
+    expect(webVitalsRouteTemplate("/lol/research")).toBe("/lol/research");
     expect(webVitalsRouteTemplate("/lol/tierlist")).toBe("/lol/tierlist");
     expect(webVitalsRouteTemplate("/lol/builds")).toBe("/lol/builds");
+  });
+
+  it("buckets coaching and match review without retaining player or match identifiers", () => {
+    expect(webVitalsRouteTemplate("/lol/summoners/na/Kronic-NA1/coaching")).toBe("/lol/summoners/[region]/[riotId]/coaching");
+    expect(webVitalsRouteTemplate("/lol/summoners/na/Kronic-NA1/matches/NA1_123/review")).toBe("/lol/summoners/[region]/[riotId]/matches/[matchId]/review");
   });
 
   it("buckets a champion's Build Lab under one template", () => {

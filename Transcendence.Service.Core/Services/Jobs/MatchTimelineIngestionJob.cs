@@ -5,9 +5,11 @@ using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Coaching;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
 using DataMatch = Transcendence.Data.Models.LoL.Match.Match;
@@ -98,7 +100,9 @@ public class MatchTimelineIngestionJob(
         var maxRetryAttempts = Math.Max(1, jobOptions.MaxRetryAttempts);
         var buildLabEnabled = buildLabOptions.Value.Enabled;
         var targetSchemaVersion = TargetSchemaVersion(buildLabEnabled);
-        if (state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion)
+        var needsCoachingCapture = jobOptions.CaptureCoachingTimeline && !await db.Set<CoachingTimelinePayload>()
+            .AnyAsync(x => x.MatchId == match.Id && x.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion, ct);
+        if (state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion && !needsCoachingCapture)
             return;
 
         if (state.Status == MatchTimelineFetchStatus.PermanentlyFailed && state.RetryCount >= maxRetryAttempts)
@@ -195,12 +199,16 @@ public class MatchTimelineIngestionJob(
 
             // Derive and stage the ordered build path (item purchases + skill orders) from the same
             // frames; committed atomically with the snapshots by the SaveChangesAsync below.
-            var buildPathCoverageOk = await StageBuildPathRowsAsync(match, timeline.Info.Frames, buildLabEnabled, ct);
+            var (buildPathCoverageOk, purchasePaths) = await StageBuildPathRowsAsync(match, timeline.Info.Frames, buildLabEnabled, ct);
+
+            var completedAtUtc = DateTime.UtcNow;
+            if (jobOptions.CaptureCoachingTimeline)
+                await StageCoachingTimelineAsync(match.Id, timeline.Info.Frames, purchasePaths, buildPathCoverageOk, completedAtUtc, ct);
 
             state.Status = MatchTimelineFetchStatus.Success;
             state.RetryCount = 0;
             state.LastError = null;
-            state.LastSuccessAtUtc = DateTime.UtcNow;
+            state.LastSuccessAtUtc = completedAtUtc;
             state.SourcePatch = match.Patch;
             // Only mark the build-path schema as captured when item metadata was available; otherwise
             // leave it stale so the backfill re-ingests once metadata exists (snapshots/skills still land).
@@ -376,7 +384,7 @@ public class MatchTimelineIngestionJob(
     /// The lossless item lifecycle and rank context rows are Build Lab inputs only, so
     /// <paramref name="buildLabEnabled"/> gates them: with the flag off neither table is touched at all.
     /// </summary>
-    private async Task<bool> StageBuildPathRowsAsync(
+    private async Task<(bool CoverageOk, IReadOnlyList<ParticipantBuildPath> PurchasePaths)> StageBuildPathRowsAsync(
         DataMatch match,
         FramesTimeLine[] frames,
         bool buildLabEnabled,
@@ -493,7 +501,25 @@ public class MatchTimelineIngestionJob(
         if (buildLabEnabled)
             await StageRankContextRowsAsync(match, ct);
 
-        return coverageOk;
+        return (coverageOk, purchasePaths);
+    }
+
+    private async Task StageCoachingTimelineAsync(Guid matchId, FramesTimeLine[] frames,
+        IReadOnlyList<ParticipantBuildPath> purchasePaths, bool itemCoverageComplete, DateTime capturedAtUtc, CancellationToken ct)
+    {
+        var data = CoachingTimelineCodec.Capture(frames, purchasePaths, itemCoverageComplete);
+        var payload = CoachingTimelineCodec.CreatePayload(matchId, CoachingTimelineCodec.RichCaptureVersion,
+            capturedAtUtc, data);
+        var existing = await db.Set<CoachingTimelinePayload>().FindAsync([matchId], ct);
+        if (existing is null)
+            db.Set<CoachingTimelinePayload>().Add(payload);
+        else
+        {
+            existing.CaptureVersion = payload.CaptureVersion;
+            existing.CapturedAtUtc = payload.CapturedAtUtc;
+            existing.EventCoverageComplete = payload.EventCoverageComplete;
+            existing.Payload = payload.Payload;
+        }
     }
 
     private async Task StageRankContextRowsAsync(DataMatch match, CancellationToken ct)

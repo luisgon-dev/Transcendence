@@ -49,6 +49,8 @@ public sealed class WorkerRecurringJobPolicy(
     public const string RefreshProAnalyticsJobId = "refresh-pro-analytics";
     public const string RefreshBuildResourceAnalyticsJobId = "refresh-build-resource-analytics";
     public const string RefreshBuildLabStatsJobId = "refresh-build-lab-stats";
+    public const string RefreshCoachingFactsJobId = "refresh-coaching-facts";
+    public const string RefreshHistoricalAnalyticsJobId = "refresh-historical-analytics";
     public const string RefreshDatasetStatsJobId = "refresh-dataset-stats";
     public const string ArchiveMatchesJobId = "archive-matches";
 
@@ -91,6 +93,8 @@ public sealed class WorkerRecurringJobPolicy(
         RefreshProAnalyticsJobId,
         RefreshBuildResourceAnalyticsJobId,
         RefreshBuildLabStatsJobId,
+        RefreshCoachingFactsJobId,
+        RefreshHistoricalAnalyticsJobId,
         RefreshDatasetStatsJobId,
         ArchiveMatchesJobId,
         RetiredCreateBuildLabGenerationJobId,
@@ -116,6 +120,16 @@ public sealed class WorkerRecurringJobPolicy(
     {
         var descriptors = new List<WorkerRecurringJobDescriptor>
         {
+            CreateDescriptor(RefreshCoachingFactsJobId, "Jobs:Schedule:RefreshCoachingFactsCron",
+                schedule.RefreshCoachingFactsCron, schedule.EnableRefreshCoachingFacts,
+                (manager, cron) => manager.AddOrUpdate<RefreshCoachingFactsJob>(RefreshCoachingFactsJobId,
+                    job => job.ExecuteAsync(CancellationToken.None), cron,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc })),
+            CreateDescriptor(RefreshHistoricalAnalyticsJobId, "Jobs:Schedule:RefreshHistoricalAnalyticsCron",
+                schedule.RefreshHistoricalAnalyticsCron, schedule.EnableRefreshHistoricalAnalytics,
+                (manager, cron) => manager.AddOrUpdate<RefreshHistoricalAnalyticsJob>(RefreshHistoricalAnalyticsJobId,
+                    job => job.ExecuteAsync(CancellationToken.None), cron,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc })),
             CreateDescriptor(ArchiveMatchesJobId, "Jobs:Schedule:ArchiveMatchesCron",
                 schedule.ArchiveMatchesCron, schedule.EnableArchiveMatches,
                 (manager, cron) => manager.AddOrUpdate<ArchiveMatchesJob>(ArchiveMatchesJobId,

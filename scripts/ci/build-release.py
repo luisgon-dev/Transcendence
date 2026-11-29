@@ -24,7 +24,10 @@ def build(revision, records, output):
         if record.get("revision") != revision or not re.fullmatch(re.escape(expected) + r"[0-9a-f]{64}", record.get("image", "")):
             raise ValueError(f"Invalid {component} image identity")
         images[component] = record["image"]
-    paths = [ROOT / "compose.yml", ROOT / "scripts/e2e/seed-profile.sql"]
+    paths = [ROOT / "compose.yml", ROOT / "scripts/perf/seed-leaderboard.sql"]
+    paths += sorted((ROOT / "scripts/e2e").glob("seed-*.sql"))
+    paths += [ROOT / "config/monitoring/grafana/dashboards/competitive-intelligence.json",
+              ROOT / "config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml"]
     paths += sorted((ROOT / "scripts/ops").glob("release_*.py"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.service"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.timer"))

@@ -1,0 +1,333 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "transcendence-competitive-intelligence",
+      "folder": "Transcendence",
+      "interval": "1m",
+      "rules": [
+        {
+          "uid": "trn-coaching-stale",
+          "title": "Coaching refresh stale",
+          "condition": "B",
+          "for": "10m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "time() - max_over_time(transcendence_coaching_last_success_unixtime_seconds{job=\"transcendence-worker\"}[24h]) and max_over_time(transcendence_coaching_last_success_unixtime_seconds{job=\"transcendence-worker\"}[24h]) > 0",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A > 3600",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Coaching refresh stale",
+            "description": "No successful coaching materialization for one hour. Inspect maintenance deferral, command deadlines, WAL and worker queues."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        },
+        {
+          "uid": "trn-historical-stale",
+          "title": "Historical refresh stale",
+          "condition": "B",
+          "for": "10m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "time() - max_over_time(historical_analytics_last_success_seconds{job=\"transcendence-worker\"}[24h]) and max_over_time(historical_analytics_last_success_seconds{job=\"transcendence-worker\"}[24h]) > 0",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A > 3600",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Historical refresh stale",
+            "description": "No successful historical materialization for one hour. Inspect storage maintenance deferral and the analytics-batch lane."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        },
+        {
+          "uid": "trn-coaching-dirty",
+          "title": "Coaching benchmarks awaiting publication",
+          "condition": "B",
+          "for": "15m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "max(transcendence_coaching_oldest_dirty_scope_age_seconds{job=\"transcendence-worker\"})",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A > 7200",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Coaching benchmarks awaiting publication",
+            "description": "A benchmark scope has remained dirty for two hours. Inspect materialization throughput and scope publication."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        },
+        {
+          "uid": "trn-historical-archive-failed",
+          "title": "Historical archive replay failed",
+          "condition": "B",
+          "for": "10m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "max(historical_analytics_failed_archives{job=\"transcendence-worker\"})",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A > 0",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Historical archive replay failed",
+            "description": "One or more verified archive imports require retry or integrity review. Never delete manifests or raw sources to clear the signal."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        },
+        {
+          "uid": "trn-competitive-refresh-errors",
+          "title": "Competitive analytics refresh errors",
+          "condition": "B",
+          "for": "5m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "sum(increase(historical_analytics_failures_total{job=\"transcendence-worker\"}[1h])) + sum(increase(transcendence_coaching_refresh_runs_total{job=\"transcendence-worker\",result=\"error\"}[1h]))",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A >= 2",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Competitive analytics refresh errors",
+            "description": "At least two materialization failures in the last hour. Inspect the worker and database evidence before increasing budgets."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

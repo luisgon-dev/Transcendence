@@ -247,6 +247,8 @@ if (builder.Configuration.GetValue("Telemetry:Enabled", true))
             .AddMeter("Transcendence.RefreshLocks")
             .AddMeter(Transcendence.Service.Core.Services.Diagnostics.PrecomputedAnalyticsTelemetry.MeterName)
             .AddMeter(Transcendence.Service.Core.Services.Diagnostics.BuildLabTelemetry.MeterName)
+            .AddMeter(Transcendence.Service.Core.Services.Coaching.CoachingTelemetry.MeterName)
+            .AddMeter(Transcendence.Service.Core.Services.Analytics.Historical.HistoricalAnalyticsTelemetry.MeterName)
             .AddMeter(Transcendence.Service.Core.Services.RiotApi.RiotRateGateTelemetry.MeterName)
             .AddMeter("Microsoft.Extensions.Caching.Hybrid")
             .AddRuntimeInstrumentation()
@@ -291,6 +293,8 @@ if (builder.Configuration.GetValue("Telemetry:Enabled", true))
 {
     host.Services.GetService<OpenTelemetry.Metrics.MeterProvider>();
     host.Services.GetRequiredService<Transcendence.Service.Core.Services.Diagnostics.BuildLabTelemetry>();
+    host.Services.GetRequiredService<Transcendence.Service.Core.Services.Coaching.CoachingTelemetry>();
+    host.Services.GetRequiredService<Transcendence.Service.Core.Services.Analytics.Historical.HistoricalAnalyticsTelemetry>();
     host.Services.GetRequiredService<Transcendence.Service.Core.Services.Operations.MatchArchiveTelemetry>();
 }
 

@@ -1,4 +1,7 @@
 export function isAllowedAppProxyPath(method: string, path: string[]): boolean {
+  if (method === "POST" && path.length === 3 && path[0] === "lol" &&
+      path[1] === "draft" && path[2] === "analyze") return true;
+
   if (
     method === "GET" &&
     path.length === 3 &&

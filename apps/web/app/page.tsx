@@ -67,9 +67,9 @@ const SAMPLE_PROFILE = {
 const GAME_PHASES = [
   {
     phase: "Champ select",
-    title: "Scout your lobby",
-    description: "Paste the lobby chat to compare ranks, roles, recent form, and champion pools.",
-    href: "/lol/multi-search"
+    title: "Explore your draft",
+    description: "Compare champion choices, team compositions, lane matchups, and your own champion pool.",
+    href: "/lol/draft"
   },
   {
     phase: "Loading screen",
@@ -79,9 +79,9 @@ const GAME_PHASES = [
   },
   {
     phase: "Post-game",
-    title: "Review the match",
-    description: `Open ${SAMPLE_PROFILE.label} to see match scoreboards, gold leads, and builds.`,
-    href: SAMPLE_PROFILE.href
+    title: "Review performance",
+    description: `Open ${SAMPLE_PROFILE.label} for performance benchmarks, recent progress, and detailed match reviews.`,
+    href: `${SAMPLE_PROFILE.href}/coaching`
   }
 ] as const;
 
@@ -151,36 +151,43 @@ async function MainAccountLink() {
 
 // The corpus behind every number on the page, as one quiet line under the hero. Figures the
 // backend could not determine are left out rather than shown as zero.
-function DatasetLine({ stats }: { stats: DatasetStats }) {
+const DATASET_LINE_LAYOUT = "relative mt-8 flex min-h-[124px] flex-wrap content-start items-center justify-between gap-x-6 gap-y-3 border-t border-border/60 pt-5 sm:min-h-[84px] lg:min-h-[60px]";
+
+async function DatasetLine({ statsPromise }: { statsPromise: Promise<DatasetStats | null> }) {
+  const stats = await statsPromise;
   const figure = "type-tabular font-semibold text-fg tabular-nums";
   return (
-    <div className="relative mt-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-border/60 pt-5">
-      <ul aria-label="Dataset" className="type-note flex flex-wrap gap-x-5 gap-y-1 text-muted">
-        <li>
-          <span className={figure}>{formatCount(stats.matchesStored)}</span> ranked matches
-        </li>
-        <li>
-          <span className={figure}>{formatCount(stats.matchesLast24Hours)}</span> in the last day
-        </li>
-        {stats.playersIndexedEstimate != null ? (
+    <div className={DATASET_LINE_LAYOUT}>
+      {stats ? (
+        <ul aria-label="Dataset" className="type-note flex flex-wrap gap-x-5 gap-y-1 text-muted">
           <li>
-            <span className={figure}>
-              <span aria-hidden="true">≈</span>
-              <span className="sr-only">about </span>
-              {formatCompactCount(stats.playersIndexedEstimate)}
-            </span>{" "}
-            players
+            <span className={figure}>{formatCount(stats.matchesStored)}</span> ranked matches
           </li>
-        ) : null}
-        <li>
-          <span className={figure}>{formatCount(crawledPlatformCount(stats))}</span> platforms
-        </li>
-        {stats.lastMatchIngestedAtUtc ? (
           <li>
-            <UpdatedAgo timestamp={stats.lastMatchIngestedAtUtc} prefix="Last match collected" />
+            <span className={figure}>{formatCount(stats.matchesLast24Hours)}</span> in the last day
           </li>
-        ) : null}
-      </ul>
+          {stats.playersIndexedEstimate != null ? (
+            <li>
+              <span className={figure}>
+                <span aria-hidden="true">≈</span>
+                <span className="sr-only">about </span>
+                {formatCompactCount(stats.playersIndexedEstimate)}
+              </span>{" "}
+              players
+            </li>
+          ) : null}
+          <li>
+            <span className={figure}>{formatCount(crawledPlatformCount(stats))}</span> platforms
+          </li>
+          {stats.lastMatchIngestedAtUtc ? (
+            <li>
+              <UpdatedAgo timestamp={stats.lastMatchIngestedAtUtc} prefix="Last match collected" />
+            </li>
+          ) : null}
+        </ul>
+      ) : (
+        <p className="type-note text-muted">Dataset figures are temporarily unavailable.</p>
+      )}
       <Link href="/about" className={INLINE_LINK}>
         How it&apos;s collected
         <ArrowCornerIcon className="h-3 w-3" />
@@ -190,12 +197,8 @@ function DatasetLine({ stats }: { stats: DatasetStats }) {
 }
 
 export default async function LandingPage() {
-  // Awaited with the rest of the page rather than streamed separately: the dataset line sits in the
-  // hero, and a fallback that later collapsed (no snapshot yet) would shift everything below it.
-  const [{ version, champions, patch, patchSelection, tierEntries }, datasetStats] = await Promise.all([
-    loadHomeLiveData(),
-    fetchDatasetStats()
-  ]);
+  const datasetStatsPromise = fetchDatasetStats();
+  const { version, champions, patch, patchSelection, tierEntries } = await loadHomeLiveData();
 
   // Thin samples never headline or rank here; strongest first, the same order the tier list uses.
   const strongest = tierEntries
@@ -221,10 +224,9 @@ export default async function LandingPage() {
               src={`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${leadChamp.id}_0.jpg`}
               alt=""
               fill
-              loading="eager"
-              fetchPriority="high"
+              preload
               quality={55}
-              sizes="(min-width: 1024px) 70vw, 100vw"
+              sizes="(min-width: 1440px) 936px, (min-width: 1024px) calc(68vw - 44px), (min-width: 768px) calc(100vw - 48px), calc(100vw - 32px)"
               className="object-cover object-[50%_22%]"
             />
           </div>
@@ -270,7 +272,9 @@ export default async function LandingPage() {
           </div>
         </div>
 
-        {datasetStats ? <DatasetLine stats={datasetStats} /> : null}
+        <Suspense fallback={<div aria-hidden className={DATASET_LINE_LAYOUT} />}>
+          <DatasetLine statsPromise={datasetStatsPromise} />
+        </Suspense>
       </section>
 
       <AnalyticsPatchNotice selection={patchSelection} />

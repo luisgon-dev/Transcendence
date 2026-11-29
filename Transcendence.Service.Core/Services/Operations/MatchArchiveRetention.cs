@@ -8,7 +8,10 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.Service;
+using Transcendence.Service.Core.Services.Analytics.Historical;
+using Transcendence.Service.Core.Services.Coaching;
 
 namespace Transcendence.Service.Core.Services.Operations;
 
@@ -211,7 +214,7 @@ public sealed class MatchArchiveRetention(
                 }
                 if (await MissingFactsAsync(ids, ct))
                 {
-                    logger.LogInformation("Archive chunk {ChunkId} is waiting for compact synergy facts; verified raw sources retained.", chunk.Id);
+                    logger.LogInformation("Archive chunk {ChunkId} is waiting for current compact analytics facts; verified raw sources retained.", chunk.Id);
                     return;
                 }
                 db.Database.SetCommandTimeout(Math.Clamp(Settings.DeleteTimeoutSeconds, 1, 120));
@@ -306,10 +309,73 @@ public sealed class MatchArchiveRetention(
         return await MatchRawRetentionPolicy.ProtectedPatchesAsync(db, Settings.KeepPatches, ct);
     }
 
-    private Task<bool> MissingFactsAsync(List<Guid> ids, CancellationToken ct) => db.Matches.IgnoreQueryFilters().AnyAsync(x =>
-        ids.Contains(x.Id) && x.Status == FetchStatus.Success &&
-        (x.QueueFamily == "RANKED_FLEX" || x.QueueId == 420 || x.QueueId == 440 || (x.QueueId == 0 && (x.QueueType == "420" || x.QueueType == "440"))) &&
-        !db.ChampionSynergySourceMatches.Any(source => source.MatchId == x.Id), ct);
+    private async Task<bool> MissingFactsAsync(List<Guid> ids, CancellationToken ct)
+    {
+        if (await db.Matches.IgnoreQueryFilters().AnyAsync(x => ids.Contains(x.Id) && x.Status == FetchStatus.Success &&
+            (x.QueueFamily == "RANKED_FLEX" || x.QueueId == 420 || x.QueueId == 440 || (x.QueueId == 0 && (x.QueueType == "420" || x.QueueType == "440"))) &&
+            !db.ChampionSynergySourceMatches.Any(source => source.MatchId == x.Id), ct)) return true;
+
+        var eligible = db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id) && x.Status == FetchStatus.Success &&
+            (x.QueueId == 420 || (x.QueueId == 0 && x.QueueType == "420")) && x.Duration >= 300 && x.Patch != null && x.Patch != "");
+        if (Settings.RequireHistoricalFacts && await eligible.AnyAsync(x => !db.Set<HistoricalMatchManifest>().Any(manifest =>
+                manifest.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion && manifest.MatchId == x.Id &&
+                manifest.LastVerifiedAtUtc != null && manifest.FactPayload.Length > 0 &&
+                manifest.FactCount == manifest.SourceParticipantCount && manifest.ContentSha256.Length == 64 &&
+                (x.FetchedAt == null || manifest.SourceFetchedAtUtc != null && manifest.SourceFetchedAtUtc >= x.FetchedAt) &&
+                (!db.MatchTimelineFetchStates.IgnoreQueryFilters().Any(t => t.MatchId == x.Id && t.Status == MatchTimelineFetchStatus.Success &&
+                    t.LastSuccessAtUtc != null && (manifest.TimelineCapturedAtUtc == null || manifest.TimelineCapturedAtUtc < t.LastSuccessAtUtc))) &&
+                db.Set<HistoricalParticipantFact>().Count(f => f.SchemaVersion == manifest.SchemaVersion && f.MatchId == x.Id) == manifest.FactCount &&
+                db.MatchParticipants.IgnoreQueryFilters().Count(p => p.MatchId == x.Id) == manifest.SourceParticipantCount), ct)) return true;
+
+        if (Settings.RequireHistoricalFacts)
+        {
+            var eligibleIds = await eligible.Select(m => m.Id).ToArrayAsync(ct);
+            var manifests = await db.Set<HistoricalMatchManifest>().AsNoTracking().Where(m =>
+                    m.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion && eligibleIds.Contains(m.MatchId)).ToListAsync(ct);
+            var facts = (await db.Set<HistoricalParticipantFact>().AsNoTracking().Where(f =>
+                    f.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion && eligibleIds.Contains(f.MatchId)).ToListAsync(ct))
+                .ToLookup(f => f.MatchId);
+            var damaged = manifests.Where(m => !HistoricalFactJournal.MatchesManifest(m, facts[m.MatchId].ToArray()) || !HistoricalFactJournal.TryDecode(m, out _))
+                .Select(m => m.MatchId).ToArray();
+            if (damaged.Length > 0)
+            {
+                await db.Set<HistoricalMatchManifest>().Where(m => m.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion && damaged.Contains(m.MatchId))
+                    .ExecuteUpdateAsync(set => set.SetProperty(m => m.LastVerifiedAtUtc, (DateTime?)null), ct);
+                return true;
+            }
+            if (manifests.Count != eligibleIds.Length) return true;
+            if (eligibleIds.Length > 0)
+            {
+                var chunkId = await db.MatchArchiveEntries.Where(e => eligibleIds.Contains(e.MatchId)).Select(e => e.ChunkId).Distinct().SingleAsync(ct);
+                await db.Set<HistoricalMatchManifest>().Where(m => m.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion &&
+                        eligibleIds.Contains(m.MatchId) && m.ArchiveChunkId != chunkId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(m => m.ArchiveChunkId, (Guid?)chunkId), ct);
+            }
+        }
+
+        if (!Settings.RequireCoachingFacts) return false;
+        if (await eligible.AnyAsync(x => !db.Set<CoachingMatchMaterialization>().Any(ledger =>
+            ledger.MatchId == x.Id && ledger.Version >= 1 && (x.FetchedAt == null || ledger.MaterializedAtUtc >= x.FetchedAt) &&
+            db.Set<CoachingMatchFact>().Count(f => f.MatchId == x.Id) == db.MatchParticipants.IgnoreQueryFilters()
+                .Where(p => p.MatchId == x.Id).Select(p => p.SummonerId).Distinct().Count() &&
+            !db.MatchParticipants.IgnoreQueryFilters().Any(p => p.MatchId == x.Id &&
+                !db.Set<CoachingMatchFact>().Any(f => f.MatchId == x.Id && f.SummonerId == p.SummonerId)) &&
+            !db.MatchTimelineFetchStates.IgnoreQueryFilters().Any(t => t.MatchId == x.Id && t.Status == MatchTimelineFetchStatus.Success &&
+                t.LastSuccessAtUtc != null && (ledger.SourceTimelineSuccessAtUtc == null || ledger.SourceTimelineSuccessAtUtc < t.LastSuccessAtUtc)) &&
+            (ledger.TimelineCapturedAtUtc == null ? !db.Set<CoachingTimelinePayload>().Any(p => p.MatchId == x.Id) :
+                db.Set<CoachingTimelinePayload>().Any(p => p.MatchId == x.Id && p.CapturedAtUtc == ledger.TimelineCapturedAtUtc))), ct)) return true;
+        var coachingIds = await eligible.Select(m => m.Id).ToArrayAsync(ct);
+        var corruptPayloads = new List<Guid>();
+        await foreach (var payload in db.Set<CoachingTimelinePayload>().AsNoTracking().Where(p => coachingIds.Contains(p.MatchId)).AsAsyncEnumerable().WithCancellation(ct))
+        {
+            try { CoachingTimelineCodec.Read(payload); }
+            catch (Exception error) when (error is InvalidDataException or IOException or InvalidOperationException or JsonException) { corruptPayloads.Add(payload.MatchId); }
+        }
+        if (corruptPayloads.Count == 0) return false;
+        await db.Set<CoachingMatchMaterialization>().Where(l => corruptPayloads.Contains(l.MatchId))
+            .ExecuteUpdateAsync(set => set.SetProperty(l => l.TimelineCapturedAtUtc, (DateTime?)null), ct);
+        return true;
+    }
 
     private async Task<bool> LegacyPendingAsync(CancellationToken ct)
     {

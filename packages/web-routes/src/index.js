@@ -1,5 +1,13 @@
 const ROUTE_REPLACEMENTS = [
   [
+    /^\/lol\/summoners\/[^/]+\/[^/]+\/matches\/[^/]+\/review$/,
+    "/lol/summoners/[region]/[riotId]/matches/[matchId]/review"
+  ],
+  [
+    /^\/lol\/summoners\/[^/]+\/[^/]+\/coaching$/,
+    "/lol/summoners/[region]/[riotId]/coaching"
+  ],
+  [
     /^\/lol\/summoners\/[^/]+\/[^/]+\/matches\/[^/]+/,
     "/lol/summoners/[region]/[riotId]/matches/[matchId]"
   ],
@@ -33,6 +41,8 @@ const KNOWN_STATIC_ROUTES = new Set([
   "/lol",
   "/lol/builds",
   "/lol/champions",
+  "/lol/draft",
+  "/lol/research",
   "/lol/items",
   "/lol/leaderboards",
   "/lol/live",

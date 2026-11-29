@@ -57,6 +57,27 @@
       "MatchBatchSize": 500,
       "CommandTimeoutSeconds": 120
     },
+    "Coaching": {
+      "Enabled": true,
+      "MaxMatchesPerRun": 500,
+      "BatchSize": 40,
+      "MaxDiscoveryPagesPerRun": 24,
+      "DiscoveryPageSize": 500,
+      "MaxBenchmarkScopesPerRun": 40,
+      "MaxBenchmarkFactsPerScope": 25000,
+      "MaxRunSeconds": 90,
+      "CommandTimeoutSeconds": 30,
+      "BatchDelayMilliseconds": 100,
+      "MaxWalMegabytesPerRun": 64
+    },
+    "Historical": {
+      "Enabled": true,
+      "ReplayVerifiedArchives": true,
+      "MatchBatchSize": 25,
+      "MaxMatchesPerRun": 500,
+      "MaxRunSeconds": 120,
+      "MaxWalMegabytesPerRun": 32
+    },
     "BuildLab": {
       "Enabled": false,
       "MatchBatchSize": 25,

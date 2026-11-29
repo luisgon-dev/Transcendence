@@ -241,6 +241,10 @@ services:
       # BuildLabOptions.Enabled). Turning it off stops that capture as well as the refresh.
       Analytics__BuildLab__Enabled: ${BUILD_LAB_ENABLED:-false}
       ArchiveRetention__Enabled: ${MATCH_ARCHIVE_ENABLED:-false}
+      ArchiveRetention__RequireHistoricalFacts: ${MATCH_ARCHIVE_REQUIRE_HISTORICAL_FACTS:-true}
+      ArchiveRetention__RequireCoachingFacts: ${MATCH_ARCHIVE_REQUIRE_COACHING_FACTS:-true}
+      Jobs__ChampionAnalyticsIngestion__CoverageAwareSamplingEnabled: ${ANALYTICS_COVERAGE_SAMPLING_ENABLED:-true}
+      Jobs__TimelineIngestion__CaptureCoachingTimeline: ${COACHING_TIMELINE_ENABLED:-true}
       ArchiveRetention__KeepPatches: ${MATCH_ARCHIVE_KEEP_PATCHES:-3}
       ArchiveRetention__FreezeMatches: ${MATCH_ARCHIVE_FREEZE_MATCHES:-250}
       ArchiveRetention__MaxIoPressure: ${MATCH_ARCHIVE_MAX_IO_PRESSURE:-35}

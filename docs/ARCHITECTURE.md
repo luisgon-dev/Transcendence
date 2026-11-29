@@ -3,6 +3,8 @@ Total output lines: 940
 
 # Architecture
 
+The competitive-intelligence pipeline shares the operational PostgreSQL database and publishes compact historical facts and incremental research/draft summaries on the bounded analytics-batch worker. Personal match facts and separately captured post-game timeline payloads are retained independently of raw-match archival. The WebAPI reads published summaries and the desktop and web clients use the same API-owned analysis. See [historical analytics](HISTORICAL-ANALYTICS.md), [coaching](COACHING.md), and [draft intelligence](DRAFT-INTELLIGENCE.md) for the model, provenance and product contracts.
+
 Transcendence is a backend + web monorepo:
 
 - A .NET Web API that serves reads and queues refresh jobs

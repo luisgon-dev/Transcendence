@@ -40,7 +40,7 @@
   --t-primary-2: oklch(0.62 0.2 36);
 
   /* Semantic — tuned for WCAG AA as text on the near-white light surfaces */
-  --t-success: oklch(0.50 0.13 158);
+  --t-success: oklch(0.47 0.13 158);
   --t-danger: oklch(0.50 0.20 27);
   --t-warning: oklch(0.55 0.13 70);
   --t-info: oklch(0.50 0.13 245);
@@ -48,7 +48,7 @@
   --t-loss: oklch(0.50 0.20 27);
 
   /* Win-rate diverging endpoints */
-  --t-wr-high: oklch(0.50 0.13 158);
+  --t-wr-high: oklch(0.47 0.13 158);
   --t-wr-low: oklch(0.50 0.20 27);
 
   /* Tier categorical — light (darkened for contrast on light surfaces) */

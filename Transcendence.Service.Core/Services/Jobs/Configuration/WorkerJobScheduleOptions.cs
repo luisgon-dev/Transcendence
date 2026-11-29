@@ -28,6 +28,8 @@ public class WorkerJobScheduleOptions
     public string RefreshBuildResourceAnalyticsCron { get; set; } = "40 * * * *";
     // Each run is bounded by Analytics:BuildLab:MaxMatchesPerRun; the job itself no-ops while Build Lab is off.
     public string RefreshBuildLabStatsCron { get; set; } = "*/15 * * * *";
+    public string RefreshCoachingFactsCron { get; set; } = "1-59/5 * * * *";
+    public string RefreshHistoricalAnalyticsCron { get; set; } = "3-59/5 * * * *";
     // Public dataset stats: one grouped scan of Matches (~0.2s from shared buffers on prod); the API
     // only ever reads the stored snapshot.
     public string RefreshDatasetStatsCron { get; set; } = "*/5 * * * *";
@@ -50,6 +52,8 @@ public class WorkerJobScheduleOptions
     public bool EnableRefreshProAnalytics { get; set; } = true;
     public bool EnableRefreshBuildResourceAnalytics { get; set; } = true;
     public bool EnableRefreshBuildLabStats { get; set; } = true;
+    public bool EnableRefreshCoachingFacts { get; set; } = true;
+    public bool EnableRefreshHistoricalAnalytics { get; set; } = true;
     public bool EnableRefreshDatasetStats { get; set; } = true;
     public bool EnableChampionAnalyticsIngestion { get; set; } = true;
     public bool EnableSummonerMaintenance { get; set; } = true;

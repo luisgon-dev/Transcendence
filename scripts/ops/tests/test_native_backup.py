@@ -169,6 +169,38 @@ class NativeExtractionTests(unittest.TestCase):
 
 
 class NativeBackupGuardTests(unittest.TestCase):
+    def test_walsender_exit_between_discovery_and_ionice_is_safe(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            engine = native.NativeBackups(Mock(), Path(temporary))
+            application = 'trn-native-backup-001122aabbcc'
+            seen = set()
+            with patch.object(engine, 'sql', side_effect=['123', '']), \
+                 patch.object(engine, 'call', side_effect=RuntimeError('ionice failed')) as ionice:
+                engine.idle_backends(application, seen)
+                ionice.assert_called_once()
+                self.assertEqual(seen, set())
+
+    def test_ionice_failure_for_active_walsender_still_fails_backup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            engine = native.NativeBackups(Mock(), Path(temporary))
+            application = 'trn-native-backup-001122aabbcc'
+            with patch.object(engine, 'sql', return_value='123'), \
+                 patch.object(engine, 'call', side_effect=RuntimeError('ionice failed')):
+                with self.assertRaisesRegex(RuntimeError, 'ionice failed'):
+                    engine.idle_backends(application, set())
+
+    def test_successful_walsender_priority_change_is_not_repeated(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            engine = native.NativeBackups(Mock(), Path(temporary))
+            application = 'trn-native-backup-001122aabbcc'
+            seen = set()
+            with patch.object(engine, 'sql', return_value='123'), patch.object(engine, 'call') as ionice:
+                engine.idle_backends(application, seen)
+                engine.idle_backends(application, seen)
+                ionice.assert_called_once_with(['docker', 'exec', '--user', 'postgres', engine.container,
+                                                'ionice', '-c', '3', '-p', '123'])
+                self.assertEqual(seen, {123})
+
     def test_daily_without_a_verified_parent_never_starts_a_full_scan(self):
         with tempfile.TemporaryDirectory() as temporary:
             engine = native.NativeBackups(Mock(), Path(temporary))

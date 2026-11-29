@@ -1,0 +1,38 @@
+import type { Metadata } from "next";
+import { Suspense } from "react";
+
+import { CoachingDashboardWorkspace } from "@/components/coaching/CoachingDashboardWorkspace";
+import { CoachingLoading, CoachingUnavailable } from "@/components/coaching/CoachingShell";
+import { fetchBackendJson } from "@/lib/backendCall";
+import { resolveCoachingIdentity } from "@/lib/coachingServer";
+import type { CoachingDashboard } from "@/lib/coachingTypes";
+import { fetchChampionMap } from "@/lib/staticData";
+
+type RouteParams = Promise<{ region: string; riotId: string }>;
+type RouteSearch = Promise<{ championId?: string; role?: string; rankTier?: string; window?: string }>;
+
+export const metadata: Metadata = { title: "Performance review", robots: { index: false, follow: true } };
+
+export default function CoachingPage({ params, searchParams }: { params: RouteParams; searchParams: RouteSearch }) {
+  return <Suspense fallback={<CoachingLoading />}><DashboardData params={params} searchParams={searchParams} /></Suspense>;
+}
+
+async function DashboardData({ params, searchParams }: { params: RouteParams; searchParams: RouteSearch }) {
+  const [{ region, riotId }, filters] = await Promise.all([params, searchParams]);
+  const identity = await resolveCoachingIdentity(region, riotId);
+  if (!identity.ok) return <CoachingUnavailable profileHref={identity.profileHref} message={identity.message} />;
+  const query = new URLSearchParams();
+  if (typeof filters.championId === "string") query.set("championId", filters.championId);
+  if (typeof filters.role === "string") query.set("role", filters.role);
+  if (typeof filters.rankTier === "string") query.set("rankTier", filters.rankTier);
+  if (typeof filters.window === "string") query.set("window", filters.window);
+  const [report, champions] = await Promise.all([
+    fetchBackendJson<CoachingDashboard>(`${identity.apiBase}?${query}`, { cache: "no-store" }),
+    fetchChampionMap().catch(() => null)
+  ]);
+  if (!report.ok || !report.body || !Array.isArray(report.body.metrics)) return <CoachingUnavailable
+    profileHref={identity.profileHref} message={report.status === 400 ? "These filters aren’t valid. Open performance review from the profile to reset them."
+      : "The performance report could not be loaded. Match statistics on the profile are still available."} />;
+  return <CoachingDashboardWorkspace dashboard={report.body} profileHref={identity.profileHref}
+    displayName={identity.displayName} region={identity.region} champions={champions} />;
+}

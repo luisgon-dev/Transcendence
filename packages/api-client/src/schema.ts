@@ -2693,6 +2693,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/lol/summoners/{summonerId}/coaching": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetCoachingDashboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/summoners/{summonerId}/coaching/matches/{matchId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetCoachingMatchReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/summoners/{summonerId}/coaching/goals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetCoachingGoals"];
+        put?: never;
+        post: operations["SaveCoachingGoal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/summoners/{summonerId}/coaching/goals/{goalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["DeleteCoachingGoal"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/lol/analytics/dataset": {
         parameters: {
             query?: never;
@@ -2806,6 +2870,86 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/draft/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetDraftCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/draft/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AnalyzeDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/draft/build/{championId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetDraftBuild"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/analytics/history/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetHistoricalResearchCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/analytics/history/{championId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetHistoricalChampionResearch"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4708,6 +4852,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/me/draft/pool": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetDraftPersonalPool"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/me/draft/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["GetDraftScenarios"];
+        put?: never;
+        post: operations["CreateDraftScenario"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/me/draft/scenarios/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["UpdateDraftScenario"];
+        post?: never;
+        delete: operations["DeleteDraftScenario"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/me/riot-account": {
         parameters: {
             query?: never;
@@ -5718,6 +5910,12 @@ export interface components {
             situationalSlots?: components["schemas"]["SituationalSlotDto"][] | null;
             queueFamily: string;
         };
+        ChampionBuildsResponseChampionScopedSection: {
+            state: components["schemas"]["ChampionSectionState"];
+            /** Format: date-time */
+            computedAtUtc?: string | null;
+            data?: components["schemas"]["ChampionBuildsResponse"] | null;
+        };
         ChampionGradeDto: {
             tier: components["schemas"]["TierGrade"];
             /** Format: double */
@@ -5928,6 +6126,326 @@ export interface components {
             computedAtUtc?: string | null;
             queueFamily: string;
         };
+        CoachingBenchmarkEvidence: {
+            patch: string;
+            /** Format: int32 */
+            championId: number;
+            role: string;
+            rankTier?: string | null;
+            /** Format: int32 */
+            opponentChampionId?: number | null;
+            /** Format: int32 */
+            samples: number;
+            /** Format: int32 */
+            players: number;
+            /** Format: date-time */
+            computedAtUtc: string;
+            sampleLimited: boolean;
+            /** Format: double */
+            mean: number;
+            /** Format: double */
+            median: number;
+            /** Format: double */
+            lowerQuartile: number;
+            /** Format: double */
+            upperQuartile: number;
+        };
+        CoachingBenchmarkSummary: {
+            /** Format: int32 */
+            matchedGames: number;
+            /** Format: int32 */
+            minimumCohortSamples: number;
+            /** Format: int32 */
+            maximumCohortSamples: number;
+            /** Format: int32 */
+            minimumCohortPlayers: number;
+            /** Format: date-time */
+            oldestComputedAtUtc: string;
+            /** Format: int32 */
+            exactMatchupGames: number;
+            /** Format: int32 */
+            rankMatchedGames: number;
+            anySampleLimited: boolean;
+            rankTiers: string[];
+            patches: string[];
+            /** Format: double */
+            playerMean: number;
+            /** Format: double */
+            cohortMean: number;
+            /** Format: double */
+            cohortMedian: number;
+            /** Format: double */
+            cohortLowerQuartile: number;
+            /** Format: double */
+            cohortUpperQuartile: number;
+        };
+        CoachingCoverage: {
+            /** Format: int32 */
+            recentKnownGames: number;
+            /** Format: int32 */
+            recentAnalyzedGames: number;
+            /** Format: int32 */
+            recentTimelineGames: number;
+            /** Format: int32 */
+            previousKnownGames: number;
+            /** Format: int32 */
+            previousAnalyzedGames: number;
+            /** Format: int32 */
+            recentPreMatchRankGames: number;
+            /** Format: int32 */
+            pendingGames: number;
+            /** Format: int32 */
+            archivedWithoutFacts: number;
+        };
+        CoachingDashboardResponse: {
+            /** Format: uuid */
+            summonerId: string;
+            filters: components["schemas"]["CoachingFilters"];
+            coverage: components["schemas"]["CoachingCoverage"];
+            availableChampionIds: number[];
+            availableRoles: string[];
+            availableRankTiers: string[];
+            metrics: components["schemas"]["CoachingMetricProgress"][];
+            insights: components["schemas"]["CoachingInsight"][];
+            weeklyProgress: components["schemas"]["CoachingWeeklyProgress"][];
+            recentGames: components["schemas"]["CoachingGameSummary"][];
+        };
+        CoachingFilters: {
+            /** Format: int32 */
+            championId?: number | null;
+            role?: string | null;
+            rankTier?: string | null;
+            /** Format: int32 */
+            window: number;
+        };
+        CoachingGameSummary: {
+            matchId: string;
+            /** Format: int64 */
+            matchDate: number;
+            patch: string;
+            region: string;
+            /** Format: int32 */
+            championId: number;
+            role: string;
+            /** Format: int32 */
+            durationSeconds: number;
+            win: boolean;
+            /** Format: int32 */
+            kills: number;
+            /** Format: int32 */
+            deaths: number;
+            /** Format: int32 */
+            assists: number;
+            materialized: boolean;
+            hasTimeline: boolean;
+            rankTier?: string | null;
+            rankProvenance: string;
+            /** Format: date-time */
+            rankObservedAtUtc?: string | null;
+        };
+        CoachingGoalResponse: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            summonerId: string;
+            metric: string;
+            label: string;
+            unit: string;
+            higherIsBetter: boolean;
+            /** Format: double */
+            target: number;
+            /** Format: int32 */
+            championId?: number | null;
+            role?: string | null;
+            /** Format: date-time */
+            createdAtUtc: string;
+            /** Format: date-time */
+            updatedAtUtc: string;
+            /** Format: double */
+            baseline?: number | null;
+            /** Format: int32 */
+            baselineSamples: number;
+            /** Format: double */
+            currentValue?: number | null;
+            /** Format: int32 */
+            currentSamples: number;
+            targetMet: boolean;
+        };
+        CoachingInsight: {
+            metric: string;
+            kind: string;
+            label: string;
+            unit: string;
+            /** Format: double */
+            playerValue: number;
+            /** Format: double */
+            referenceValue: number;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            referenceGames: number;
+        };
+        CoachingItemMilestone: {
+            /** Format: int32 */
+            participantId: number;
+            /** Format: int32 */
+            itemId: number;
+            /** Format: int32 */
+            timestampMs: number;
+            category: string;
+        };
+        CoachingMatchReviewResponse: {
+            status: string;
+            game: components["schemas"]["CoachingGameSummary"];
+            eventCoverageComplete: boolean;
+            itemCoverageComplete: boolean;
+            /** Format: date-time */
+            timelineCapturedAtUtc?: string | null;
+            /** Format: int32 */
+            captureVersion?: number | null;
+            /** Format: int32 */
+            selectedParticipantId: number;
+            /** Format: int32 */
+            roleOpponentParticipantId?: number | null;
+            participants: components["schemas"]["CoachingReviewParticipant"][];
+            metrics: components["schemas"]["CoachingReviewMetric"][];
+            moments: components["schemas"]["CoachingReviewMoment"][];
+            frames: components["schemas"]["CoachingTimelineFrame"][];
+            events: components["schemas"]["CoachingTimelineEvent"][];
+            items: components["schemas"]["CoachingItemMilestone"][];
+        };
+        CoachingMetricProgress: {
+            key: string;
+            label: string;
+            unit: string;
+            higherIsBetter: boolean;
+            goalSupported: boolean;
+            /** Format: double */
+            minimumTarget: number;
+            /** Format: double */
+            maximumTarget: number;
+            /** Format: double */
+            recentValue?: number | null;
+            /** Format: int32 */
+            recentSamples: number;
+            /** Format: double */
+            previousValue?: number | null;
+            /** Format: int32 */
+            previousSamples: number;
+            /** Format: double */
+            change?: number | null;
+            /** Format: double */
+            comparableChange?: number | null;
+            /** Format: int32 */
+            previousMatchedGames: number;
+            benchmark?: components["schemas"]["CoachingBenchmarkSummary"] | null;
+        };
+        CoachingReviewMetric: {
+            key: string;
+            label: string;
+            unit: string;
+            higherIsBetter: boolean;
+            /** Format: double */
+            value?: number | null;
+            benchmark?: components["schemas"]["CoachingBenchmarkEvidence"] | null;
+        };
+        CoachingReviewMoment: {
+            /** Format: int32 */
+            timestampMs: number;
+            kind: string;
+            /** Format: int32 */
+            actorId?: number | null;
+            /** Format: int32 */
+            victimId?: number | null;
+            /** Format: int32 */
+            goldChange?: number | null;
+            detail?: string | null;
+        };
+        CoachingReviewParticipant: {
+            /** Format: int32 */
+            participantId: number;
+            /** Format: int32 */
+            championId: number;
+            /** Format: int32 */
+            teamId: number;
+            role: string;
+            selected: boolean;
+            roleOpponent: boolean;
+            /** Format: int32 */
+            kills: number;
+            /** Format: int32 */
+            deaths: number;
+            /** Format: int32 */
+            assists: number;
+            /** Format: int32 */
+            gold: number;
+            /** Format: int32 */
+            cs: number;
+            /** Format: int32 */
+            vision: number;
+            /** Format: int32 */
+            damage: number;
+        };
+        CoachingTimelineEvent: {
+            /** Format: int32 */
+            timestampMs: number;
+            kind: string;
+            /** Format: int32 */
+            actorId?: number | null;
+            /** Format: int32 */
+            victimId?: number | null;
+            /** Format: int32 */
+            teamId?: number | null;
+            detail?: string | null;
+            assistIds: number[];
+            /** Format: int32 */
+            x?: number | null;
+            /** Format: int32 */
+            y?: number | null;
+        };
+        CoachingTimelineFrame: {
+            /** Format: int32 */
+            timestampMs: number;
+            participants: components["schemas"]["CoachingTimelinePoint"][];
+        };
+        CoachingTimelinePoint: {
+            /** Format: int32 */
+            participantId: number;
+            /** Format: int32 */
+            gold: number;
+            /** Format: int32 */
+            xp: number;
+            /** Format: int32 */
+            cs: number;
+            /** Format: int32 */
+            level: number;
+            /** Format: int32 */
+            x?: number | null;
+            /** Format: int32 */
+            y?: number | null;
+        };
+        CoachingWeeklyMetric: {
+            key: string;
+            /** Format: double */
+            value: number;
+            /** Format: int32 */
+            samples: number;
+            /** Format: double */
+            comparableDeviation?: number | null;
+            /** Format: int32 */
+            comparedGames: number;
+        };
+        CoachingWeeklyProgress: {
+            /** Format: date-time */
+            weekStartedUtc: string;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            analyzedGames: number;
+            /** Format: int32 */
+            wins: number;
+            metrics: components["schemas"]["CoachingWeeklyMetric"][];
+        };
         CommonProBuildDto: {
             items: number[];
             /** Format: int32 */
@@ -5997,6 +6515,267 @@ export interface components {
             /** Format: double */
             durationMs?: number | null;
         };
+        DraftAnalysisRequest: {
+            role: string;
+            allies: components["schemas"]["DraftPick"][];
+            enemies: components["schemas"]["DraftPick"][];
+            bans: number[];
+            championPool: number[];
+            rankTier?: string | null;
+            region?: string | null;
+            patch?: string | null;
+            /** Format: int32 */
+            localChampionId?: number | null;
+        };
+        DraftAnalysisResponse: {
+            patchSelection: components["schemas"]["AnalyticsPatchSelection"];
+            rankTier: string;
+            region: string;
+            role: string;
+            allies: components["schemas"]["DraftComposition"];
+            enemies: components["schemas"]["DraftComposition"];
+            candidates: components["schemas"]["DraftCandidate"][];
+            observedAllyPairs: components["schemas"]["DraftPairEvidence"][];
+            pool: components["schemas"]["DraftPoolCoverage"];
+            evidenceNotes: string[];
+        };
+        DraftBlindPickEvidence: {
+            /** Format: int32 */
+            supportedMatchups: number;
+            /** Format: int32 */
+            favorableMatchups: number;
+            /** Format: int32 */
+            unfavorableMatchups: number;
+            /** Format: int32 */
+            unresolvedMatchups: number;
+            /** Format: int32 */
+            laneGames: number;
+            scope?: components["schemas"]["DraftEvidenceScope"] | null;
+        };
+        DraftBuildResponse: {
+            patchSelection: components["schemas"]["AnalyticsPatchSelection"];
+            rankTier: string;
+            region: string;
+            role: string;
+            buildLab?: components["schemas"]["BuildLabResponse"] | null;
+            rankedBuilds: components["schemas"]["ChampionBuildsResponseChampionScopedSection"];
+            situationalItems: components["schemas"]["DraftSituationalItem"][];
+            evidenceNotes: string[];
+        };
+        DraftCandidate: {
+            /** Format: int32 */
+            championId: number;
+            name: string;
+            alias: string;
+            role: string;
+            inChampionPool: boolean;
+            roleEvidence?: components["schemas"]["DraftObservedRate"] | null;
+            flexRoles: string[];
+            laneMatchup?: components["schemas"]["DraftPairEvidence"] | null;
+            allySynergies: components["schemas"]["DraftPairEvidence"][];
+            blindPick: components["schemas"]["DraftBlindPickEvidence"];
+            capabilities: string[];
+            addedCapabilities: string[];
+            explanations: string[];
+        };
+        DraftCatalogResponse: {
+            patchSelection: components["schemas"]["AnalyticsPatchSelection"];
+            catalogPatch?: string | null;
+            rankTier: string;
+            region: string;
+            /** Format: date-time */
+            computedAtUtc?: string | null;
+            patches: components["schemas"]["PublishedAnalyticsPatchOptionDto"][];
+            champions: components["schemas"]["DraftChampion"][];
+        };
+        DraftChampion: {
+            /** Format: int32 */
+            championId: number;
+            name: string;
+            alias: string;
+            classes: string[];
+            capabilities: string[];
+            capabilitiesReviewed: boolean;
+            roles: components["schemas"]["DraftRoleEvidence"][];
+        };
+        DraftComposition: {
+            /** Format: int32 */
+            pickCount: number;
+            /** Format: int32 */
+            reviewedPicks: number;
+            unfilledRoles: string[];
+            /** Format: int32 */
+            unknownRolePicks: number;
+            /** Format: int32 */
+            damageProfileCount: number;
+            /** Format: double */
+            physicalShare?: number | null;
+            /** Format: double */
+            magicShare?: number | null;
+            /** Format: double */
+            trueShare?: number | null;
+            frontline: number[];
+            engage: number[];
+            peel: number[];
+            scaling: number[];
+            observations: string[];
+            damageScope?: components["schemas"]["DraftEvidenceScope"] | null;
+        };
+        DraftDamageProfile: {
+            /** Format: int32 */
+            games: number;
+            /** Format: double */
+            physicalShare: number;
+            /** Format: double */
+            magicShare: number;
+            /** Format: double */
+            trueShare: number;
+            /** Format: double */
+            meanTotalDamage: number;
+            scope: components["schemas"]["DraftEvidenceScope"];
+        };
+        DraftEvidenceScope: {
+            patch: string;
+            rankTier: string;
+            region: string;
+            rankProvenance: string;
+            source: string;
+        };
+        DraftObservedRate: {
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            wins: number;
+            /** Format: double */
+            winRate: number;
+            /** Format: double */
+            confidenceLow: number;
+            /** Format: double */
+            confidenceHigh: number;
+            isLowSample: boolean;
+            scope: components["schemas"]["DraftEvidenceScope"];
+        };
+        DraftPairEvidence: {
+            /** Format: int32 */
+            partnerChampionId: number;
+            partnerRole: string;
+            pairType: string;
+            observed: components["schemas"]["DraftObservedRate"];
+            baseline?: components["schemas"]["DraftObservedRate"] | null;
+            /** Format: double */
+            delta?: number | null;
+            signal: string;
+            /** Format: int32 */
+            focalChampionId?: number | null;
+            focalRole?: string | null;
+        };
+        DraftPersonalPoolResponse: {
+            linkedAccount: boolean;
+            hasTrackedHistory: boolean;
+            /** Format: int32 */
+            sampledMatches: number;
+            /** Format: int32 */
+            limit: number;
+            /** Format: int64 */
+            oldestMatchAt?: number | null;
+            /** Format: int64 */
+            latestMatchAt?: number | null;
+            entries: components["schemas"]["DraftPoolEntry"][];
+            roles: components["schemas"]["DraftPoolRoleHistory"][];
+        };
+        DraftPick: {
+            /** Format: int32 */
+            championId: number;
+            role?: string | null;
+        };
+        DraftPoolAddition: {
+            /** Format: int32 */
+            championId: number;
+            favorableOpponentIds: number[];
+            /** Format: int32 */
+            pairGames: number;
+        };
+        DraftPoolBlindOption: {
+            /** Format: int32 */
+            championId: number;
+            evidence: components["schemas"]["DraftBlindPickEvidence"];
+        };
+        DraftPoolCoverage: {
+            championIds: number[];
+            /** Format: int32 */
+            supportedRolePicks: number;
+            /** Format: int32 */
+            blindPickOptions: number;
+            coveredOpponents: number[];
+            challengingOpponents: number[];
+            unresolvedOpponents: number[];
+            complementaryChampionIds: number[];
+            matchupScope?: components["schemas"]["DraftEvidenceScope"] | null;
+            blindOptions: components["schemas"]["DraftPoolBlindOption"][];
+            complementaryOptions: components["schemas"]["DraftPoolAddition"][];
+        };
+        DraftPoolEntry: {
+            /** Format: int32 */
+            championId: number;
+            role: string;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            wins: number;
+            /** Format: double */
+            winRate: number;
+            /** Format: int64 */
+            lastPlayedAt: number;
+        };
+        DraftPoolRoleHistory: {
+            role: string;
+            /** Format: int32 */
+            assignedGames: number;
+            /** Format: int32 */
+            uniqueChampions: number;
+            /** Format: double */
+            topThreeGameShare: number;
+            /** Format: int32 */
+            championsUnderThreeGames: number;
+        };
+        DraftRoleEvidence: {
+            role: string;
+            /** Format: double */
+            playShare: number;
+            observed: components["schemas"]["DraftObservedRate"];
+            damage?: components["schemas"]["DraftDamageProfile"] | null;
+        };
+        DraftScenarioDto: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            draft: components["schemas"]["DraftAnalysisRequest"];
+            /** Format: uuid */
+            revision: string;
+            /** Format: date-time */
+            createdAtUtc: string;
+            /** Format: date-time */
+            updatedAtUtc: string;
+        };
+        DraftScenarioWriteRequest: {
+            name: string;
+            draft: components["schemas"]["DraftAnalysisRequest"];
+            /** Format: uuid */
+            revision?: string | null;
+        };
+        DraftSituationalItem: {
+            /** Format: int32 */
+            itemId: number;
+            name: string;
+            reason: string;
+            stageLabel: string;
+            /** Format: double */
+            games: number;
+            /** Format: double */
+            adjustedWinRate: number;
+            isFallback: boolean;
+            scope: string;
+        };
         FavoriteSummonerDto: {
             /** Format: uuid */
             id: string;
@@ -6022,6 +6801,116 @@ export interface components {
             sameTeamGames: number;
             /** Format: int32 */
             sameTeamWins: number;
+        };
+        HistoricalArchiveCoverage: {
+            /** Format: int32 */
+            completedChunks: number;
+            /** Format: int32 */
+            partiallyImportedChunks: number;
+            /** Format: int32 */
+            failedChunks: number;
+            /** Format: date-time */
+            lastImportedAtUtc?: string | null;
+        };
+        HistoricalDimensionPoint: {
+            patch: string;
+            /** Format: int64 */
+            games: number;
+            /** Format: int64 */
+            wins: number;
+            /** Format: double */
+            winRate?: number | null;
+            /** Format: double */
+            adoptionRate?: number | null;
+            /** Format: int64 */
+            laneGames: number;
+            /** Format: double */
+            averageGoldDiffAt15?: number | null;
+            sufficientSample: boolean;
+        };
+        HistoricalDimensionSeries: {
+            /** Format: int32 */
+            id: number;
+            /** Format: int64 */
+            totalGames: number;
+            points: components["schemas"]["HistoricalDimensionPoint"][];
+        };
+        HistoricalPatchOption: {
+            patch: string;
+            /** Format: date-time */
+            releaseDateUtc: string;
+            isActive: boolean;
+        };
+        HistoricalProvenanceCounts: {
+            /** Format: int64 */
+            recentPreMatch: number;
+            /** Format: int64 */
+            stalePreMatch: number;
+            /** Format: int64 */
+            postMatch: number;
+            /** Format: int64 */
+            unknown: number;
+        };
+        HistoricalResearchCatalog: {
+            patches: components["schemas"]["HistoricalPatchOption"][];
+            archiveCoverage: components["schemas"]["HistoricalArchiveCoverage"];
+            /** Format: int32 */
+            schemaVersion: number;
+            enabled: boolean;
+        };
+        HistoricalResearchResponse: {
+            /** Format: int32 */
+            championId: number;
+            role: string;
+            region: string;
+            rankTier: string;
+            /** Format: int32 */
+            minimumGames: number;
+            /** Format: int32 */
+            schemaVersion: number;
+            trend: components["schemas"]["HistoricalTrendPoint"][];
+            matchups: components["schemas"]["HistoricalDimensionSeries"][];
+            items: components["schemas"]["HistoricalDimensionSeries"][];
+            regions: components["schemas"]["HistoricalScopeSeries"][];
+            ranks: components["schemas"]["HistoricalScopeSeries"][];
+            previousWindowEndPatch?: string | null;
+            enabled: boolean;
+        };
+        HistoricalScopePoint: {
+            patch: string;
+            /** Format: int64 */
+            games: number;
+            /** Format: double */
+            winRate?: number | null;
+        };
+        HistoricalScopeSeries: {
+            scope: string;
+            /** Format: int64 */
+            totalGames: number;
+            points: components["schemas"]["HistoricalScopePoint"][];
+        };
+        HistoricalTrendPoint: {
+            patch: string;
+            /** Format: date-time */
+            releaseDateUtc: string;
+            /** Format: int64 */
+            games: number;
+            /** Format: int64 */
+            wins: number;
+            /** Format: double */
+            winRate?: number | null;
+            /** Format: int64 */
+            laneGames: number;
+            /** Format: double */
+            averageGoldDiffAt15?: number | null;
+            /** Format: double */
+            averageXpDiffAt15?: number | null;
+            /** Format: double */
+            averageCsDiffAt15?: number | null;
+            sufficientSample: boolean;
+            provenance: components["schemas"]["HistoricalProvenanceCounts"];
+            /** Format: date-time */
+            updatedAtUtc?: string | null;
         };
         ItemChoiceDto: {
             /** Format: int32 */
@@ -6777,6 +7666,14 @@ export interface components {
             /** Format: double */
             winRate: number;
         };
+        SaveCoachingGoalRequest: {
+            metric: string;
+            /** Format: double */
+            target: number;
+            /** Format: int32 */
+            championId?: number | null;
+            role?: string | null;
+        };
         SituationalSlotDto: {
             /** Format: int32 */
             slot: number;
@@ -7112,4 +8009,784 @@ export interface components {
     pathItems: never;
 }
 export type $defs = Record<string, never>;
-export type operations = Record<string, never>;
+export interface operations {
+    GetCoachingDashboard: {
+        parameters: {
+            query?: {
+                championId?: number;
+                role?: string;
+                rankTier?: string;
+                window?: number;
+            };
+            header?: never;
+            path: {
+                summonerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["CoachingDashboardResponse"];
+                    "application/json": components["schemas"]["CoachingDashboardResponse"];
+                    "text/json": components["schemas"]["CoachingDashboardResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetCoachingMatchReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                summonerId: string;
+                matchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["CoachingMatchReviewResponse"];
+                    "application/json": components["schemas"]["CoachingMatchReviewResponse"];
+                    "text/json": components["schemas"]["CoachingMatchReviewResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetCoachingGoals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                summonerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["CoachingGoalResponse"][];
+                    "application/json": components["schemas"]["CoachingGoalResponse"][];
+                    "text/json": components["schemas"]["CoachingGoalResponse"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    SaveCoachingGoal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                summonerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveCoachingGoalRequest"];
+                "text/json": components["schemas"]["SaveCoachingGoalRequest"];
+                "application/*+json": components["schemas"]["SaveCoachingGoalRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["CoachingGoalResponse"];
+                    "application/json": components["schemas"]["CoachingGoalResponse"];
+                    "text/json": components["schemas"]["CoachingGoalResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    DeleteCoachingGoal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                summonerId: string;
+                goalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetDraftCatalog: {
+        parameters: {
+            query?: {
+                rankTier?: string;
+                region?: string;
+                patch?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["DraftCatalogResponse"];
+                    "application/json": components["schemas"]["DraftCatalogResponse"];
+                    "text/json": components["schemas"]["DraftCatalogResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ValidationProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AnalyzeDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DraftAnalysisRequest"];
+                "text/json": components["schemas"]["DraftAnalysisRequest"];
+                "application/*+json": components["schemas"]["DraftAnalysisRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["DraftAnalysisResponse"];
+                    "application/json": components["schemas"]["DraftAnalysisResponse"];
+                    "text/json": components["schemas"]["DraftAnalysisResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ValidationProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetDraftBuild: {
+        parameters: {
+            query?: {
+                role?: string;
+                opponentChampionId?: number;
+                rankTier?: string;
+                region?: string;
+                patch?: string;
+                enemyChampionIds?: number[];
+                enemyRoles?: string[];
+                section?: string;
+                mode?: string;
+                itemPath?: number[];
+                runeSelections?: number[];
+            };
+            header?: never;
+            path: {
+                championId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["DraftBuildResponse"];
+                    "application/json": components["schemas"]["DraftBuildResponse"];
+                    "text/json": components["schemas"]["DraftBuildResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ValidationProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetHistoricalResearchCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["HistoricalResearchCatalog"];
+                    "application/json": components["schemas"]["HistoricalResearchCatalog"];
+                    "text/json": components["schemas"]["HistoricalResearchCatalog"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetHistoricalChampionResearch: {
+        parameters: {
+            query?: {
+                role?: string;
+                region?: string;
+                rankTier?: string;
+                window?: number;
+                endingPatch?: string;
+                opponentChampionId?: number;
+                itemId?: number;
+            };
+            header?: never;
+            path: {
+                championId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["HistoricalResearchResponse"];
+                    "application/json": components["schemas"]["HistoricalResearchResponse"];
+                    "text/json": components["schemas"]["HistoricalResearchResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    GetDraftPersonalPool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["DraftPersonalPoolResponse"];
+                    "application/json": components["schemas"]["DraftPersonalPoolResponse"];
+                    "text/json": components["schemas"]["DraftPersonalPoolResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    GetDraftScenarios: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["DraftScenarioDto"][];
+                    "application/json": components["schemas"]["DraftScenarioDto"][];
+                    "text/json": components["schemas"]["DraftScenarioDto"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CreateDraftScenario: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DraftScenarioWriteRequest"];
+                "text/json": components["schemas"]["DraftScenarioWriteRequest"];
+                "application/*+json": components["schemas"]["DraftScenarioWriteRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["DraftScenarioDto"];
+                    "application/json": components["schemas"]["DraftScenarioDto"];
+                    "text/json": components["schemas"]["DraftScenarioDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ValidationProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    UpdateDraftScenario: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DraftScenarioWriteRequest"];
+                "text/json": components["schemas"]["DraftScenarioWriteRequest"];
+                "application/*+json": components["schemas"]["DraftScenarioWriteRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["DraftScenarioDto"];
+                    "application/json": components["schemas"]["DraftScenarioDto"];
+                    "text/json": components["schemas"]["DraftScenarioDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ValidationProblemDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    DeleteDraftScenario: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+}

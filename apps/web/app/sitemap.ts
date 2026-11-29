@@ -18,6 +18,8 @@ const STATIC_ROUTES: Array<{
   { path: "/lol", changeFrequency: "daily", priority: 0.9 },
   { path: "/lol/tierlist", changeFrequency: "hourly", priority: 1 },
   { path: "/lol/champions", changeFrequency: "daily", priority: 0.9 },
+  { path: "/lol/draft", changeFrequency: "daily", priority: 0.9 },
+  { path: "/lol/research", changeFrequency: "daily", priority: 0.9 },
   { path: "/lol/items", changeFrequency: "daily", priority: 0.8 },
   { path: "/lol/runes", changeFrequency: "daily", priority: 0.8 },
   { path: "/lol/leaderboards", changeFrequency: "hourly", priority: 0.9 },

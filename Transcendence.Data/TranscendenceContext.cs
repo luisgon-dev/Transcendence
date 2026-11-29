@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Transcendence.Data.Extensions;
 using Transcendence.Data.Models.Auth;
 using Transcendence.Data.Models.LiveGame;
 using Transcendence.Data.Models.LoL.Account;
@@ -150,6 +151,10 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        CoachingModelConfiguration.ConfigureCoaching(modelBuilder);
+        HistoricalAnalyticsModelConfiguration.ConfigureHistoricalAnalytics(modelBuilder);
+        modelBuilder.ConfigureDraft();
+
         modelBuilder.Entity<MatchArchiveChunk>(entity =>
         {
             entity.HasKey(x => x.Id);

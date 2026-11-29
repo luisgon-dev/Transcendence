@@ -1,5 +1,15 @@
 # Development
 
+## Competitive intelligence configuration
+
+The new pipeline runs on the existing analytics-batch queue. `Jobs:Schedule:RefreshCoachingFactsCron` and `Jobs:Schedule:RefreshHistoricalAnalyticsCron` stagger incremental refreshes every five minutes; their corresponding `EnableRefresh*` controls allow explicit operational deferral. `Analytics:Coaching` and `Analytics:Historical` bind independent batching, command-timeout, WAL and elapsed-time budgets from `config/backend.shared.json`.
+
+`COACHING_TIMELINE_ENABLED` maps to `Jobs:TimelineIngestion:CaptureCoachingTimeline`; `ANALYTICS_COVERAGE_SAMPLING_ENABLED` maps to `Jobs:ChampionAnalyticsIngestion:CoverageAwareSamplingEnabled`. Both default to true in Compose. `MATCH_ARCHIVE_REQUIRE_HISTORICAL_FACTS` and `MATCH_ARCHIVE_REQUIRE_COACHING_FACTS` default to true in Compose and retain verified raw sources until the associated compact facts are committed. Do not disable them to bypass missing-data or integrity failures.
+
+The browser acceptance database runs the existing performance/profile seeds followed by `scripts/e2e/seed-coaching.sql`, `seed-draft.sql` and `seed-research.sql`. These inputs are synthetic and must never be applied to production. The complete signed bundle stages the migrations, seeds, and probes the actual new analytics results before publication and again before host adoption.
+
+Build Lab's existing independent feature flags remain in effect. Verify its population before exposing generalized build alternatives in production; the draft planner labels broader-scope fallback evidence instead of representing missing rank-contextual data as exact.
+
 This repo contains a .NET 11 backend (API + background worker) and a Next.js web frontend.
 
 ## Prerequisites

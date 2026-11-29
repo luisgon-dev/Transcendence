@@ -3,6 +3,7 @@ namespace Transcendence.Service.Core.Services.Jobs.Configuration;
 public class TimelineIngestionOptions
 {
     public bool Enabled { get; set; } = true;
+    public bool CaptureCoachingTimeline { get; set; } = true;
     public int MinuteMark { get; set; } = 15;
     /// <summary>
     /// Cadence (in minutes) for the multi-frame timeline curve. Snapshots are captured at

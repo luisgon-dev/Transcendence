@@ -67,6 +67,10 @@ public sealed class EndpointAuthorizationPolicyTests
         "GET api/lol/leaderboards",
         // Build Lab read surface: same public tier as the rest of champion analytics.
         "GET api/lol/analytics/build-lab/{championId:int}",
+        "GET api/lol/analytics/history/catalog",
+        "GET api/lol/analytics/history/{championId:int}",
+        "GET api/lol/draft/catalog",
+        "GET api/lol/draft/build/{championId:int}",
         // Public summoner profile reads.
         "GET api/lol/summoners/search",
         "GET api/lol/summoners/{region}/{name}/{tag}",
@@ -77,6 +81,8 @@ public sealed class EndpointAuthorizationPolicyTests
         "GET api/lol/summoners/{summonerId:guid}/matches/recent",
         "GET api/lol/summoners/{summonerId:guid}/matches/{matchId}",
         "GET api/lol/summoners/{summonerId:guid}/matches/{matchId}/timeline",
+        "GET api/lol/summoners/{summonerId:guid}/coaching",
+        "GET api/lol/summoners/{summonerId:guid}/coaching/matches/{matchId}",
         // Credential exchange: authentication cannot require authentication.
         "POST api/auth/riot/authorize",
         "POST api/auth/riot/complete",

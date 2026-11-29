@@ -27,7 +27,12 @@ keeps auth tokens out of the browser.
 
 Surfaces: tier list, champion pages (builds, matchups, synergy), tracked pro and one-trick builds,
 item and rune pages, ladders, summoner profiles with match history and post-game breakdowns, live
-game lookup, and a 5-player champ-select multi-search.
+game lookup, a 5-player champ-select multi-search, a draft planner, personal performance and match
+review, and historical patch research.
+
+- [Performance and coaching](docs/COACHING.md)
+- [Draft intelligence](docs/DRAFT-INTELLIGENCE.md)
+- [Historical analytics and patch research](docs/HISTORICAL-ANALYTICS.md)
 
 ## Highlights
 

@@ -2,11 +2,14 @@ using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
 using Transcendence.Service.Core.Services.Jobs.Priority;
+using Transcendence.Service.Core.Services.Coaching;
+using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
@@ -21,7 +24,8 @@ public class MatchTimelineBackfillJob(
     IOptions<ChampionAnalyticsIngestionJobOptions> analyticsIngestionOptions,
     IRefreshLockRepository refreshLockRepository,
     ILogger<MatchTimelineBackfillJob> logger,
-    IQueueDepthProbe? queueDepthProbe = null)
+    IQueueDepthProbe? queueDepthProbe = null,
+    IOptions<BuildLabOptions>? buildLabOptions = null)
 {
     // Runs on the dedicated timeline lane (not the shared refresh-low backlog) so the feeder itself
     // isn't starved behind ~100k other refresh-low jobs and can keep the ingestion workers fed.
@@ -73,6 +77,8 @@ public class MatchTimelineBackfillJob(
             query = query.Where(m => m.Patch == activePatch);
 
         var cooldownThreshold = DateTime.UtcNow.AddMinutes(-Math.Max(0, options.BackfillReattemptCooldownMinutes));
+        var targetSchemaVersion = MatchTimelineIngestionJob.TargetSchemaVersion(buildLabOptions?.Value.Enabled ?? true);
+        var coachingEnabled = options.CaptureCoachingTimeline;
 
         var candidates = await query
             // Either never ingested (no snapshot at the anchor mark) or ingested under an older
@@ -86,8 +92,12 @@ public class MatchTimelineBackfillJob(
                         || db.MatchTimelineFetchStates.Any(s =>
                             s.MatchId == m.Id &&
                             s.Status == MatchTimelineFetchStatus.Success &&
-                            s.SchemaVersion < MatchTimelineIngestionJob.CurrentTimelineSchemaVersion &&
-                            (s.LastAttemptAtUtc == null || s.LastAttemptAtUtc < cooldownThreshold)))
+                            s.SchemaVersion < targetSchemaVersion &&
+                            (s.LastAttemptAtUtc == null || s.LastAttemptAtUtc < cooldownThreshold))
+                        || (coachingEnabled && !db.Set<CoachingTimelinePayload>().Any(p => p.MatchId == m.Id &&
+                                p.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion) &&
+                            !db.MatchTimelineFetchStates.Any(s => s.MatchId == m.Id &&
+                                s.LastAttemptAtUtc != null && s.LastAttemptAtUtc >= cooldownThreshold)))
             .Where(m => !db.MatchTimelineFetchStates.Any(s =>
                 s.MatchId == m.Id &&
                 s.Status == MatchTimelineFetchStatus.PermanentlyFailed))

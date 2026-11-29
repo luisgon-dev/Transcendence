@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Tests.Support;
 using State = Transcendence.Service.Core.Services.Jobs.AddOrUpdateHighEloProfiles.ApexLeagueState;
@@ -47,6 +48,32 @@ public class HighEloRefreshSkipTests
 
         skipped.Should().BeEquivalentTo(["unchanged"],
             "a game changes the entry, an unknown or day-old profile is always re-fetched");
+    }
+
+    [Fact]
+    public async Task RealLadderObservations_AreCapturedWithoutProfileRefreshOrMutableRankChanges()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new SqliteCompatibleTranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        Add(db, "known", Now.AddHours(-2), solo: ("CHALLENGER", "I", 1200, 300, 250));
+        await db.SaveChangesAsync();
+        var changedAt = (await db.Ranks.SingleAsync()).UpdatedAt;
+        var initial = new State("known", "CHALLENGER", "I", 1200, 300, 250, Now);
+        var ladder = new Dictionary<string, State> { ["known"] = initial, ["unknown"] = initial with { Puuid = "unknown" } };
+        await AddOrUpdateHighEloProfiles.RecordApexRankObservationsAsync(db, ladder, "EUW1", CancellationToken.None);
+        ladder["known"] = initial with { ObservedAtUtc = Now.AddHours(2) };
+        await AddOrUpdateHighEloProfiles.RecordApexRankObservationsAsync(db, ladder, "EUW1", CancellationToken.None);
+        (await db.Set<ObservedRankFact>().CountAsync()).Should().Be(1);
+        ladder["known"] = initial with { ObservedAtUtc = Now.AddHours(3), Wins = 301 };
+        await AddOrUpdateHighEloProfiles.RecordApexRankObservationsAsync(db, ladder, "EUW1", CancellationToken.None);
+        var observations = await db.Set<ObservedRankFact>().OrderBy(o => o.ObservedAtUtc).ToListAsync();
+        observations.Select(o => o.Wins).Should().Equal(300, 301);
+        observations.Select(o => o.ObservedAtUtc).Should().Equal(Now, Now.AddHours(3));
+        var rank = await db.Ranks.SingleAsync();
+        rank.Wins.Should().Be(300);
+        rank.UpdatedAt.Should().Be(changedAt);
     }
 
     private static void Add(

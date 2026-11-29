@@ -245,18 +245,22 @@ class NativeBackups:
             command += ["--name", name, "--env", "PGAPPNAME=" + name]
         return command + [image, "ionice", "-c", "3"] + arguments
 
-    def idle_backends(self, application, seen):
+    def active_walsenders(self, application):
         if not re.fullmatch(r"trn-native-backup-[0-9a-f]{12}", application):
             raise ValueError("Invalid native backup application identity")
         output = self.sql("SELECT pid FROM pg_stat_activity WHERE backend_type='walsender' "
                           f"AND application_name='{application}';")
-        for line in output.splitlines():
-            if not line.isdecimal():
-                continue
-            pid = int(line)
-            if pid not in seen:
+        return {int(line) for line in output.splitlines() if line.isdecimal()}
+
+    def idle_backends(self, application, seen):
+        for pid in self.active_walsenders(application) - seen:
+            try:
                 self.call(["docker", "exec", "--user", "postgres", self.container,
                            "ionice", "-c", "3", "-p", str(pid)])
+            except RuntimeError:
+                if pid in self.active_walsenders(application):
+                    raise
+            else:
                 seen.add(pid)
 
     def verify(self, image, payload):

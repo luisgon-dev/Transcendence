@@ -163,6 +163,7 @@ builder.Services.AddSwaggerGen(options =>
     });
 
     options.OperationFilter<AuthPolicyOperationFilter>();
+    options.DocumentFilter<SecurityReferenceDocumentFilter>();
     options.OperationFilter<ProblemDetailsContentTypeOperationFilter>();
 });
 
@@ -249,7 +250,6 @@ builder.Services.FillCacheEntriesToCompletion();
 
 // Register keyless application services used by the WebAPI host.
 builder.Services.AddTranscendenceCore();
-builder.Services.AddScoped<IAnalyticsPublicationService, AnalyticsPublicationService>();
 builder.Services.Configure<ChampionAnalyticsComputeOptions>(builder.Configuration.GetSection("Analytics:Compute"));
 builder.Services.Configure<TieringOptions>(builder.Configuration.GetSection("Analytics:Tiering"));
 builder.Services.Configure<BuildLabOptions>(builder.Configuration.GetSection("Analytics:BuildLab"));

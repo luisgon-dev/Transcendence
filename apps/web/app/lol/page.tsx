@@ -20,6 +20,8 @@ const EXAMPLE_SUMMONER_HREF = "/lol/summoners/kr/Hide%20on%20bush-KR1";
 
 const SECONDARY_LINKS = [
   { label: "Champions", href: "/lol/champions" },
+  { label: "Draft Lab", href: "/lol/draft" },
+  { label: "Patch Research", href: "/lol/research" },
   { label: "Items", href: "/lol/items" },
   { label: "Runes", href: "/lol/runes" },
   { label: "Leaderboards", href: "/lol/leaderboards" },

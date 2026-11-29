@@ -1,0 +1,48 @@
+{
+  "fixture": {
+    "synthetic": true,
+    "matches": 25000,
+    "participants": 250000,
+    "timeline_rows": 4000000,
+    "item_rows": 1500000,
+    "patches": 4,
+    "regions": 10,
+    "duckdb_version": "2.0.1",
+    "threads": 2,
+    "memory_limit_mb": 768,
+    "repetitions": 7
+  },
+  "materialization_seconds": {
+    "compact": 0.275,
+    "parquet": 0.069,
+    "aggregate": 0.402
+  },
+  "queries": {
+    "regional_patch_trend": {
+      "rows": 19,
+      "equivalent": true,
+      "median_ms": {
+        "normalized": 21.305,
+        "compact": 2.292,
+        "partitioned_parquet": 6.516,
+        "incremental_rollup_read": 3.346
+      }
+    },
+    "item_adoption": {
+      "rows": 203,
+      "equivalent": true,
+      "median_ms": {
+        "normalized": 201.351,
+        "compact": 6.805,
+        "partitioned_parquet": 13.689,
+        "incremental_rollup_read": 6.423
+      }
+    }
+  },
+  "storage_bytes": {
+    "normalized_db": 125579264,
+    "compact_db": 8663040,
+    "partitioned_parquet": 4615362,
+    "aggregate_db": 11284480
+  }
+}

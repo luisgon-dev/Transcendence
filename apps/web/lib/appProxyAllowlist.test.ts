@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import { isAllowedAppProxyPath } from "@/lib/appProxyAllowlist";
 
 describe("isAllowedAppProxyPath", () => {
+  it("allows only the draft analysis POST in the draft namespace", () => {
+    expect(isAllowedAppProxyPath("POST", ["lol", "draft", "analyze"])).toBe(true);
+    expect(isAllowedAppProxyPath("GET", ["lol", "draft", "analyze"])).toBe(false);
+    expect(isAllowedAppProxyPath("POST", ["lol", "draft", "analyze", "extra"])).toBe(false);
+    expect(isAllowedAppProxyPath("POST", ["lol", "draft", "scenarios"])).toBe(false);
+  });
   it("allows the intended app-only reads and multi-search write", () => {
     expect(isAllowedAppProxyPath("GET", ["lol", "summoners", "na", "Name", "Tag", "live-game"]))
       .toBe(true);

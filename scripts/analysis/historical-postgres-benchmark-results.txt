@@ -1,0 +1,175 @@
+Pager usage is off.
+Timing is on.
+SET
+Time: 0.318 ms
+SET
+Time: 0.125 ms
+SET
+Time: 0.134 ms
+SELECT 25000
+Time: 44.327 ms
+INSERT 0 250000
+Time: 3594.814 ms (00:03.595)
+INSERT 0 1910950
+Time: 38778.399 ms (00:38.778)
+INSERT 0 6200
+Time: 136.629 ms
+ANALYZE
+Time: 684.366 ms
+ANALYZE
+Time: 1335.484 ms (00:01.335)
+ANALYZE
+Time: 15.975 ms
+                                         version
+-----------------------------------------------------------------------------------------
+ PostgreSQL 18.7 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+
+Time: 2.485 ms
+ matches | participant_facts | total_bytes
+---------+-------------------+-------------
+   25000 |            250000 |    81518592
+(1 row)
+
+Time: 120.491 ms
+ research_rollup_rows | total_bytes
+----------------------+-------------
+              1910950 |   446529536
+(1 row)
+
+Time: 111.328 ms
+ coverage_rows | total_bytes
+---------------+-------------
+          6200 |      991232
+(1 row)
+
+Time: 1.715 ms
+CREATE VIEW
+Time: 10.104 ms
+CREATE VIEW
+Time: 3.791 ms
+ exact_trend_equivalence
+-------------------------
+ t
+(1 row)
+
+Time: 26.575 ms
+ Patch | games | wins | gold
+-------+-------+------+------
+ 88.20 |    23 |   11 | -250
+ 88.21 |    23 |   11 | -250
+ 88.22 |    20 |   10 |    0
+ 88.23 |    25 |   13 |  250
+(4 rows)
+
+Time: 0.944 ms
+CREATE VIEW
+Time: 4.459 ms
+CREATE VIEW
+Time: 3.891 ms
+ exact_item_equivalence
+------------------------
+ t
+(1 row)
+
+Time: 20.592 ms
+Warm plan: raw compact-fact trend
+                                                                                         QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=0.42..2901.14 rows=4 width=30) (actual time=1.459..3.613 rows=4.00 loops=1)
+   Group Key: "ParticipantFacts"."Patch"
+   Buffers: shared hit=5384
+   ->  Index Scan using "IX_ParticipantFacts_SchemaVersion_ChampionId_Role_Patch" on "ParticipantFacts"  (cost=0.42..2900.93 rows=17 width=11) (actual time=0.105..3.591 rows=91.00 loops=1)
+         Index Cond: (("SchemaVersion" = 1) AND ("ChampionId" = 103) AND (("Role")::text = 'MIDDLE'::text) AND (("Patch")::text = ANY ('{88.20,88.21,88.22,88.23}'::text[])))
+         Filter: (("RankProvenance" = 1) AND (("PlatformRegion")::text = 'NA1'::text) AND (("RankTier")::text = ANY ('{EMERALD,DIAMOND,MASTER,GRANDMASTER,CHALLENGER}'::text[])))
+         Rows Removed by Filter: 7301
+         Index Searches: 1
+         Buffers: shared hit=5384
+ Planning:
+   Buffers: shared read=4 written=4
+ Planning Time: 0.472 ms
+ Execution Time: 3.660 ms
+(13 rows)
+
+Time: 4.947 ms
+Warm plan: published rollup trend
+                                                                                                                                                                              QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=0.43..109.10 rows=4 width=102) (actual time=0.059..0.137 rows=4.00 loops=1)
+   Group Key: "ResearchStats"."Patch"
+   Buffers: shared hit=74
+   ->  Index Scan using "PK_ResearchStats" on "ResearchStats"  (cost=0.43..108.92 rows=10 width=30) (actual time=0.029..0.130 rows=20.00 loops=1)
+         Index Cond: (("SchemaVersion" = 1) AND (("Patch")::text = ANY ('{88.20,88.21,88.22,88.23}'::text[])) AND (("PlatformRegion")::text = 'NA1'::text) AND (("Role")::text = 'MIDDLE'::text) AND ("ChampionId" = 103) AND (("RankTier")::text = ANY ('{EMERALD,DIAMOND,MASTER,GRANDMASTER,CHALLENGER}'::text[])) AND ("RankProvenance" = 1) AND ("Dimension" = 0))
+         Filter: ("Games" > 0)
+         Index Searches: 17
+         Buffers: shared hit=74
+ Planning Time: 0.198 ms
+ Execution Time: 0.163 ms
+(10 rows)
+
+Time: 0.658 ms
+Warm plan: raw item adoption
+                                                                                                QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=726.66..2907.97 rows=24 width=26) (actual time=2.004..5.022 rows=347.00 loops=1)
+   Group Key: f."Patch", item.item_id
+   Buffers: shared hit=5384
+   ->  Incremental Sort  (cost=726.66..2906.71 rows=102 width=11) (actual time=1.997..4.930 rows=546.00 loops=1)
+         Sort Key: f."Patch", item.item_id
+         Presorted Key: f."Patch"
+         Full-sort Groups: 4  Sort Method: quicksort  Average Memory: 27kB  Peak Memory: 27kB
+         Pre-sorted Groups: 4  Sort Method: quicksort  Average Memory: 29kB  Peak Memory: 29kB
+         Buffers: shared hit=5384
+         ->  Nested Loop  (cost=0.42..2902.97 rows=102 width=11) (actual time=0.141..4.765 rows=546.00 loops=1)
+               Buffers: shared hit=5384
+               ->  Index Scan using "IX_ParticipantFacts_SchemaVersion_ChampionId_Role_Patch" on "ParticipantFacts" f  (cost=0.42..2900.93 rows=17 width=52) (actual time=0.116..3.679 rows=91.00 loops=1)
+                     Index Cond: (("SchemaVersion" = 1) AND ("ChampionId" = 103) AND (("Role")::text = 'MIDDLE'::text) AND (("Patch")::text = ANY ('{88.20,88.21,88.22,88.23}'::text[])))
+                     Filter: (("RankProvenance" = 1) AND (("PlatformRegion")::text = 'NA1'::text) AND (("RankTier")::text = ANY ('{EMERALD,DIAMOND,MASTER,GRANDMASTER,CHALLENGER}'::text[])))
+                     Rows Removed by Filter: 7301
+                     Index Searches: 1
+                     Buffers: shared hit=5384
+               ->  Function Scan on unnest item  (cost=0.00..0.06 rows=6 width=4) (actual time=0.007..0.007 rows=6.00 loops=91)
+ Planning Time: 0.565 ms
+ Execution Time: 5.306 ms
+(20 rows)
+
+Time: 8.724 ms
+Warm plan: published rollup item adoption
+                                                                                                                                                                              QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=220.98..222.03 rows=70 width=74) (actual time=1.197..1.266 rows=347.00 loops=1)
+   Group Key: "ResearchStats"."Patch", "ResearchStats"."DimensionId"
+   Batches: 1  Memory Usage: 136kB
+   Buffers: shared hit=587
+   ->  Index Scan using "PK_ResearchStats" on "ResearchStats"  (cost=0.43..220.26 rows=72 width=26) (actual time=0.091..0.995 rows=535.00 loops=1)
+         Index Cond: (("SchemaVersion" = 1) AND (("Patch")::text = ANY ('{88.20,88.21,88.22,88.23}'::text[])) AND (("PlatformRegion")::text = 'NA1'::text) AND (("Role")::text = 'MIDDLE'::text) AND ("ChampionId" = 103) AND (("RankTier")::text = ANY ('{EMERALD,DIAMOND,MASTER,GRANDMASTER,CHALLENGER}'::text[])) AND ("RankProvenance" = 1) AND ("Dimension" = 2))
+         Filter: ("Games" > 0)
+         Index Searches: 14
+         Buffers: shared hit=587
+ Planning Time: 0.298 ms
+ Execution Time: 1.368 ms
+(11 rows)
+
+Time: 2.208 ms
+Warm plan: coverage-aware producer lookup
+                                                                           QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=73.03..73.44 rows=33 width=45) (actual time=0.105..0.109 rows=50.00 loops=1)
+   Group Key: "RankTier", "Role"
+   Batches: 1  Memory Usage: 32kB
+   Buffers: shared hit=35
+   ->  Bitmap Heap Scan on "CoverageStats"  (cost=10.62..72.65 rows=50 width=21) (actual time=0.055..0.088 rows=50.00 loops=1)
+         Recheck Cond: (("SchemaVersion" = 1) AND (("Patch")::text = '88.20'::text) AND (("PlatformRegion")::text = 'NA1'::text) AND ("RankProvenance" = 1))
+         Heap Blocks: exact=33
+         Buffers: shared hit=35
+         ->  Bitmap Index Scan on "PK_CoverageStats"  (cost=0.00..10.61 rows=50 width=0) (actual time=0.045..0.045 rows=50.00 loops=1)
+               Index Cond: (("SchemaVersion" = 1) AND (("Patch")::text = '88.20'::text) AND (("PlatformRegion")::text = 'NA1'::text) AND ("RankProvenance" = 1))
+               Index Searches: 1
+               Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=22
+ Planning Time: 0.243 ms
+ Execution Time: 0.147 ms
+(16 rows)
+
+Time: 0.685 ms

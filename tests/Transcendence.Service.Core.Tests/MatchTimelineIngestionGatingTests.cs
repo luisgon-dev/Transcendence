@@ -8,9 +8,11 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Coaching;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -162,6 +164,35 @@ public class MatchTimelineIngestionGatingTests
         (await assertions.MatchParticipantRankContexts.CountAsync()).Should().Be(2);
     }
 
+    [Fact]
+    public async Task Ingest_WithOnlyCoachingEnabled_BackfillsIndependentCaptureWithoutClaimingBuildLabSchema()
+    {
+        await using var harness = await BuildLabHarness.CreateAsync();
+        var match = await SeedMatchAsync(harness.Db);
+        harness.Db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState
+        {
+            MatchId = match.Id, Match = match, Status = MatchTimelineFetchStatus.Success,
+            SchemaVersion = MatchTimelineIngestionJob.BaselineTimelineSchemaVersion,
+            SourcePatch = Patch, LastSuccessAtUtc = DateTime.UtcNow.AddDays(-1)
+        });
+        await harness.Db.SaveChangesAsync();
+        using var stub = new RiotApiServiceHttpTests.RiotApiStub { Response = (HttpStatusCode.OK, BuildTimelineJson(match)) };
+
+        await BuildJob(harness.Db, stub, buildLabEnabled: false, coachingEnabled: true)
+            .IngestMatchTimelineAsync(match.MatchId!, CancellationToken.None);
+
+        await using var assertions = harness.NewContext();
+        var payload = await assertions.Set<CoachingTimelinePayload>().SingleAsync();
+        payload.CaptureVersion.Should().Be(CoachingTimelineCodec.RichCaptureVersion);
+        var captured = CoachingTimelineCodec.Read(payload);
+        captured.Frames.Count.Should().BeGreaterThan(4);
+        captured.Items.Should().NotBeEmpty();
+        (await assertions.MatchTimelineFetchStates.SingleAsync()).SchemaVersion.Should()
+            .Be(MatchTimelineIngestionJob.BaselineTimelineSchemaVersion);
+        (await assertions.MatchParticipantItemEvents.CountAsync()).Should().Be(0);
+        (await assertions.MatchParticipantRankContexts.CountAsync()).Should().Be(0);
+    }
+
     /// <summary>
     /// The soundness half of the flag-dependent target version: a match ingested while the flag was on
     /// can still be re-ingested with it off (its state was left non-Success), and that re-ingest rewrites
@@ -243,7 +274,8 @@ public class MatchTimelineIngestionGatingTests
     private static MatchTimelineIngestionJob BuildJob(
         TranscendenceContext db,
         RiotApiServiceHttpTests.RiotApiStub stub,
-        bool buildLabEnabled)
+        bool buildLabEnabled,
+        bool coachingEnabled = false)
     {
         var rateGate = new Mock<IRiotRateGate>();
         rateGate.Setup(gate => gate.AcquireAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -254,7 +286,7 @@ public class MatchTimelineIngestionGatingTests
             stub.BuildContext(),
             Mock.Of<IBackgroundJobClient>(),
             rateGate.Object,
-            Options.Create(new TimelineIngestionOptions { MinuteMark = 15, FrameIntervalMinutes = 2 }),
+            Options.Create(new TimelineIngestionOptions { MinuteMark = 15, FrameIntervalMinutes = 2, CaptureCoachingTimeline = coachingEnabled }),
             Options.Create(new BuildLabOptions { Enabled = buildLabEnabled }),
             NullLogger<MatchTimelineIngestionJob>.Instance);
     }

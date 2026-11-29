@@ -163,6 +163,49 @@ def wait_for_public(base, revision, profile, timeout=90, route=None, api_url=Non
             time.sleep(3)
 
 
+def probe_competitive_intelligence(base):
+    def read(path, payload=None):
+        headers = {"Cache-Control": "no-cache"}
+        data = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(payload).encode()
+        request = urllib.request.Request(base.rstrip("/") + path, headers=headers, data=data)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if response.status != 200:
+                raise RuntimeError("Competitive intelligence staging read failed")
+            return json.loads(response.read(2 * 1024 * 1024))
+
+    prefix = "/api/trn/public/lol"
+    draft = read(prefix + "/draft/catalog?rankTier=EMERALD_PLUS&region=NA1&patch=99.1")
+    if not draft.get("champions") or draft.get("catalogPatch") != "99.1":
+        raise RuntimeError("Seeded draft catalog has no published champion evidence")
+    analysis = read("/api/trn/app/lol/draft/analyze", {
+        "role": "MIDDLE", "rankTier": "EMERALD_PLUS", "region": "NA1", "patch": "99.1",
+        "allies": [{"championId": 89, "role": "UTILITY"}],
+        "enemies": [{"championId": 238, "role": "MIDDLE"}], "bans": [], "championPool": [103]})
+    if not any(candidate.get("championId") == 103 and candidate.get("laneMatchup") for candidate in analysis.get("candidates", [])):
+        raise RuntimeError("Seeded draft analysis did not return matchup evidence")
+    builds = read(prefix + "/draft/build/103?role=MIDDLE&opponentChampionId=238&patch=99.1&region=NA1&rankTier=EMERALD_PLUS")
+    lab = builds.get("buildLab") or {}
+    if not lab.get("available") or not any(stage.get("options") for stage in lab.get("stages", [])):
+        raise RuntimeError("Seeded draft build analysis did not return observed choices")
+    history = read(prefix + "/analytics/history/103?role=MIDDLE&region=NA1&rankTier=GOLD&window=4")
+    if not any(point.get("patch") == "99.1" and point.get("games") == 50 for point in history.get("trend", [])):
+        raise RuntimeError("Seeded historical research did not return the expected cohort")
+    lookup = read(prefix + "/summoners/na/Kronic/NA1")
+    summoner = (lookup.get("profile") or {}).get("summonerId")
+    if lookup.get("status") != "ready" or not summoner:
+        raise RuntimeError("Seeded coaching profile was not available")
+    coach = read(prefix + f"/summoners/{summoner}/coaching")
+    games = coach.get("recentGames", [])
+    if not games or coach.get("summonerId") != summoner:
+        raise RuntimeError("Seeded coaching report did not return match facts")
+    review = read(prefix + f"/summoners/{summoner}/coaching/matches/{games[0]['matchId']}")
+    if review.get("status") != "ready" or not review.get("frames"):
+        raise RuntimeError("Seeded coaching review did not return a captured timeline")
+
+
 class Engine:
     def __init__(self, bundle, state, env_file, project="transcendence", timeout=420):
         self.bundle, self.state, self.env_file = bundle.resolve(), state.resolve(), env_file.resolve()
@@ -555,7 +598,7 @@ class Engine:
             raise
 
 
-def stage(bundle, directory, timeout=420):
+def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
     """Disposable production-mode stack. A migration-only worker can never ingest Riot data."""
     directory.mkdir(parents=True, exist_ok=True)
     parent = directory
@@ -566,7 +609,8 @@ def stage(bundle, directory, timeout=420):
         f"POSTGRES_PASSWORD={token}", "REDIS_CONNECTION=redis:6379", "RIOT_API_KEY_LOL=RGAPI-unused",
         "JWT_ISSUER=release-stage", "JWT_AUDIENCE=release-stage", f"JWT_SIGNING_KEY={token}",
         "JWT_ACCESS_TOKEN_MINUTES=15", "AUTH_BOOTSTRAP_API_KEY=", f"WEB_TRN_BACKEND_API_KEY={token}",
-        "TRN_PUBLIC_ORIGIN=http://127.0.0.1", "PGADMIN_EMAIL=", "PGADMIN_PASSWORD=")) + "\n")
+        "TRN_PUBLIC_ORIGIN=http://127.0.0.1", "BUILD_LAB_ENABLED=true", "TRN_FEATURE_BUILD_LAB=true",
+        "PGADMIN_EMAIL=", "PGADMIN_PASSWORD=")) + "\n")
     env.chmod(0o600)
     project = "trn-stage-" + secrets.token_hex(6)
     engine = Engine(bundle, directory, env, project, timeout)
@@ -605,12 +649,23 @@ def stage(bundle, directory, timeout=420):
         engine.wait(["postgres", "redis"])
         engine.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Database__AutoMigrate=true",
                        "-e", "Database__MigrateOnly=true", "service", timeout=900)
-        engine.compose("exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "release_stage",
-                       input=(bundle / "scripts/e2e/seed-profile.sql").read_text())
+        seeds = ("scripts/e2e/seed-profile.sql",) if legacy_fixture else (
+            "scripts/perf/seed-leaderboard.sql", "scripts/e2e/seed-profile.sql",
+            "scripts/e2e/seed-coaching.sql", "scripts/e2e/seed-draft.sql", "scripts/e2e/seed-research.sql")
+        for seed in seeds:
+            engine.compose("exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "release_stage",
+                           input=(bundle / seed).read_text())
+        if not legacy_fixture:
+            key_hash = hashlib.sha256(token.encode()).hexdigest()
+            engine.compose("exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "release_stage",
+                input='INSERT INTO "ApiClientKeys" ("Id", "Name", "KeyHash", "KeyPrefix", "IsRevoked", "CreatedAt", "ExpiresAt") '
+                      f"VALUES (gen_random_uuid(), 'release-stage', '{key_hash}', '{token[:8]}', false, now(), now() + interval '1 hour');")
         engine.compose("up", "-d", "--no-deps", "--no-build", "webapi", "web")
         engine.wait(["webapi", "web"])
         port = engine.compose("port", "web", "3000").strip().rsplit(":", 1)[1]
         wait_for_public(f"http://127.0.0.1:{port}", engine.manifest["revision"], "/lol/summoners/na/faker-NA1", timeout)
+        if not legacy_fixture:
+            probe_competitive_intelligence(f"http://127.0.0.1:{port}")
         engine.attest_running(["webapi", "web"])
     except Exception:
         engine.diagnostics()

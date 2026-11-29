@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Repositories.Implementations;
 using Transcendence.Service.Core.Tests.Support;
 
@@ -167,5 +168,13 @@ public class RankRepositoryTests
 
         await repository.AddOrUpdateRank(summoner, [Incoming(11)]);
         current.UpdatedAt.Should().BeAfter(summoner.UpdatedAt, "ingestion reads rank-after-summoner as unsynced games");
+        await db.SaveChangesAsync();
+        var observations = await db.Set<ObservedRankFact>().OrderBy(x => x.ObservedAtUtc).ToListAsync();
+        observations.Should().HaveCount(2);
+        observations.Select(x => x.Wins).Should().Equal(10, 11);
+        observations.Should().OnlyContain(x => x.ObservedAtUtc > dayAgo && x.QueueType == "RANKED_SOLO_5X5");
+        await repository.AddOrUpdateRank(summoner, [Incoming(11)]);
+        await db.SaveChangesAsync();
+        (await db.Set<ObservedRankFact>().CountAsync()).Should().Be(2);
     }
 }

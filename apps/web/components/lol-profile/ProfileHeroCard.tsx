@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { formatPercent, winRateColorClass } from "@/lib/format";
 import { profileIconUrl } from "@/lib/staticData";
+import { encodeRiotIdPath } from "@/lib/riotid";
 
 import {
   rankColorClass,
@@ -163,6 +164,8 @@ export function ProfileHeroCard({
             </Button>
             <Link className="min-h-11 content-center px-3 text-sm font-semibold text-primary" href={links.live}>Live game</Link>
             <Link className="min-h-11 content-center px-3 text-sm font-semibold text-primary" href={links.multi}>Scout lobby</Link>
+            {profile?.summonerId ? <Link className="min-h-11 content-center px-3 text-sm font-semibold text-primary"
+              href={`/lol/summoners/${encodeURIComponent(region.toLowerCase())}/${encodeRiotIdPath({ gameName, tagLine })}/coaching`}>Performance review</Link> : null}
             <FavoriteButton region={region} gameName={gameName} tagLine={tagLine} />
           </div>
         </div>

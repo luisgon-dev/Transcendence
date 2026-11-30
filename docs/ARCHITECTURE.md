@@ -774,7 +774,13 @@ load and can span days on the HDD.
 
 **Job.** `RefreshBuildLabStatsJob` registers `refresh-build-lab-stats` and `refresh-build-lab-backfill` on alternating two-minute ticks on the dedicated `analytics-build-lab` lane under the PostgreSQL session advisory lock
 `transcendence:build-lab-refresh`, held on the context's own connection so a dead worker releases it
-with its session. It no-ops while `Analytics:BuildLab:Enabled` is false. The retired
+with its session. If pressure interrupts a historical source page, the worker releases the lock and
+asks Hangfire to retry that patch once after 15–30 seconds. Pending retries coalesce on the same
+lane. The retry reacquires the lock, checks current pressure and storage maintenance, and can commit
+one page within the original match and cluster WAL budgets. It checks the saved cursor inside
+the transaction so redelivery skips a page another run has advanced. Its deadline is the earlier of the
+original run deadline and the next UTC minute. Expiry cancels an in-flight transaction. Storage or
+batch-timeout deferrals wait for the regular schedule. It no-ops while `Analytics:BuildLab:Enabled` is false. The retired
 `create-build-lab-generation` / `promote-build-lab-generation` recurring ids from the old modeled
 pipeline are removed from Hangfire at startup.
 

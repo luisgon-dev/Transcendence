@@ -1,4 +1,9 @@
 using FluentAssertions;
+using Hangfire;
+using Hangfire.Common;
+using Hangfire.PostgreSql;
+using Hangfire.PostgreSql.Factories;
+using Hangfire.States;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -19,6 +24,8 @@ using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Diagnostics;
+using Transcendence.Service.Core.Services.Jobs;
 
 namespace Transcendence.IntegrationTests;
 
@@ -390,10 +397,22 @@ public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture
             paused.MatchesCounted.Should().Be(1);
             paused.BacklogSampledAtUtc.Should().BeNull();
             paused.PressureDeferred.Should().BeTrue();
+            paused.Retry.Should().NotBeNull();
+            var retry = paused.Retry! with { DeadlineUtc = DateTime.UtcNow.AddSeconds(30) };
+            retry.Patch.Should().Be(patch);
+            retry.RemainingMatches.Should().Be(options.Value.MaxMatchesPerRun - 1);
+            retry.InitialWal.Should().BeGreaterThan(0);
             (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(1);
+            var stillBusy = await refresher.RetryBackfillPageAsync(retry, CancellationToken.None);
+            stillBusy.PressureDeferred.Should().BeTrue();
+            stillBusy.Retry.Should().BeNull();
             pressure.AllowAll = true;
+            var recovered = await refresher.RetryBackfillPageAsync(retry, CancellationToken.None);
+            recovered.MatchesCounted.Should().Be(1);
+            recovered.Retry.Should().BeNull();
+            (await refresher.RetryBackfillPageAsync(retry, default)).MatchesCounted.Should().Be(0);
             var resumed = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
-            resumed.MatchesCounted.Should().Be(2);
+            resumed.MatchesCounted.Should().Be(1);
             resumed.PressureDeferred.Should().BeFalse();
             (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(3);
         }
@@ -410,6 +429,78 @@ public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture
 
         public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
             ValueTask.FromResult(AllowAll || Interlocked.Increment(ref calls) == 1);
+    }
+
+    [Fact]
+    public async Task PressureRetryHonorsOriginalBudgetsStorageAndFeatureSwitchBeforeClaiming()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using var db = NewDb();
+            for (var index = 0; index < 4; index++)
+                AddGame(db, patch, true, Luden, 0);
+            await db.SaveChangesAsync();
+            var options = ScopedOptions(batchSize: 4);
+            options.Value.MaxWalMegabytesPerRun = 1;
+            var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            var wal = await CurrentWalAsync(db);
+            var retry = new BuildLabBackfillRetry(patch, 2, wal, DateTime.UtcNow.AddMinutes(1));
+            (await refresher.RetryBackfillPageAsync(retry with { InitialWal = wal - 1024 * 1024 }, default)).MatchesCounted.Should().Be(0);
+            (await refresher.RetryBackfillPageAsync(retry with { DeadlineUtc = DateTime.UtcNow }, default)).MatchesCounted.Should().Be(0);
+            (await refresher.RetryBackfillPageAsync(retry with { Patch = "expired" }, default)).MatchesCounted.Should().Be(0);
+            var maintenance = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance, storageGate: new DeniedStorageGate());
+            (await maintenance.RetryBackfillPageAsync(retry, default)).StorageDeferred.Should().BeTrue();
+            options.Value.RetryBackfillOnPressure = false;
+            (await refresher.RetryBackfillPageAsync(retry, default)).MatchesCounted.Should().Be(0);
+            (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(0);
+            options.Value.RetryBackfillOnPressure = true;
+            (await refresher.RetryBackfillPageAsync(retry, default)).MatchesCounted.Should().Be(2);
+            (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(2);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task PressureRetryCoalescesInHangfireAndReleasesTheLockAfterDeadlineRollback()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using var db = NewDb(new DelayMerge(10_000));
+            AddGame(db, patch, true, Luden, 0);
+            await db.SaveChangesAsync();
+            var options = ScopedOptions();
+            var retry = new BuildLabBackfillRetry(patch, 1, await CurrentWalAsync(db), DateTime.UtcNow.AddMinutes(1));
+            var storageOptions = new PostgreSqlStorageOptions { SchemaName = $"retry_{Guid.NewGuid():N}"[..28] };
+            var storage = new PostgreSqlStorage(new NpgsqlConnectionFactory(fixture.ConnectionString, storageOptions), storageOptions);
+            var client = new BackgroundJobClient(storage, new JobFilterAttributeFilterProvider());
+            var id = client.Schedule<RefreshBuildLabStatsJob>(x => x.RetryBackfillPageAsync(retry, CancellationToken.None), TimeSpan.FromSeconds(20));
+            id.Should().NotBeNull();
+            client.Schedule<RefreshBuildLabStatsJob>(x => x.RetryBackfillPageAsync(retry, CancellationToken.None), TimeSpan.FromSeconds(25)).Should().BeNull();
+            using var connection = storage.GetConnection();
+            connection.GetJobData(id).Job.Args[0].Should().Be(retry);
+            client.ChangeState(id, new EnqueuedState(), ScheduledState.StateName).Should().BeTrue();
+            connection.GetStateData(id).Data["Queue"].Should().Be(HangfireQueues.AnalyticsBuildLab);
+
+            using var telemetry = new BuildLabTelemetry();
+            var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            var job = new RefreshBuildLabStatsJob(db, refresher, options, telemetry, NullLogger<RefreshBuildLabStatsJob>.Instance, client);
+            await job.RetryBackfillPageAsync(retry with { DeadlineUtc = DateTime.UtcNow.AddSeconds(1) }, default);
+            (await db.BuildLabProcessedMatches.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+            await using var healthyDb = NewDb();
+            var healthy = new BuildLabStatsRefresher(healthyDb, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            var next = new RefreshBuildLabStatsJob(healthyDb, healthy, options, telemetry, NullLogger<RefreshBuildLabStatsJob>.Instance, client);
+            await next.RetryBackfillPageAsync(retry, default);
+            (await healthyDb.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(1);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
     }
 
     [Fact]

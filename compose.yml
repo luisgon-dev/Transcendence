@@ -309,6 +309,7 @@ services:
       Jobs__TimelineIngestion__BackfillQueueSoftCap: ${TIMELINE_QUEUE_SOFT_CAP:-100}
       Jobs__TimelineIngestion__BackfillQueueHardCap: ${TIMELINE_QUEUE_HARD_CAP:-250}
       Analytics__BuildLab__UseContributionJournal: ${BUILD_LAB_USE_JOURNAL:-true}
+      Analytics__BuildLab__RetryBackfillOnPressure: ${BUILD_LAB_RETRY_ON_PRESSURE:-true}
       Analytics__Historical__ColumnarEnabled: ${HISTORICAL_COLUMNAR_ENABLED:-true}
       Analytics__BuildLab__MatchBatchSize: ${BUILD_LAB_MATCH_BATCH_SIZE:-25}
       Analytics__BuildLab__MaxMatchesPerRun: ${BUILD_LAB_MAX_MATCHES_PER_RUN:-500}

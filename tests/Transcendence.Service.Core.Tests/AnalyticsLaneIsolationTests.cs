@@ -49,6 +49,7 @@ public class AnalyticsLaneIsolationTests
     [InlineData(typeof(RefreshHistoricalAnalyticsJob), nameof(RefreshHistoricalAnalyticsJob.ExecuteBackfillAsync), HangfireQueues.AnalyticsBackfill)]
     [InlineData(typeof(RefreshHistoricalAnalyticsJob), nameof(RefreshHistoricalAnalyticsJob.ExecuteArchiveAsync), HangfireQueues.AnalyticsArchiveReplay)]
     [InlineData(typeof(RefreshBuildLabStatsJob), nameof(RefreshBuildLabStatsJob.ExecuteBackfillAsync), HangfireQueues.AnalyticsBuildLab)]
+    [InlineData(typeof(RefreshBuildLabStatsJob), nameof(RefreshBuildLabStatsJob.RetryBackfillPageAsync), HangfireQueues.AnalyticsBuildLab)]
     public void DiscretionaryAnalyticsModes_HaveReservedLanesAndCoalescing(Type jobType, string method, string expectedQueue)
     {
         var execute = jobType.GetMethod(method)!;

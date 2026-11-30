@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130060458_AnalyticsStoragePlatform";
+    public override string LastMigrationId => "20261130060806_MatchupPatchDiscoveryIndex";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -3577,6 +3577,11 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                 b.HasIndex("PlatformRegion", "Status", "Patch");
+
+                b.HasIndex(new[] { "Patch", "MatchDate", "Id" }, "IX_Matches_MatchupDiscovery")
+                    .HasDatabaseName("IX_Matches_MatchupDiscovery")
+                    .HasFilter("\"Patch\" IS NOT NULL AND \"Status\" = 1 AND (\"QueueId\" = 420 OR (\"QueueId\" = 0 AND \"QueueType\" = '420'))")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                 b.ToTable("Matches");
             });

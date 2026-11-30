@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Data.Models.LoL.Match;
 
 namespace Transcendence.Data;
 
@@ -22,5 +23,10 @@ public static class MatchupThroughputModelConfiguration
             entity.Property(row => row.Role).HasMaxLength(32);
             entity.HasOne<ChampionMatchupSnapshot>().WithMany().HasForeignKey(row => row.SnapshotId).OnDelete(DeleteBehavior.Cascade);
         });
+        modelBuilder.Entity<Match>()
+            .HasIndex(row => new { row.Patch, row.MatchDate, row.Id }, "IX_Matches_MatchupDiscovery")
+            .HasDatabaseName("IX_Matches_MatchupDiscovery")
+            .HasFilter("\"Patch\" IS NOT NULL AND \"Status\" = 1 AND (\"QueueId\" = 420 OR (\"QueueId\" = 0 AND \"QueueType\" = '420'))")
+            .HasAnnotation("Npgsql:CreatedConcurrently", true);
     }
 }

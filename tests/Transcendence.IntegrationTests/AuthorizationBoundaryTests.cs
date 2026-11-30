@@ -3,9 +3,11 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.OpenApi;
 using Swashbuckle.AspNetCore.Swagger;
+using Transcendence.Data;
 using Transcendence.Data.Models.Auth;
 using Transcendence.Service.Core.Services.Auth.Interfaces;
 using Transcendence.Service.Core.Services.Auth.Models;
@@ -62,7 +64,10 @@ public sealed class AuthorizationBoundaryTests(PostgresIntegrationFixture fixtur
         var response = await client.GetAsync("/api/admin/release");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var release = await response.Content.ReadFromJsonAsync<Transcendence.Service.Core.Services.Admin.Models.AdminReleaseResponse>();
-        release!.LatestAppliedMigration.Should().EndWith("AnalyticsThroughputCheckpoints");
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        var applied = await db.Database.GetAppliedMigrationsAsync();
+        release!.LatestAppliedMigration.Should().Be(applied.Last());
         release.SourceRevision.Should().NotBeNullOrWhiteSpace();
     }
 

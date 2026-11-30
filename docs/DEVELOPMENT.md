@@ -835,6 +835,11 @@ one-worker `analytics-batch` pool; response warming has a separate one-worker `a
   A committed active-patch transition also queues the first tabular rollup.
 - `refresh-champion-matchups` advances the incremental/resumable matchup generation
   (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `*/5 * * * *`).
+  It uses the concurrently built `IX_Matches_MatchupDiscovery` for all successful Solo/Duo games,
+  including remakes. During migration adoption, monitor `pg_stat_progress_create_index` and verify
+  `pg_index.indisready` and `pg_index.indisvalid` for this index. The concurrent build still consumes
+  I/O and WAL on the retained match table; measure source-page throughput and foreground latency
+  after it finishes rather than treating DDL pressure as a steady-state analytics regression.
 - `refresh-champion-build-snapshots` atomically replaces serialized champion build responses
   (`Jobs:Schedule:RefreshChampionBuildSnapshotsCron`, default `10 */6 * * *`).
 - `refresh-build-resource-analytics` retains its independent schedule on `analytics-batch`.

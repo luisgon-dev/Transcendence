@@ -682,7 +682,7 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
         volume.pop("external", None)
     rendered = directory / "stage.json"
     write_json(rendered, config)
-    engine.command = ["docker", "compose", "-p", project, "-f", str(rendered)]
+    engine.command = ["docker", "compose", "-p", project, "--profile", "analytics-store", "-f", str(rendered)]
     # Publication uses a fresh daemon; initializers pull API/web but never the worker.
     # Acquire every pinned application image before the migration's --pull never.
     engine.compose("pull", *COMPONENTS, timeout=600)
@@ -724,6 +724,10 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
         raise
     finally:
         engine.compose("down", "--volumes", "--remove-orphans")
+        project_filter = ["--filter", f"label=com.docker.compose.project={project}"]
+        for command in (["container", "ls", "-aq"], ["volume", "ls", "-q"], ["network", "ls", "-q"]):
+            if engine.run(["docker", *command, *project_filter]).strip():
+                raise RuntimeError(f"Isolated staging retained a Docker {command[0]} after teardown")
     write_json(parent / "passed.json", {"release": engine.release, "images": engine.manifest["images"], "checkedAt": time.time()})
 
 

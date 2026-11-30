@@ -37,7 +37,7 @@ def build(revision, records, output):
     files = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in paths if p.is_file()}
     manifest = dict(schema=1, release=f"release-{revision}", revision=revision,
-                    images=images, files=files, databaseRollback="application-only")
+                    images=images, files=files, databaseRollback="application-only", buildLabStorageProtocol=1)
     output.mkdir(parents=True, exist_ok=True)
     (output / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
     with tarfile.open(output / "release.tgz", "w:gz") as archive:

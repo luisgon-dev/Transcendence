@@ -6,7 +6,10 @@ namespace Transcendence.Service.Core.Services.Operations;
 
 /// <summary>Periodic disk-heavy work may yield to backups; foreground refresh/import jobs are unmarked.</summary>
 [AttributeUsage(AttributeTargets.Class)]
-public sealed class StorageMaintenanceWorkAttribute : Attribute;
+public sealed class StorageMaintenanceWorkAttribute : Attribute
+{
+    public bool SliceManaged { get; set; }
+}
 
 public sealed class StorageMaintenanceFilter : JobFilterAttribute, IServerFilter
 {
@@ -37,6 +40,12 @@ public sealed class StorageMaintenanceFilter : JobFilterAttribute, IServerFilter
         {
             context.Canceled = true;
             logger.LogInformation("Deferred periodic {JobType} while storage maintenance owns the gate; the next recurrence retries.", context.BackgroundJob.Job.Type.Name);
+            return;
+        }
+        if (context.BackgroundJob.Job.Type.GetCustomAttributes(typeof(StorageMaintenanceWorkAttribute), inherit: true)
+            .OfType<StorageMaintenanceWorkAttribute>().Any(attribute => attribute.SliceManaged))
+        {
+            lease.Dispose();
             return;
         }
         context.Items[LeaseKey] = lease;

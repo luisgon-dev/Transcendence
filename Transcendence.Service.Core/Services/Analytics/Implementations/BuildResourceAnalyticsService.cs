@@ -153,7 +153,7 @@ public sealed class BuildResourceAnalyticsService(
         string? actionKey,
         CancellationToken ct) =>
         await cache.GetOrCreateAsync(
-            $"analytics:item-purchases:v1:{patch}:{region}:{actionKey ?? "*"}",
+            $"analytics:item-purchases:v2:{patch}:{region}:{actionKey ?? "*"}",
             async cancel => await PurchaseCountsQuery(context, patch, region, actionKey).ToListAsync(cancel),
             PurchaseCacheOptions,
             tags: ["analytics"],
@@ -169,9 +169,20 @@ public sealed class BuildResourceAnalyticsService(
         string region,
         string? actionKey)
     {
-        // OpponentChampionId and Family stay literals so the planner can match the partial index's
-        // predicate.
-        var rows = context.BuildLabOptionStats.AsNoTracking()
+        var sources = BuildLabStorageReader.Sources(context);
+        var parts = AggregatePurchaseSource(sources.Baseline, patch, region, actionKey)
+            .Concat(AggregatePurchaseSource(sources.Published, patch, region, actionKey))
+            .Concat(AggregatePurchaseSource(sources.Tail, patch, region, actionKey));
+        return parts.GroupBy(row => new { row.Family, row.Stage, row.GoldBucket })
+            .Select(group => new ItemPurchaseCount(
+                group.Key.Family, group.Key.Stage, group.Key.GoldBucket,
+                group.Sum(row => row.Games), group.Sum(row => row.Wins), group.Sum(row => row.TimingSeconds)));
+    }
+
+    private static IQueryable<PurchaseSourceRow> AggregatePurchaseSource(
+        IQueryable<BuildLabReadCell> source, string patch, string region, string? actionKey)
+    {
+        var rows = source
             .Where(row => row.OpponentChampionId == 0 &&
                           (row.Family == BuildLabFamily.Item || row.Family == BuildLabFamily.Boots) &&
                           row.Patch == patch &&
@@ -180,13 +191,22 @@ public sealed class BuildResourceAnalyticsService(
             rows = rows.Where(row => row.ActionKey == actionKey);
         return rows
             .GroupBy(row => new { row.Family, row.Stage, row.GoldBucket })
-            .Select(group => new ItemPurchaseCount(
-                group.Key.Family,
-                group.Key.Stage,
-                group.Key.GoldBucket,
-                group.Sum(row => row.Games),
-                group.Sum(row => row.Wins),
-                group.Sum(row => row.TimingSecondsSum)));
+            .Select(group => new PurchaseSourceRow
+            {
+                Family = group.Key.Family, Stage = group.Key.Stage, GoldBucket = group.Key.GoldBucket,
+                Games = group.Sum(row => row.Games), Wins = group.Sum(row => row.Wins),
+                TimingSeconds = group.Sum(row => row.TimingSecondsSum)
+            });
+    }
+
+    private sealed class PurchaseSourceRow
+    {
+        public BuildLabFamily Family { get; init; }
+        public short Stage { get; init; }
+        public short GoldBucket { get; init; }
+        public int Games { get; init; }
+        public int Wins { get; init; }
+        public long TimingSeconds { get; init; }
     }
 
     private async ValueTask<BuildResourceAnalyticsIndexResponse> ComputeIndexAsync(

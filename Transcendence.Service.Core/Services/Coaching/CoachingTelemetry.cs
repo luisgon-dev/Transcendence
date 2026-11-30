@@ -31,7 +31,7 @@ public sealed class CoachingTelemetry : IDisposable
     public void Success(CoachingRefreshResult result, DateTime? oldestDirty)
     {
         facts.Add(result.FactRows); scopes.Add(result.Benchmarks);
-        var completedOrMadeProgress = !result.PressureDeferred || result.CommittedMatches > 0 || result.Benchmarks > 0;
+        var completedOrMadeProgress = !(result.PressureDeferred || result.StorageDeferred) || result.CommittedMatches > 0 || result.Benchmarks > 0;
         Record(completedOrMadeProgress ? "success" : "skipped");
         if (completedOrMadeProgress)
             Interlocked.Exchange(ref lastSuccessUnixSeconds, DateTimeOffset.UtcNow.ToUnixTimeSeconds());

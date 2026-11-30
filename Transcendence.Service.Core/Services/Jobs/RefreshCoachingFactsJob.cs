@@ -10,7 +10,7 @@ using Transcendence.Service.Core.Services.Coaching;
 namespace Transcendence.Service.Core.Services.Jobs;
 
 [AutomaticRetry(Attempts = 0)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork(SliceManaged = true)]
 public sealed class RefreshCoachingFactsJob(TranscendenceContext db, CoachingFactMaterializer materializer,
     IOptions<CoachingOptions> options, CoachingTelemetry telemetry, ILogger<RefreshCoachingFactsJob> logger,
     AnalyticsProjectionTelemetry? projectionTelemetry = null)
@@ -34,7 +34,7 @@ public sealed class RefreshCoachingFactsJob(TranscendenceContext db, CoachingFac
             var dirtyAt = await db.Set<CoachingBenchmarkWork>().AsNoTracking().OrderBy(x => x.DirtyAtUtc)
                 .Select(x => (DateTime?)x.DirtyAtUtc).FirstOrDefaultAsync(ct);
             telemetry.Success(result, dirtyAt);
-            projectionTelemetry?.Record("coaching", mode, result.CommittedMatches, result.PressureDeferred ? "deferred" : "success");
+            projectionTelemetry?.Record("coaching", mode, result.CommittedMatches, result.PressureDeferred || result.StorageDeferred ? "deferred" : "success");
             if (mode == AnalyticsProjectionMode.Incremental && projectionTelemetry is not null)
             {
                 var now = DateTime.UtcNow;

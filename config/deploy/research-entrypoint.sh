@@ -1,0 +1,6 @@
+set -eu
+
+test "${#RESEARCH_READER_PASSWORD}" -ge 32
+test "${#RESEARCH_PUBLISHER_PASSWORD}" -ge 32
+test "$RESEARCH_READER_PASSWORD" != "$RESEARCH_PUBLISHER_PASSWORD"
+exec /entrypoint.sh

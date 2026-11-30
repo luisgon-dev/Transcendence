@@ -22,6 +22,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transcendence.WebAPI.Tests"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transcendence.IntegrationTests", "tests\Transcendence.IntegrationTests\Transcendence.IntegrationTests.csproj", "{459B1AD7-7D83-478D-8121-359770564415}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transcendence.Analytics.Columnar", "Transcendence.Analytics.Columnar\Transcendence.Analytics.Columnar.csproj", "{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -116,6 +118,18 @@ Global
 		{459B1AD7-7D83-478D-8121-359770564415}.Release|x64.Build.0 = Release|Any CPU
 		{459B1AD7-7D83-478D-8121-359770564415}.Release|x86.ActiveCfg = Release|Any CPU
 		{459B1AD7-7D83-478D-8121-359770564415}.Release|x86.Build.0 = Release|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Debug|x64.Build.0 = Debug|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Debug|x86.Build.0 = Debug|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Release|x64.ActiveCfg = Release|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Release|x64.Build.0 = Release|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Release|x86.ActiveCfg = Release|Any CPU
+		{F1BBF4BF-B44D-4526-89B8-EECF94BCC331}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

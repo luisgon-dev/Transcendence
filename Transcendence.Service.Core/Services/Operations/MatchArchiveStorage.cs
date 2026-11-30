@@ -20,6 +20,9 @@ public sealed class MatchArchiveOptions
     public int FreezeMatches { get; set; } = 250;
     public int DeleteBatch { get; set; } = 25;
     public int MaxRunSeconds { get; set; } = 1200;
+    public int SharedSliceSeconds { get; set; } = 60;
+    public int PriorityWaitSeconds { get; set; } = 75;
+    public int PriorityRetryDelaySeconds { get; set; } = 60;
     public int CommandTimeoutSeconds { get; set; } = 120;
     public int DeleteTimeoutSeconds { get; set; } = 15;
     public int BatchDelayMilliseconds { get; set; } = 2000;

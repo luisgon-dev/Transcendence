@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -9,6 +10,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.RiotApi;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 
@@ -23,7 +25,8 @@ public sealed class BuildResourceSnapshotRefresher(
     TranscendenceContext context,
     IOptions<BuildResourceSnapshotOptions> optionsAccessor,
     ILogger<BuildResourceSnapshotRefresher> logger,
-    IBuildResourceAnalyticsService? readCache = null) : IBuildResourceSnapshotRefresher
+    IBuildResourceAnalyticsService? readCache = null,
+    IStorageMaintenanceSliceGate? storageGate = null) : IBuildResourceSnapshotRefresher
 {
     private const int ParticipantChunkSize = 1_000;
     private const string ItemType = "item";
@@ -36,183 +39,151 @@ public sealed class BuildResourceSnapshotRefresher(
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(patch);
-
         var normalizedPatch = patch.Trim();
-        var active = await context.BuildResourceSnapshots.AsNoTracking()
-            .Where(snapshot =>
-                snapshot.Patch == normalizedPatch &&
-                snapshot.IsActive &&
-                snapshot.Status == BuildResourceSnapshotStatus.Ready)
-            .OrderByDescending(snapshot => snapshot.CompletedAtUtc)
-            .FirstOrDefaultAsync(ct);
-
+        var elapsed = Stopwatch.StartNew();
         var previousTimeout = context.Database.GetCommandTimeout();
-        context.Database.SetCommandTimeout(Math.Clamp(options.CommandTimeoutSeconds, 30, 600));
+        context.Database.SetCommandTimeout(Math.Clamp(options.CommandTimeoutSeconds, 5, 600));
+        BuildResourceSnapshot? snapshot = null;
+        var resources = new Dictionary<ResourceKey, BuildResourceStat>();
+        var populations = new Dictionary<PopulationKey, BuildResourcePopulationStat>();
+        var newlyProcessed = 0;
+        var fullRebuild = false;
+        var completed = false;
+
+        async Task<T> Slice<T>(string workload, Func<CancellationToken, Task<T>> work)
+        {
+            var remaining = Math.Clamp(options.MaxRunSeconds, 5, 1800) - elapsed.Elapsed.TotalSeconds;
+            if (remaining <= 0) throw new StorageMaintenanceDeferredException("build-atlas-run-budget");
+            return await StorageMaintenanceSlices.RunAsync(storageGate, workload, work, ct,
+                Math.Max(1, (int)Math.Ceiling(remaining)));
+        }
+
         try
         {
-            return active is not null && !forceFullRebuild
-                ? await AddToActiveGenerationAsync(active, normalizedPatch, ct)
-                : await RebuildGenerationAsync(normalizedPatch, ct);
+            snapshot = await Slice("build-atlas-manifest", async token =>
+            {
+                await context.BuildResourceSnapshots.Where(row => row.Patch == normalizedPatch &&
+                        row.Status == BuildResourceSnapshotStatus.Building && !row.DurableBatchCounts)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(row => row.Status, BuildResourceSnapshotStatus.Failed)
+                        .SetProperty(row => row.CompletedAtUtc, DateTime.UtcNow)
+                        .SetProperty(row => row.FailureReason, "Legacy incomplete rebuild lacks transactional counts."), token);
+
+                var pending = await context.BuildResourceSnapshots.AsNoTracking()
+                    .Where(row => row.Patch == normalizedPatch && row.Status == BuildResourceSnapshotStatus.Building && row.DurableBatchCounts)
+                    .OrderByDescending(row => row.StartedAtUtc).FirstOrDefaultAsync(token);
+                if (pending is not null) return pending;
+                var active = await context.BuildResourceSnapshots.AsNoTracking()
+                    .Where(row => row.Patch == normalizedPatch && row.IsActive && row.Status == BuildResourceSnapshotStatus.Ready)
+                    .OrderByDescending(row => row.CompletedAtUtc).FirstOrDefaultAsync(token);
+                if (active is not null && !forceFullRebuild) return active;
+                var building = new BuildResourceSnapshot
+                {
+                    Id = Guid.NewGuid(),
+                    Patch = normalizedPatch,
+                    Status = BuildResourceSnapshotStatus.Building,
+                    IsFullRebuild = true,
+                    DurableBatchCounts = true,
+                    StartedAtUtc = DateTime.UtcNow
+                };
+                context.BuildResourceSnapshots.Add(building);
+                await context.SaveChangesAsync(token);
+                context.ChangeTracker.Clear();
+                return building;
+            });
+            fullRebuild = snapshot.Status == BuildResourceSnapshotStatus.Building;
+            var allowed = await Slice("build-atlas-counts", async token =>
+            {
+                resources = (await context.BuildResourceStats.AsNoTracking().Where(row => row.SnapshotId == snapshot.Id)
+                        .ToListAsync(token))
+                    .ToDictionary(row => new ResourceKey(row.PlatformRegion, row.ResourceType, row.ResourceId, row.ChampionId, row.Role));
+                populations = (await context.BuildResourcePopulationStats.AsNoTracking().Where(row => row.SnapshotId == snapshot.Id)
+                        .ToListAsync(token))
+                    .ToDictionary(row => new PopulationKey(row.PlatformRegion, row.ChampionId, row.Role));
+                return await LoadAllowedResourcesAsync(normalizedPatch, token);
+            });
+            var storedResources = resources.Keys.ToHashSet();
+            var storedPopulations = populations.Keys.ToHashSet();
+            var batchSize = Math.Clamp(options.MatchBatchSize, 1, storageGate is null ? 2_000 : 100);
+            for (var batch = 0; batch < Math.Clamp(options.MaxBatchesPerRun, 1, 500); batch++)
+            {
+                var written = await Slice("build-atlas-source", async token =>
+                {
+                    var matchIds = await LoadNextMatchBatchAsync(normalizedPatch, snapshot.Id, fullRebuild, batchSize, token);
+                    if (matchIds.Count == 0) return 0;
+                    var touched = await CountBatchAsync(matchIds, normalizedPatch, allowed, snapshot.Id, resources, populations, token);
+                    await using var transaction = await context.Database.BeginTransactionAsync(token);
+                    foreach (var key in touched.Resources)
+                    {
+                        var row = resources[key];
+                        if (storedResources.Contains(key))
+                            MarkCountsModified(context.Attach(row), stat => stat.Games, stat => stat.Wins);
+                        else
+                            context.BuildResourceStats.Add(row);
+                    }
+                    foreach (var key in touched.Populations)
+                    {
+                        var row = populations[key];
+                        if (storedPopulations.Contains(key))
+                            MarkCountsModified(context.Attach(row), stat => stat.Games);
+                        else
+                            context.BuildResourcePopulationStats.Add(row);
+                    }
+                    context.BuildResourceProcessedMatches.AddRange(matchIds.Select(matchId =>
+                        new BuildResourceProcessedMatch { SnapshotId = snapshot.Id, MatchId = matchId }));
+                    await context.SaveChangesAsync(token);
+                    await context.BuildResourceSnapshots.Where(row => row.Id == snapshot.Id)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(row => row.ProcessedMatchCount, row => row.ProcessedMatchCount + matchIds.Count)
+                            .SetProperty(row => row.CompletedAtUtc, row => fullRebuild ? row.CompletedAtUtc : DateTime.UtcNow), token);
+                    await transaction.CommitAsync(token);
+                    context.ChangeTracker.Clear();
+                    storedResources.UnionWith(touched.Resources);
+                    storedPopulations.UnionWith(touched.Populations);
+                    logger.LogInformation(
+                        "Build Atlas snapshot {SnapshotId} patch {Patch}: committed {Processed} matches and {Changed} stat rows.",
+                        snapshot.Id, normalizedPatch, matchIds.Count, touched.Resources.Count + touched.Populations.Count);
+                    return matchIds.Count;
+                });
+                if (written == 0)
+                {
+                    if (fullRebuild)
+                        await Slice("build-atlas-promote", async token => { await PromoteAsync(snapshot.Id, normalizedPatch, token); return true; });
+                    else
+                        await Slice("build-atlas-manifest", token => context.BuildResourceSnapshots.Where(row => row.Id == snapshot.Id)
+                            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.LastScanCompletedAtUtc, DateTime.UtcNow), token));
+                    completed = true;
+                    break;
+                }
+                newlyProcessed += written;
+            }
+
+            if (completed)
+            {
+                try { await Slice("build-atlas-cleanup", async token => { await CleanupPayloadsBestEffortAsync(normalizedPatch, token); return true; }); }
+                catch (StorageMaintenanceDeferredException) { context.ChangeTracker.Clear(); }
+            }
+            if (completed || !fullRebuild)
+                await WarmReadCacheAsync(snapshot.Id, normalizedPatch, resources.Values, populations.Values, ct);
+
+            return new(snapshot.Id, normalizedPatch, fullRebuild, newlyProcessed, storedResources.Count, storedPopulations.Count, !completed);
+        }
+        catch (StorageMaintenanceDeferredException deferred)
+        {
+            context.ChangeTracker.Clear();
+            logger.LogInformation("Build Atlas patch {Patch} deferred at {Workload}; committed batches are retained.", normalizedPatch, deferred.Workload);
+            return new(snapshot?.Id ?? Guid.Empty, normalizedPatch, fullRebuild, newlyProcessed, 0, 0, true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (snapshot is not null && fullRebuild && !completed)
+                await MarkFailedAsync(snapshot.Id, ex, CancellationToken.None);
+            throw;
         }
         finally
         {
+            context.ChangeTracker.Clear();
             context.Database.SetCommandTimeout(previousTimeout);
-        }
-    }
-
-    // Adds each batch of new matches to the active generation's counts in place: the changed and new
-    // stat rows, the ledger rows and the generation's match count commit together, so a reader sees
-    // every batch completely or not at all (the counts grow, as in Build Lab). Incremental runs used to
-    // clone the whole generation (~228K rows on prod) into a new one every hour to add ~500 matches,
-    // then delete an older one -- the second-largest source of dirtied pages on prod.
-    private async Task<BuildResourceSnapshotRefreshResult> AddToActiveGenerationAsync(
-        BuildResourceSnapshot active,
-        string patch,
-        CancellationToken ct)
-    {
-        var resources = (await context.BuildResourceStats.AsNoTracking()
-                .Where(row => row.SnapshotId == active.Id)
-                .ToListAsync(ct))
-            .ToDictionary(row => new ResourceKey(
-                row.PlatformRegion, row.ResourceType, row.ResourceId, row.ChampionId, row.Role));
-        var populations = (await context.BuildResourcePopulationStats.AsNoTracking()
-                .Where(row => row.SnapshotId == active.Id)
-                .ToListAsync(ct))
-            .ToDictionary(row => new PopulationKey(row.PlatformRegion, row.ChampionId, row.Role));
-        var storedResources = resources.Keys.ToHashSet();
-        var storedPopulations = populations.Keys.ToHashSet();
-        var allowed = await LoadAllowedResourcesAsync(patch, ct);
-        var batchSize = Math.Clamp(options.MatchBatchSize, 50, 2_000);
-        var newlyProcessed = 0;
-
-        while (true)
-        {
-            var matchIds = await LoadNextMatchBatchAsync(patch, active.Id, fullRebuild: false, batchSize, ct);
-            if (matchIds.Count == 0)
-                break;
-
-            var touched = await CountBatchAsync(matchIds, patch, allowed, active.Id, resources, populations, ct);
-
-            await using var transaction = await context.Database.BeginTransactionAsync(ct);
-            foreach (var key in touched.Resources)
-            {
-                var row = resources[key];
-                if (storedResources.Contains(key))
-                    MarkCountsModified(context.Attach(row), stat => stat.Games, stat => stat.Wins);
-                else
-                    context.BuildResourceStats.Add(row);
-            }
-            foreach (var key in touched.Populations)
-            {
-                var row = populations[key];
-                if (storedPopulations.Contains(key))
-                    MarkCountsModified(context.Attach(row), stat => stat.Games);
-                else
-                    context.BuildResourcePopulationStats.Add(row);
-            }
-            context.BuildResourceProcessedMatches.AddRange(matchIds.Select(matchId =>
-                new BuildResourceProcessedMatch { SnapshotId = active.Id, MatchId = matchId }));
-            await context.SaveChangesAsync(ct);
-            await context.BuildResourceSnapshots
-                .Where(snapshot => snapshot.Id == active.Id)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(snapshot => snapshot.ProcessedMatchCount,
-                        snapshot => snapshot.ProcessedMatchCount + matchIds.Count)
-                    .SetProperty(snapshot => snapshot.CompletedAtUtc, DateTime.UtcNow), ct);
-            await transaction.CommitAsync(ct);
-            context.ChangeTracker.Clear();
-            storedResources.UnionWith(touched.Resources);
-            storedPopulations.UnionWith(touched.Populations);
-            newlyProcessed += matchIds.Count;
-
-            logger.LogInformation(
-                "Build Atlas snapshot {SnapshotId} patch {Patch}: added {Processed} new matches in place ({Changed} stat rows written).",
-                active.Id, patch, newlyProcessed, touched.Resources.Count + touched.Populations.Count);
-        }
-
-        if (newlyProcessed == 0)
-        {
-            logger.LogInformation(
-                "Build Atlas patch {Patch} is current at snapshot {SnapshotId}; no new matches were eligible.",
-                patch, active.Id);
-        }
-
-        await WarmReadCacheAsync(active.Id, patch, resources.Values, populations.Values, ct);
-
-        return new BuildResourceSnapshotRefreshResult(
-            active.Id, patch, false, newlyProcessed, resources.Count, populations.Count);
-    }
-
-    // Builds a new generation from the whole retained corpus and promotes it with a short transaction;
-    // readers stay on the previous generation until then and never observe a partial or failed build.
-    private async Task<BuildResourceSnapshotRefreshResult> RebuildGenerationAsync(string patch, CancellationToken ct)
-    {
-        var snapshot = new BuildResourceSnapshot
-        {
-            Id = Guid.NewGuid(),
-            Patch = patch,
-            Status = BuildResourceSnapshotStatus.Building,
-            IsActive = false,
-            IsFullRebuild = true,
-            StartedAtUtc = DateTime.UtcNow,
-            ProcessedMatchCount = 0
-        };
-        context.BuildResourceSnapshots.Add(snapshot);
-        await context.SaveChangesAsync(ct);
-
-        try
-        {
-            var resources = new Dictionary<ResourceKey, BuildResourceStat>();
-            var populations = new Dictionary<PopulationKey, BuildResourcePopulationStat>();
-            var allowed = await LoadAllowedResourcesAsync(patch, ct);
-            var batchSize = Math.Clamp(options.MatchBatchSize, 50, 2_000);
-            var newlyProcessed = 0;
-
-            while (true)
-            {
-                var matchIds = await LoadNextMatchBatchAsync(patch, snapshot.Id, fullRebuild: true, batchSize, ct);
-                if (matchIds.Count == 0)
-                    break;
-
-                await CountBatchAsync(matchIds, patch, allowed, snapshot.Id, resources, populations, ct);
-
-                var ledgerRows = matchIds.Select(matchId => new BuildResourceProcessedMatch
-                {
-                    SnapshotId = snapshot.Id,
-                    MatchId = matchId
-                }).ToList();
-                context.BuildResourceProcessedMatches.AddRange(ledgerRows);
-                newlyProcessed += matchIds.Count;
-                snapshot.ProcessedMatchCount += matchIds.Count;
-                await context.SaveChangesAsync(ct);
-                foreach (var row in ledgerRows)
-                    context.Entry(row).State = EntityState.Detached;
-
-                logger.LogInformation(
-                    "Build Atlas snapshot {SnapshotId} patch {Patch}: processed {Processed} new matches ({Total} total source matches).",
-                    snapshot.Id, patch, newlyProcessed, snapshot.ProcessedMatchCount);
-            }
-
-            context.BuildResourceStats.AddRange(resources.Values);
-            context.BuildResourcePopulationStats.AddRange(populations.Values);
-            await context.SaveChangesAsync(ct);
-            context.ChangeTracker.Clear();
-
-            await PromoteAsync(snapshot.Id, patch, ct);
-            await CleanupPayloadsBestEffortAsync(patch, ct);
-            await WarmReadCacheAsync(snapshot.Id, patch, resources.Values, populations.Values, ct);
-
-            logger.LogInformation(
-                "Build Atlas snapshot {SnapshotId} patch {Patch} promoted: full=True, newMatches={NewMatches}, resourceRows={ResourceRows}, populationRows={PopulationRows}.",
-                snapshot.Id, patch, newlyProcessed, resources.Count, populations.Count);
-
-            return new BuildResourceSnapshotRefreshResult(
-                snapshot.Id, patch, true, newlyProcessed, resources.Count, populations.Count);
-        }
-        catch (Exception ex)
-        {
-            await MarkFailedAsync(snapshot.Id, ex, CancellationToken.None);
-            throw;
         }
     }
 
@@ -478,6 +449,7 @@ public sealed class BuildResourceSnapshotRefresher(
                 .SetProperty(snapshot => snapshot.IsActive, true)
                 .SetProperty(snapshot => snapshot.Status, BuildResourceSnapshotStatus.Ready)
                 .SetProperty(snapshot => snapshot.CompletedAtUtc, DateTime.UtcNow)
+                .SetProperty(snapshot => snapshot.LastScanCompletedAtUtc, DateTime.UtcNow)
                 .SetProperty(snapshot => snapshot.FailureReason, (string?)null), ct);
         await transaction.CommitAsync(ct);
     }
@@ -497,7 +469,6 @@ public sealed class BuildResourceSnapshotRefresher(
                     .SetProperty(snapshot => snapshot.Status, BuildResourceSnapshotStatus.Failed)
                     .SetProperty(snapshot => snapshot.CompletedAtUtc, DateTime.UtcNow)
                     .SetProperty(snapshot => snapshot.FailureReason, failure), ct);
-            await DeleteSnapshotPayloadAsync(snapshotId, deleteProcessedMatches: true, ct);
         }
         catch (Exception markFailure)
         {
@@ -540,7 +511,9 @@ public sealed class BuildResourceSnapshotRefresher(
                 snapshot.Patch == patch &&
                 snapshot.Status == BuildResourceSnapshotStatus.Retired &&
                 !retained.Contains(snapshot.Id))
-            .Select(snapshot => snapshot.Id)
+            .Where(snapshot => snapshot.ResourceStats.Any() || snapshot.PopulationStats.Any())
+            .OrderBy(snapshot => snapshot.CompletedAtUtc)
+            .Select(snapshot => snapshot.Id).Take(10)
             .ToListAsync(ct);
         if (oldSnapshotIds.Count == 0)
             return;
@@ -554,8 +527,10 @@ public sealed class BuildResourceSnapshotRefresher(
         var failedSnapshotIds = await context.BuildResourceSnapshots.AsNoTracking()
             .Where(snapshot =>
                 snapshot.Patch == patch &&
-                snapshot.Status == BuildResourceSnapshotStatus.Failed)
-            .Select(snapshot => snapshot.Id)
+                snapshot.Status == BuildResourceSnapshotStatus.Failed &&
+                (snapshot.ResourceStats.Any() || snapshot.PopulationStats.Any() || snapshot.ProcessedMatches.Any()))
+            .OrderBy(snapshot => snapshot.CompletedAtUtc)
+            .Select(snapshot => snapshot.Id).Take(10)
             .ToListAsync(ct);
 
         foreach (var snapshotId in failedSnapshotIds)
@@ -567,16 +542,19 @@ public sealed class BuildResourceSnapshotRefresher(
         bool deleteProcessedMatches,
         CancellationToken ct)
     {
-        await context.BuildResourceStats
-            .Where(row => row.SnapshotId == snapshotId)
+        var resources = context.BuildResourceStats.Where(row => row.SnapshotId == snapshotId);
+        await resources.Where(row => resources.OrderBy(candidate => candidate.Id).Select(candidate => candidate.Id)
+                .Take(5_000).Contains(row.Id))
             .ExecuteDeleteAsync(ct);
-        await context.BuildResourcePopulationStats
-            .Where(row => row.SnapshotId == snapshotId)
+        var populations = context.BuildResourcePopulationStats.Where(row => row.SnapshotId == snapshotId);
+        await populations.Where(row => populations.OrderBy(candidate => candidate.Id).Select(candidate => candidate.Id)
+                .Take(5_000).Contains(row.Id))
             .ExecuteDeleteAsync(ct);
         if (deleteProcessedMatches)
         {
-            await context.BuildResourceProcessedMatches
-                .Where(row => row.SnapshotId == snapshotId)
+            var processed = context.BuildResourceProcessedMatches.Where(row => row.SnapshotId == snapshotId);
+            await processed.Where(row => processed.OrderBy(candidate => candidate.MatchId).Select(candidate => candidate.MatchId)
+                    .Take(5_000).Contains(row.MatchId))
                 .ExecuteDeleteAsync(ct);
         }
     }

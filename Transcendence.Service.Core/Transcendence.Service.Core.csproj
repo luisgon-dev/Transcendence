@@ -35,6 +35,7 @@
 
     <ItemGroup>
         <InternalsVisibleTo Include="Transcendence.Service.Core.Tests" />
+        <InternalsVisibleTo Include="Transcendence.Analytics.Columnar" />
         <!-- Transcendence.Service.Core.Tests runs on SQLite, so provider-specific work (the matchup
              rank snapshot's ON CONFLICT insert) can only be exercised by the Testcontainers suite. -->
         <InternalsVisibleTo Include="Transcendence.IntegrationTests" />

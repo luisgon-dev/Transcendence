@@ -54,6 +54,7 @@
     <ItemGroup>
         <ProjectReference Include="..\Transcendence.Data\Transcendence.Data.csproj" />
         <ProjectReference Include="..\Transcendence.Service.Core\Transcendence.Service.Core.csproj" />
+        <ProjectReference Include="..\Transcendence.Analytics.Columnar\Transcendence.Analytics.Columnar.csproj" />
     </ItemGroup>
 
     <ItemGroup>

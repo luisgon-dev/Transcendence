@@ -7,14 +7,17 @@ using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Historical;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.Service.Core.Services.Coaching;
 
 public sealed record CoachingRefreshResult(int Matches, int FactRows, int Benchmarks, int CommittedMatches = 0,
-    int PriorityCommittedMatches = 0, int PriorityTicketsCompleted = 0, int DiscoveryPages = 0, bool PressureDeferred = false);
+    int PriorityCommittedMatches = 0, int PriorityTicketsCompleted = 0, int DiscoveryPages = 0, bool PressureDeferred = false,
+    bool StorageDeferred = false);
 
 public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<CoachingOptions> options,
-    ILogger<CoachingFactMaterializer> logger, IAnalyticsPressureGate? pressure = null)
+    ILogger<CoachingFactMaterializer> logger, IAnalyticsPressureGate? pressure = null,
+    IStorageMaintenanceSliceGate? storageGate = null)
 {
     internal const int SourceSliceSize = 8;
     private const string RawScope = "RAW";
@@ -54,10 +57,12 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         var priorityTicketsCompleted = 0;
         var discoveryPages = 0;
         var pressureDeferred = false;
+        var storageDeferred = false;
+        void DeferStorage() { storageDeferred = true; db.ChangeTracker.Clear(); }
         db.Database.SetCommandTimeout(Math.Clamp(policy.CommandTimeoutSeconds, 5, 120));
         async Task<bool> WithinBudgetAsync(double timeFraction)
         {
-            if (run.Elapsed.TotalSeconds >= maxRunSeconds * timeFraction) return false;
+            if (storageDeferred || run.Elapsed.TotalSeconds >= maxRunSeconds * timeFraction) return false;
             if (pressure is not null && !await pressure.CanContinueAsync(mode, ct))
             {
                 pressureDeferred = true;
@@ -72,7 +77,7 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
             if (incremental && await WithinPriorityBudgetAsync())
             {
                 var priority = await MaterializePriorityAsync(Math.Min(Math.Clamp(policy.IncrementalPriorityMatchesPerRun, 0, 500),
-                    maximumMatches), WithinPriorityBudgetAsync, ct);
+                    maximumMatches), WithinPriorityBudgetAsync, DeferStorage, ct);
                 matched += priority.Matches;
                 factsWritten += priority.Facts;
                 committedMatches += priority.Committed;
@@ -81,7 +86,8 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
             }
             var sourceUpperBound = DateTime.UtcNow.AddSeconds(-Math.Clamp(policy.IncrementalVisibilityLagSeconds, 0, 300));
             var discoveryOrder = matched < maximumMatches && await WithinFactBudgetAsync()
-                ? incremental ? await IncrementalDiscoveryOrderAsync(ct) : await BackfillDiscoveryOrderAsync(ct)
+                ? await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-discovery", token => incremental
+                    ? IncrementalDiscoveryOrderAsync(token) : BackfillDiscoveryOrderAsync(token), ct)
                 : new Queue<string>();
             for (var batch = 0; batch < maximumPages && matched < maximumMatches && await WithinFactBudgetAsync(); batch++)
             {
@@ -89,11 +95,11 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
                 var scope = discoveryOrder.Dequeue();
                 if (incremental)
                 {
-                    var current = await LoadIncrementalPageAsync(scope, Math.Min(batchSize, maximumMatches - matched),
-                        sourceUpperBound, ct);
+                    var current = await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-discovery", token =>
+                        LoadIncrementalPageAsync(scope, Math.Min(batchSize, maximumMatches - matched), sourceUpperBound, token), ct);
                     if (current is null) continue;
                     discoveryPages++;
-                    var committed = await MaterializeSlicesAsync(current.Candidates, WithinFactBudgetAsync, ct);
+                    var committed = await MaterializeSlicesAsync(current.Candidates, WithinFactBudgetAsync, DeferStorage, ct);
                     factsWritten += committed.Facts;
                     matched += committed.Matches;
                     committedMatches += committed.Committed;
@@ -106,9 +112,10 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
                     if (committed.Matches == 0) await PaceAsync(policy, ct);
                     continue;
                 }
-                var page = await LoadBackfillPageAsync(scope, Math.Min(batchSize, maximumMatches - matched), ct);
+                var page = await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-discovery", token =>
+                    LoadBackfillPageAsync(scope, Math.Min(batchSize, maximumMatches - matched), token), ct);
                 discoveryPages++;
-                var progress = await MaterializeSlicesAsync(page.Candidates, WithinFactBudgetAsync, ct);
+                var progress = await MaterializeSlicesAsync(page.Candidates, WithinFactBudgetAsync, DeferStorage, ct);
                 factsWritten += progress.Facts;
                 matched += progress.Matches;
                 committedMatches += progress.Committed;
@@ -130,20 +137,22 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
                     .OrderBy(x => x.DirtyAtUtc).ThenBy(x => x.Patch).ThenBy(x => x.ChampionId).ThenBy(x => x.Role)
                     .FirstOrDefaultAsync(ct);
                 if (work is null) break;
-                if (await PublishBenchmarkAsync(work, policy.MaxBenchmarkFactsPerScope, ct)) benchmarkCount++;
+                if (await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-benchmark", token =>
+                        PublishBenchmarkAsync(work, policy.MaxBenchmarkFactsPerScope, token), ct)) benchmarkCount++;
                 await PaceAsync(policy, ct);
             }
         }
+        catch (StorageMaintenanceDeferredException) { DeferStorage(); }
         finally
         {
             db.Database.SetCommandTimeout(previousTimeout);
         }
         return new CoachingRefreshResult(matched, factsWritten, benchmarkCount, committedMatches, priorityCommitted,
-            priorityTicketsCompleted, discoveryPages, pressureDeferred);
+            priorityTicketsCompleted, discoveryPages, pressureDeferred, storageDeferred);
     }
 
     private async Task<(int Matches, int Facts, int Committed)> MaterializeSlicesAsync(IReadOnlyList<Match> candidates,
-        Func<Task<bool>> withinBudget, CancellationToken ct)
+        Func<Task<bool>> withinBudget, Action deferStorage, CancellationToken ct)
     {
         var matches = 0;
         var facts = 0;
@@ -152,7 +161,13 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         {
             ct.ThrowIfCancellationRequested();
             if (!await withinBudget()) break;
-            var result = await MaterializeBatchCoreAsync(slice, ct);
+            (int Facts, int Committed) result;
+            try
+            {
+                result = await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-facts", token =>
+                    MaterializeBatchCoreAsync(slice, token), ct);
+            }
+            catch (StorageMaintenanceDeferredException) { deferStorage(); break; }
             facts += result.Facts;
             committed += result.Committed;
             matches += slice.Length;
@@ -162,7 +177,7 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
     }
 
     private async Task<(int Matches, int Facts, int Committed, int TicketsCompleted)> MaterializePriorityAsync(
-        int take, Func<Task<bool>> withinBudget, CancellationToken ct)
+        int take, Func<Task<bool>> withinBudget, Action deferStorage, CancellationToken ct)
     {
         if (take <= 0) return (0, 0, 0, 0);
         var now = DateTime.UtcNow;
@@ -176,31 +191,38 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         {
             ct.ThrowIfCancellationRequested();
             if (!await withinBudget()) break;
-            var ids = slice.Select(w => w.MatchId).ToArray();
-            var matches = await EligibleMatches().Where(m => ids.Contains(m.Id)).ToListAsync(ct);
-            var pending = await PendingIdsAsync(matches, ct);
-            var candidates = matches.Where(m => pending.Contains(m.Id)).ToArray();
-            if (candidates.Length > 0)
+            try
             {
-                var result = await MaterializeBatchCoreAsync(candidates, ct);
-                facts += result.Facts;
-                committed += result.Committed;
-                processed += candidates.Length;
+                await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-priority", async token =>
+                {
+                    var ids = slice.Select(w => w.MatchId).ToArray();
+                    var matches = await EligibleMatches().Where(m => ids.Contains(m.Id)).ToListAsync(token);
+                    var pending = await PendingIdsAsync(matches, token);
+                    var candidates = matches.Where(m => pending.Contains(m.Id)).ToArray();
+                    if (candidates.Length > 0)
+                    {
+                        var result = await MaterializeBatchCoreAsync(candidates, token);
+                        facts += result.Facts;
+                        committed += result.Committed;
+                        processed += candidates.Length;
+                    }
+                    token.ThrowIfCancellationRequested();
+                    var current = await EligibleMatches().Where(m => ids.Contains(m.Id)).ToListAsync(token);
+                    var unresolved = await PendingIdsAsync(current, token);
+                    foreach (var generation in slice.GroupBy(w => w.Generation))
+                    {
+                        var completed = generation.Where(w => !unresolved.Contains(w.MatchId)).Select(w => w.MatchId).ToArray();
+                        if (completed.Length > 0)
+                            ticketsCompleted += await db.Set<CoachingPriorityWork>().Where(w => w.Generation == generation.Key && completed.Contains(w.MatchId))
+                                .ExecuteDeleteAsync(token);
+                        var remaining = generation.Where(w => unresolved.Contains(w.MatchId)).Select(w => w.MatchId).ToArray();
+                        if (remaining.Length > 0)
+                            await db.Set<CoachingPriorityWork>().Where(w => w.Generation == generation.Key && remaining.Contains(w.MatchId))
+                                .ExecuteUpdateAsync(set => set.SetProperty(w => w.NotBeforeUtc, DateTime.UtcNow.AddMinutes(5)), token);
+                    }
+                }, ct);
             }
-            ct.ThrowIfCancellationRequested();
-            var current = await EligibleMatches().Where(m => ids.Contains(m.Id)).ToListAsync(ct);
-            var unresolved = await PendingIdsAsync(current, ct);
-            foreach (var generation in slice.GroupBy(w => w.Generation))
-            {
-                var completed = generation.Where(w => !unresolved.Contains(w.MatchId)).Select(w => w.MatchId).ToArray();
-                if (completed.Length > 0)
-                    ticketsCompleted += await db.Set<CoachingPriorityWork>().Where(w => w.Generation == generation.Key && completed.Contains(w.MatchId))
-                        .ExecuteDeleteAsync(ct);
-                var remaining = generation.Where(w => unresolved.Contains(w.MatchId)).Select(w => w.MatchId).ToArray();
-                if (remaining.Length > 0)
-                    await db.Set<CoachingPriorityWork>().Where(w => w.Generation == generation.Key && remaining.Contains(w.MatchId))
-                        .ExecuteUpdateAsync(set => set.SetProperty(w => w.NotBeforeUtc, DateTime.UtcNow.AddMinutes(5)), ct);
-            }
+            catch (StorageMaintenanceDeferredException) { deferStorage(); break; }
             await PaceAsync(options.Value, ct);
         }
         return (processed, facts, committed, ticketsCompleted);

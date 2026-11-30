@@ -11,5 +11,18 @@ public class ChampionMatchupSourceMatch
     public int ParticipantCount { get; set; }
     public int TimelineSnapshotCount { get; set; }
     public DateTime? LatestTimelineDerivedAtUtc { get; set; }
+    public DateTime? SourceFetchedAtUtc { get; set; }
+    public DateTime? SourceTimelineSuccessAtUtc { get; set; }
     public DateTime ProcessedAtUtc { get; set; }
+}
+
+public sealed class ChampionMatchupSourceScanCursor
+{
+    public string Patch { get; set; } = "";
+    public string Scope { get; set; } = "";
+    public long? LastMatchDate { get; set; }
+    public Guid? LastMatchId { get; set; }
+    public DateTime? LastSourceAtUtc { get; set; }
+    public DateTime? ScanUpperBoundUtc { get; set; }
+    public DateTime? LastCompletedAtUtc { get; set; }
 }

@@ -220,7 +220,7 @@ public sealed class BuildLabService(
 
         var path = SelectedPath(query);
         var cacheKey = string.Join(':',
-            "analytics:build-lab:v2",
+            "analytics:build-lab:v3",
             query.ChampionId, query.Role, query.OpponentChampionId ?? 0, query.Region ?? "ALL",
             string.Join(',', coverage.IncludedPatches), query.Section, query.Mode, string.Join(',', path));
         return await cache.GetOrCreateAsync(
@@ -269,7 +269,7 @@ public sealed class BuildLabService(
         var scopedRegion = opponent == 0 && query.Region != null ? query.Region : BuildLabStatsRefresher.AllRegions;
         var narrow = opponent != 0 || scopedRegion != BuildLabStatsRefresher.AllRegions;
 
-        var rows = await context.BuildLabOptionStats.AsNoTracking()
+        var rows = await BuildLabStorageReader.Cells(context)
             .Where(row =>
                 row.ChampionId == query.ChampionId &&
                 row.Role == query.Role &&
@@ -278,7 +278,7 @@ public sealed class BuildLabService(
                 prefixes.Contains(row.PrefixHash) &&
                 families.Contains(row.Family) &&
                 patches.Contains(row.Patch))
-            .Select(row => new
+            .GroupBy(row => new
             {
                 row.OpponentChampionId,
                 row.Region,
@@ -287,10 +287,21 @@ public sealed class BuildLabService(
                 row.Stage,
                 row.Patch,
                 row.ActionKey,
-                row.GoldBucket,
-                row.Games,
-                row.Wins,
-                row.TimingSecondsSum
+                row.GoldBucket
+            })
+            .Select(group => new
+            {
+                group.Key.OpponentChampionId,
+                group.Key.Region,
+                group.Key.PrefixHash,
+                group.Key.Family,
+                group.Key.Stage,
+                group.Key.Patch,
+                group.Key.ActionKey,
+                group.Key.GoldBucket,
+                Games = group.Sum(row => row.Games),
+                Wins = group.Sum(row => row.Wins),
+                TimingSecondsSum = group.Sum(row => row.TimingSecondsSum)
             })
             .ToListAsync(ct);
 
@@ -449,7 +460,7 @@ public sealed class BuildLabService(
 
     private async Task<BuildLabCoverageDto> CoverageAsync(string? requestedPatch, CancellationToken ct) =>
         await cache.GetOrCreateAsync(
-            $"analytics:build-lab:v2:coverage:{requestedPatch ?? "recent"}",
+            $"analytics:build-lab:v3:coverage:{requestedPatch ?? "recent"}",
             async cancel =>
             {
                 var recent = await RecentPatches().ToListAsync(cancel);

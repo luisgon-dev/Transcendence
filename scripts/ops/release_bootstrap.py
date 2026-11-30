@@ -63,6 +63,12 @@ def validate_directory(directory, manifest):
             raise ValueError("Release file checksum mismatch")
 
 
+def check_storage_protocol(state, manifest):
+    record = state / "current.json"
+    if record.exists() and json.loads(record.read_text()).get("minimumBuildLabStorageProtocol", 0) > manifest.get("buildLabStorageProtocol", 0):
+        raise ValueError("The selected worker cannot read the accepted Build Lab journal. Select a compatible signed release.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=Path(os.environ.get("TRN_RELEASE_STATE_DIR", "/var/lib/transcendence-release")))
@@ -110,6 +116,7 @@ def main():
                 unpacked = scratch / "unpacked"
                 unpacked.mkdir()
                 manifest = extract_verified(scratch / "release.tgz", unpacked, release)
+                check_storage_protocol(args.state, manifest)
                 releases = args.state / "releases"
                 releases.mkdir(exist_ok=True)
                 target = releases / release

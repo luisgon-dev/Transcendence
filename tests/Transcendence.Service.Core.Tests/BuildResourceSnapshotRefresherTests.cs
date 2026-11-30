@@ -10,6 +10,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Tests.Support;
 using MatchEntity = Transcendence.Data.Models.LoL.Match.Match;
 
@@ -17,6 +18,52 @@ namespace Transcendence.Service.Core.Tests;
 
 public sealed class BuildResourceSnapshotRefresherTests
 {
+    [Fact]
+    public async Task Durable_rebuild_resumes_counts_and_keeps_previous_generation_visible_during_deferral()
+    {
+        var gate = new SourceSliceGate();
+        await using var harness = await Harness.CreateAsync(matchBatchSize: 1, gate: gate);
+        harness.AddMatch("MATCH_ONE", win: true);
+        await harness.Db.SaveChangesAsync();
+        var active = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        harness.AddMatch("MATCH_TWO", win: false);
+        harness.AddMatch("MATCH_THREE", win: true);
+        await harness.Db.SaveChangesAsync();
+        gate.RemainingSourceSlices = 1;
+        var deferred = await harness.Refresher.RefreshAsync(Harness.PatchVersion, true, CancellationToken.None);
+        deferred.Deferred.Should().BeTrue();
+        deferred.ProcessedMatchCount.Should().Be(1);
+        var building = await harness.Db.BuildResourceSnapshots.AsNoTracking()
+            .SingleAsync(row => row.Status == BuildResourceSnapshotStatus.Building);
+        building.DurableBatchCounts.Should().BeTrue();
+        building.ProcessedMatchCount.Should().Be(1);
+        (await harness.Db.BuildResourceProcessedMatches.CountAsync(row => row.SnapshotId == building.Id)).Should().Be(1);
+        (await harness.Db.BuildResourceStats.AsNoTracking().Where(row => row.SnapshotId == building.Id).ToListAsync())
+            .Should().OnlyContain(row => row.Games == 1);
+        (await harness.Db.BuildResourceSnapshots.AsNoTracking().SingleAsync(row => row.IsActive)).Id.Should().Be(active.SnapshotId);
+
+        gate.RemainingSourceSlices = int.MaxValue;
+        var resumed = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        resumed.Deferred.Should().BeFalse();
+        resumed.SnapshotId.Should().Be(building.Id);
+        resumed.ProcessedMatchCount.Should().Be(2);
+        var published = await harness.Db.BuildResourceSnapshots.AsNoTracking().SingleAsync(row => row.IsActive);
+        published.Id.Should().Be(building.Id);
+        published.ProcessedMatchCount.Should().Be(3);
+        published.LastScanCompletedAtUtc.Should().NotBeNull();
+        (await harness.Db.BuildResourceProcessedMatches.CountAsync(row => row.SnapshotId == building.Id)).Should().Be(3);
+        (await harness.Db.BuildResourceStats.AsNoTracking().Where(row => row.SnapshotId == building.Id).ToListAsync())
+            .Should().OnlyContain(row => row.Games == 3 && row.Wins == 2);
+    }
+
+    private sealed class SourceSliceGate : IStorageMaintenanceSliceGate
+    {
+        public int RemainingSourceSlices { get; set; } = int.MaxValue;
+        public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken cancellationToken, int? maximumSeconds = null) =>
+            workload == "build-atlas-source" && RemainingSourceSlices-- <= 0 ? null :
+                new StorageMaintenanceSlice(null, cancellationToken, TimeSpan.FromMinutes(1));
+    }
+
     [Fact]
     public async Task RefreshAsync_PromotesCompleteGenerationAndDeduplicatesParticipantResources()
     {
@@ -205,7 +252,7 @@ public sealed class BuildResourceSnapshotRefresherTests
         public SqliteCompatibleTranscendenceContext Db { get; }
         public BuildResourceSnapshotRefresher Refresher { get; }
 
-        public static async Task<Harness> CreateAsync(int matchBatchSize = 50)
+        public static async Task<Harness> CreateAsync(int matchBatchSize = 50, IStorageMaintenanceSliceGate? gate = null)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -250,7 +297,7 @@ public sealed class BuildResourceSnapshotRefresherTests
                     MatchBatchSize = matchBatchSize,
                     CommandTimeoutSeconds = 30
                 }),
-                NullLogger<BuildResourceSnapshotRefresher>.Instance);
+                NullLogger<BuildResourceSnapshotRefresher>.Instance, storageGate: gate);
             return new Harness(connection, db, refresher);
         }
 

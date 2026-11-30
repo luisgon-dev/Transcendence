@@ -2,6 +2,7 @@ using System.Diagnostics;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
@@ -12,6 +13,65 @@ namespace Transcendence.Service.Core.Tests;
 
 public sealed class MatchArchiveStorageTests
 {
+    [Fact]
+    public async Task Priority_reservation_has_a_deadline_and_releases_new_readers_after_deferral()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        await File.WriteAllTextAsync(Path.Combine(root, "run.lock"), "");
+        await File.WriteAllTextAsync(Path.Combine(root, "exclusive.lock"), "");
+        try
+        {
+            using var reader = ArchiveMaintenanceLease.TryAcquire(root, exclusive: false);
+            reader.Should().NotBeNull();
+            var priority = ArchiveMaintenanceLease.AcquireExclusiveAsync(root, TimeSpan.FromMilliseconds(200), CancellationToken.None);
+            using (var blocked = ArchiveMaintenanceLease.TryAcquire(root, exclusive: false)) blocked.Should().BeNull();
+            using (var denied = await priority) denied.Should().BeNull();
+            using var admitted = ArchiveMaintenanceLease.TryAcquire(root, exclusive: false);
+            admitted.Should().NotBeNull();
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task Slice_deadline_cancels_work_before_letting_exclusive_maintenance_enter()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        await File.WriteAllTextAsync(Path.Combine(root, "run.lock"), "");
+        await File.WriteAllTextAsync(Path.Combine(root, "exclusive.lock"), "");
+        using var telemetry = new MatchArchiveTelemetry();
+        var gate = new StorageMaintenanceSliceGate(Options.Create(new MatchArchiveOptions
+        {
+            MaintenanceDirectory = root, SharedSliceSeconds = 1
+        }), telemetry);
+        try
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var left = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var action = StorageMaintenanceSlices.RunAsync(gate, "test", async ct =>
+            {
+                entered.SetResult();
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                finally { left.SetResult(); }
+            }, CancellationToken.None);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var exclusive = ArchiveMaintenanceLease.AcquireExclusiveAsync(root, TimeSpan.FromSeconds(5), CancellationToken.None);
+            using (var blocked = gate.TryAcquire("second", CancellationToken.None)) blocked.Should().BeNull();
+            await FluentActions.Awaiting(() => action).Should().ThrowAsync<StorageMaintenanceDeferredException>();
+            using (var acquired = await exclusive)
+            {
+                acquired.Should().NotBeNull();
+                left.Task.IsCompletedSuccessfully.Should().BeTrue();
+                using var stillBlocked = gate.TryAcquire("third", CancellationToken.None);
+                stillBlocked.Should().BeNull();
+            }
+            using var admitted = gate.TryAcquire("fourth", CancellationToken.None);
+            admitted.Should().NotBeNull();
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void Cascade_catalog_covers_raw_tables_and_preserves_compact_history()
     {

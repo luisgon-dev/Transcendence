@@ -12,6 +12,7 @@ using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Diagnostics;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.RiotApi;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -60,6 +61,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     private readonly PrecomputedAnalyticsOptions _precomputedOptions;
     private readonly PrecomputedAnalyticsTelemetry? _telemetry;
     private readonly ILogger<PrecomputedAnalyticsRefresher> _logger;
+    private readonly IStorageMaintenanceSliceGate? _storageGate;
 
     public PrecomputedAnalyticsRefresher(
         TranscendenceContext context,
@@ -68,11 +70,13 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         IOptions<TieringOptions> tieringOptions,
         ILogger<PrecomputedAnalyticsRefresher> logger,
         IOptions<PrecomputedAnalyticsOptions>? precomputedOptions = null,
-        PrecomputedAnalyticsTelemetry? telemetry = null)
+        PrecomputedAnalyticsTelemetry? telemetry = null,
+        IStorageMaintenanceSliceGate? storageGate = null)
     {
         _context = context;
         _buildService = buildService;
         _proService = proService;
+        _storageGate = storageGate;
         _tieringOptions = tieringOptions.Value;
         _precomputedOptions = precomputedOptions?.Value ?? new PrecomputedAnalyticsOptions();
         _telemetry = telemetry;

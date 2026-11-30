@@ -200,6 +200,7 @@ builder.Services.AddOpenTelemetry()
             Boundaries = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 600]
         })
         .AddMeter(LeaderboardTelemetry.MeterName)
+        .AddMeter(Transcendence.Service.Core.Services.Analytics.Historical.ResearchDimensionReader.MeterName)
         .AddMeter(Transcendence.Service.Core.Services.Operations.OperationTelemetry.MeterName)
         .AddMeter("Microsoft.Extensions.Caching.Hybrid")
         .AddPrometheusExporter());

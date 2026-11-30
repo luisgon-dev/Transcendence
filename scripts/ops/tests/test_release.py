@@ -66,6 +66,12 @@ class ReleaseFixture(unittest.TestCase):
 
 
 class ContractTests(ReleaseFixture):
+    def test_bootstrap_rejects_a_signed_worker_below_the_accepted_storage_protocol(self):
+        deploy.write_json(self.state / "current.json", {"minimumBuildLabStorageProtocol": 1})
+        with self.assertRaisesRegex(ValueError, "Build Lab journal"):
+            bootstrap.check_storage_protocol(self.state, {})
+        bootstrap.check_storage_protocol(self.state, {"buildLabStorageProtocol": 1})
+
     def test_snapshot_preserves_literal_dollars_in_runtime_credentials(self):
         engine = deploy.Engine(self.bundle, self.state, self.env)
         container = dict(Image='sha256:fixture', Config=dict(Env=['CREDENTIAL=literal$value']),
@@ -265,6 +271,22 @@ class DeploymentTests(ReleaseFixture):
         self.assertEqual(json.loads((self.state / 'status.json').read_text())['phase'], 'healthy')
         self.assertEqual((self.state / 'current').resolve(), self.bundle)
         self.assertEqual((self.state / 'current.json').stat().st_mode & 0o777, 0o600)
+
+    def test_research_store_starts_and_passes_readiness_before_worker_migration(self):
+        engine = FakeEngine(self)
+        engine.config["services"]["clickhouse"] = dict(image="clickhouse/clickhouse-server:26@sha256:" + "b" * 64,
+            environment={"RESEARCH_READER_PASSWORD": "a" * 32, "RESEARCH_PUBLISHER_PASSWORD": "b" * 32})
+        self.apply(engine)
+        self.assertLess(engine.events.index("replace:clickhouse"), engine.events.index("health:clickhouse"))
+        self.assertLess(engine.events.index("health:clickhouse"), engine.events.index("migrate"))
+
+    def test_first_adoption_rollback_releases_container_and_retains_analytical_volume(self):
+        engine = deploy.Engine(self.bundle, self.state, self.env)
+        previous = self.root / "prior.json"
+        deploy.write_json(previous, self.config())
+        with patch.object(engine, "compose") as compose:
+            engine.restore_research_store(previous)
+        compose.assert_called_once_with("rm", "--stop", "--force", "clickhouse")
 
     def test_failed_api_rolls_back_whole_app_after_preserving_diagnostics(self):
         engine = FakeEngine(self, 'webapi')

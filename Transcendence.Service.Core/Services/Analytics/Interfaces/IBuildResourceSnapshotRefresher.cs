@@ -14,4 +14,5 @@ public sealed record BuildResourceSnapshotRefreshResult(
     bool FullRebuild,
     int ProcessedMatchCount,
     int ResourceRows,
-    int PopulationRows);
+    int PopulationRows,
+    bool Deferred = false);

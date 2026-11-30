@@ -8,6 +8,7 @@ public static class BuildLabThroughputModelConfiguration
 {
     public static void ConfigureBuildLabThroughput(this ModelBuilder modelBuilder)
     {
+        modelBuilder.ConfigureBuildLabJournal();
         modelBuilder.Entity<BuildLabScanCursor>(entity =>
         {
             entity.ToTable("BuildLabScanCursors");

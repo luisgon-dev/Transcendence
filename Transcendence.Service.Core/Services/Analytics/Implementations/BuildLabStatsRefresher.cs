@@ -11,6 +11,7 @@ using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.RiotApi;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -27,7 +28,8 @@ public sealed class BuildLabStatsRefresher(
     TranscendenceContext context,
     IOptions<BuildLabOptions> optionsAccessor,
     ILogger<BuildLabStatsRefresher> logger,
-    IAnalyticsPressureGate? pressure = null) : IBuildLabStatsRefresher
+    IAnalyticsPressureGate? pressure = null,
+    IStorageMaintenanceSliceGate? storageGate = null) : IBuildLabStatsRefresher
 {
     public const string AllRegions = "ALL";
     private const int RetentionBatchSize = 500;
@@ -62,7 +64,9 @@ public sealed class BuildLabStatsRefresher(
     {
         if (mode is not (AnalyticsProjectionMode.Incremental or AnalyticsProjectionMode.Backfill))
             throw new ArgumentOutOfRangeException(nameof(mode));
-        var retained = await RecentPatchesAsync(Math.Max(1, options.PatchesToRetain), ct);
+        if (!options.UseContributionJournal && await BuildLabJournalStore.IsActiveAsync(context, ct))
+            throw new InvalidOperationException("Build Lab journal storage is active; refusing to modify the immutable legacy baseline.");
+        var retained = await RecentPatchesAsync(Math.Clamp(options.PatchesToRetain, 1, 64), ct);
         if (retained.Count == 0)
         {
             logger.LogWarning("Build Lab refresh skipped: no patches are known yet.");
@@ -82,6 +86,7 @@ public sealed class BuildLabStatsRefresher(
             var rowsWritten = 0;
             var pressureDeferred = false;
             var batchTimeoutDeferred = false;
+            var storageDeferred = false;
             async Task<bool> CanContinueWithPressureAsync()
             {
                 if (pressureDeferred)
@@ -109,7 +114,7 @@ public sealed class BuildLabStatsRefresher(
                     foreach (var patch in pending.ToArray())
                     {
                         var remaining = Math.Min(budget - counted, matchBudget - (counted - countedAtStart));
-                        if (remaining <= 0 || discoveryPages >= pageBudget || !await CanContinueAsync())
+                        if (remaining <= 0 || discoveryPages >= pageBudget || storageDeferred || !await CanContinueAsync())
                             return;
                         if (!pricesByPatch.TryGetValue(patch, out var prices))
                         {
@@ -124,13 +129,50 @@ public sealed class BuildLabStatsRefresher(
                         }
                         catch (AdaptiveBatchTimeout exception)
                         {
-                            await PersistBatchReductionAsync(patch, cursorMode, exception.BatchSize, exception.MinimumSize, ct);
+                            try
+                            {
+                                await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-checkpoint",
+                                    token => PersistBatchReductionAsync(patch, cursorMode, exception.BatchSize, exception.MinimumSize, token), ct);
+                            }
+                            catch (StorageMaintenanceDeferredException)
+                            {
+                                storageDeferred = true;
+                                return;
+                            }
                             logger.LogWarning(exception.InnerException,
                                 "Build Lab {Mode} patch {Patch}: batch of {BatchSize} timed out and rolled back; reducing the next batch to {RetrySize}.",
                                 cursorMode, patch, exception.BatchSize, ReducedSize(exception.BatchSize, exception.MinimumSize));
                             discoveryPages++;
                             batchTimeoutDeferred = true;
                             continue;
+                        }
+                        catch (BuildLabJournalSaturatedException exception) when (context.Database.CurrentTransaction is null)
+                        {
+                            storageDeferred = true;
+                            logger.LogWarning(exception, "Build Lab contribution tail is full; the claimed matches and cursor rolled back until journal compaction.");
+                            return;
+                        }
+                        catch (AdaptiveJournalCapacity exception)
+                        {
+                            storageDeferred = true;
+                            try
+                            {
+                                await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-checkpoint",
+                                    token => PersistBatchReductionAsync(patch, cursorMode, exception.BatchSize, exception.MinimumSize, token), ct);
+                            }
+                            catch (StorageMaintenanceDeferredException)
+                            {
+                                return;
+                            }
+                            logger.LogWarning(exception.InnerException,
+                                "Build Lab contribution sequence exceeded the compaction slice limit; reduced the next batch to {RetrySize}.",
+                                ReducedSize(exception.BatchSize, exception.MinimumSize));
+                            return;
+                        }
+                        catch (StorageMaintenanceDeferredException) when (context.Database.CurrentTransaction is null)
+                        {
+                            storageDeferred = true;
+                            return;
                         }
                         if (result is not { } page)
                             return;
@@ -158,11 +200,31 @@ public sealed class BuildLabStatsRefresher(
                     "Build Lab rejected opening buys this run: {Rejections}.",
                     string.Join(", ", rejected.Select(pair => $"{pair.Key}={pair.Value}")));
 
-            var backlog = await ReadBacklogSampleAsync(refreshed, CanContinueWithPressureAsync, ct);
+            BacklogSample backlog;
+            try
+            {
+                backlog = await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-backlog",
+                    token => ReadBacklogSampleAsync(refreshed, CanContinueWithPressureAsync, token), ct, maximumSeconds: BacklogSampleMaxSeconds);
+            }
+            catch (StorageMaintenanceDeferredException) when (context.Database.CurrentTransaction is null)
+            {
+                storageDeferred = true;
+                backlog = new BacklogSample(0, null);
+            }
             if (await CanContinueAsync())
-                await TryDeleteExpiredPatchesAsync(retained, started, initialWal, ct);
+            {
+                try
+                {
+                    await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-retention",
+                        token => TryDeleteExpiredPatchesAsync(retained, started, initialWal, token), ct, maximumSeconds: RetentionMaxSeconds);
+                }
+                catch (StorageMaintenanceDeferredException) when (context.Database.CurrentTransaction is null)
+                {
+                    storageDeferred = true;
+                }
+            }
             return new BuildLabRefreshResult(refreshed, counted, rowsWritten, backlog.Count, backlog.SampledAtUtc,
-                pressureDeferred, batchTimeoutDeferred);
+                pressureDeferred, batchTimeoutDeferred, storageDeferred);
         }
         finally
         {
@@ -195,6 +257,7 @@ public sealed class BuildLabStatsRefresher(
         await context.Patches.AsNoTracking()
             .OrderByDescending(patch => patch.IsActive)
             .ThenByDescending(patch => patch.ReleaseDate)
+            .ThenByDescending(patch => patch.Version)
             .Select(patch => patch.Version)
             .Take(count)
             .ToListAsync(ct);
@@ -235,26 +298,34 @@ public sealed class BuildLabStatsRefresher(
 
     private async Task DeleteExpiredPatchesAsync(IReadOnlyList<string> retained, CancellationToken ct)
     {
-        await context.Set<BuildLabScanCursor>().Where(row => !retained.Contains(row.Patch))
-            .Take(RetentionBatchSize).ExecuteDeleteAsync(ct);
         var expired = await context.BuildLabCoverage.AsNoTracking()
             .Where(row => !retained.Contains(row.Patch)).OrderBy(row => row.Patch)
             .Select(row => row.Patch).FirstOrDefaultAsync(ct);
         expired ??= await context.Patches.AsNoTracking()
             .Where(patch => !retained.Contains(patch.Version) &&
                 (context.BuildLabProcessedMatches.Any(row => row.Patch == patch.Version) ||
-                 context.BuildLabOptionStats.Any(row => row.Patch == patch.Version)))
+                 context.BuildLabOptionStats.Any(row => row.Patch == patch.Version) ||
+                 context.Set<BuildLabShardHead>().Any(row => row.Patch == patch.Version)))
             .OrderBy(patch => patch.Version).Select(patch => patch.Version).FirstOrDefaultAsync(ct);
+        expired ??= await context.Set<BuildLabScanCursor>().AsNoTracking()
+            .Where(row => !retained.Contains(row.Patch)).OrderBy(row => row.Patch).Select(row => row.Patch).FirstOrDefaultAsync(ct);
         if (expired == null)
             return;
 
         var usesPostgres = context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL";
+        if (usesPostgres && (!await BuildLabJournalStore.TryAcquirePatchAsync(context, expired, exclusive: true, ct) ||
+                await BuildLabJournalStore.IsPatchRetainedAsync(context, options, expired, ct)))
+            return;
+        await context.Set<BuildLabScanCursor>().Where(row => row.Patch == expired)
+            .Take(RetentionBatchSize).ExecuteDeleteAsync(ct);
         var stats = usesPostgres
             ? await context.Database.ExecuteSqlRawAsync(DeleteExpiredStatsSql, RetentionParameters(expired), ct)
             : await context.BuildLabOptionStats.Where(row => row.Patch == expired).Take(RetentionBatchSize).ExecuteDeleteAsync(ct);
         var ledger = 0;
         if (stats < RetentionBatchSize && !await context.BuildLabOptionStats.AnyAsync(row => row.Patch == expired, ct))
         {
+            if (usesPostgres && !await BuildLabJournalStore.PruneExpiredPatchAsync(context, expired, RetentionBatchSize, ct))
+                return;
             ledger = usesPostgres
                 ? await context.Database.ExecuteSqlRawAsync(DeleteExpiredLedgerSql, RetentionParameters(expired), ct)
                 : await context.BuildLabProcessedMatches.Where(row => row.Patch == expired).Take(RetentionBatchSize).ExecuteDeleteAsync(ct);
@@ -385,7 +456,8 @@ public sealed class BuildLabStatsRefresher(
         {
             try
             {
-                return await CountNextPageAsync(patch, cursorMode, remainingMatches, prices, rejected, ct);
+                return await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-source",
+                    token => CountNextPageAsync(patch, cursorMode, remainingMatches, prices, rejected, token), ct);
             }
             catch (PostgresException exception) when (context.Database.CurrentTransaction is null &&
                 !ct.IsCancellationRequested && attempt < 2 && exception.SqlState is
@@ -406,6 +478,9 @@ public sealed class BuildLabStatsRefresher(
         await using var transaction = context.Database.CurrentTransaction is null
             ? await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
             : null;
+        if (!await BuildLabJournalStore.TryAcquirePatchAsync(context, patch, exclusive: false, ct) ||
+            !await BuildLabJournalStore.IsPatchRetainedAsync(context, options, patch, ct))
+            return new PageResult(0, 0, true);
         var scope = $"build-lab:{cursorMode}:{patch}";
         var locked = await context.Database.SqlQueryRaw<bool>(
             "SELECT pg_try_advisory_xact_lock(hashtextextended(@scope, 0)) AS \"Value\"",
@@ -506,6 +581,12 @@ public sealed class BuildLabStatsRefresher(
             ids.Count > minimum && size > minimum && IsBatchTimeout(exception))
         {
             throw new AdaptiveBatchTimeout(ids.Count, minimum, exception);
+        }
+        catch (BuildLabJournalSaturatedException exception) when (exception.OversizedSequence && transaction != null)
+        {
+            if (ids.Count > minimum)
+                throw new AdaptiveJournalCapacity(ids.Count, minimum, exception);
+            throw new InvalidOperationException("The Build Lab minimum batch cannot fit the journal compaction slice row limit.", exception);
         }
         await context.Database.ExecuteSqlAsync($"""
             INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "LastMatchDate", "LastTimelineSuccessAtUtc",
@@ -832,7 +913,13 @@ public sealed class BuildLabStatsRefresher(
             if (copied != (ulong)counts.Count)
                 throw new InvalidOperationException("Build Lab staging row count does not match accumulated decisions.");
         }
-        await context.Database.ExecuteSqlRawAsync(MergeStagingSql, [new NpgsqlParameter("patch", patch)], ct);
+        if (options.UseContributionJournal)
+            await BuildLabJournalStore.AppendStagedAsync(context, options, patch, counts.Count, ct);
+        else
+        {
+            await BuildLabJournalStore.EnsureLegacyWriterAsync(context, ct);
+            await context.Database.ExecuteSqlRawAsync(MergeStagingSql, [new NpgsqlParameter("patch", patch)], ct);
+        }
     }
 
     private sealed class ScanCandidate
@@ -847,6 +934,12 @@ public sealed class BuildLabStatsRefresher(
     private readonly record struct BacklogSample(long Count, DateTime? SampledAtUtc);
     private sealed class AdaptiveBatchTimeout(int batchSize, int minimumSize, Exception cause)
         : Exception("Build Lab batch timed out.", cause)
+    {
+        public int BatchSize { get; } = batchSize;
+        public int MinimumSize { get; } = minimumSize;
+    }
+    private sealed class AdaptiveJournalCapacity(int batchSize, int minimumSize, Exception cause)
+        : Exception("Build Lab contribution exceeds the compaction slice limit.", cause)
     {
         public int BatchSize { get; } = batchSize;
         public int MinimumSize { get; } = minimumSize;

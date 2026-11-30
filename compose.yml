@@ -78,6 +78,39 @@ services:
     networks:
       - transcendence-net
 
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.51.4-alpine@sha256:cd0a3a1ada19ccf1b85d9d56d823dee5b7086583bb6a5801489caef8f4a47893
+    profiles: [analytics-store]
+    entrypoint: [/bin/sh, /etc/clickhouse-server/research-entrypoint.sh]
+    labels:
+      wud.watch: "false"
+    restart: unless-stopped
+    cpus: "2"
+    mem_limit: 2g
+    pids_limit: 512
+    environment:
+      CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS: "1"
+      RESEARCH_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:-}
+      RESEARCH_PUBLISHER_PASSWORD: ${CLICKHOUSE_PUBLISHER_PASSWORD:-}
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./config/deploy/research-entrypoint.sh:/etc/clickhouse-server/research-entrypoint.sh:ro
+      - ./config/deploy/research-store.xml:/etc/clickhouse-server/config.d/research.xml:ro
+      - ./config/deploy/research-users.xml:/etc/clickhouse-server/users.d/research.xml:ro
+      - ./config/deploy/research-store.sql:/docker-entrypoint-initdb.d/10-research.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qx clickhouse-serv /proc/1/comm && clickhouse-client --user research_reader --password \"$$RESEARCH_READER_PASSWORD\" --query 'SELECT count() FROM research.slices_v1 WHERE 0'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - transcendence-net
+
   redis:
     image: redis:8-alpine
     container_name: transcendence-redis
@@ -206,6 +239,8 @@ services:
       # The serving layer reads the same flag as the worker: BuildLabService answers "not enabled"
       # without it, so the API would stay dark even while the worker counts.
       Analytics__BuildLab__Enabled: ${BUILD_LAB_ENABLED:-false}
+      Analytics__ClickHouse__User: research_reader
+      Analytics__ClickHouse__Password: ${CLICKHOUSE_READER_PASSWORD:-}
       <<: *app-env
     ports:
       - "${API_BIND_ADDRESS:-127.0.0.1}:${WEBAPI_PORT:-8080}:8080"
@@ -272,6 +307,8 @@ services:
       Jobs__TimelineIngestion__BackfillMaxEnqueuesPerRun: ${TIMELINE_BACKFILL_ENQUEUES:-25}
       Jobs__TimelineIngestion__BackfillQueueSoftCap: ${TIMELINE_QUEUE_SOFT_CAP:-100}
       Jobs__TimelineIngestion__BackfillQueueHardCap: ${TIMELINE_QUEUE_HARD_CAP:-250}
+      Analytics__BuildLab__UseContributionJournal: ${BUILD_LAB_USE_JOURNAL:-true}
+      Analytics__Historical__ColumnarEnabled: ${HISTORICAL_COLUMNAR_ENABLED:-true}
       Analytics__BuildLab__MatchBatchSize: ${BUILD_LAB_MATCH_BATCH_SIZE:-25}
       Analytics__BuildLab__MaxMatchesPerRun: ${BUILD_LAB_MAX_MATCHES_PER_RUN:-500}
       Analytics__BuildLab__MaxRunSeconds: ${BUILD_LAB_MAX_RUN_SECONDS:-120}
@@ -281,6 +318,8 @@ services:
       # Worker-stall and job-failure alerts. Program.cs logs instead of posting when unset, so a
       # dropped value degrades silently to no alerting at all.
       Alerts__Webhook__Url: ${ALERTS_WEBHOOK_URL:-}
+      Analytics__ClickHouse__User: research_publisher
+      Analytics__ClickHouse__Password: ${CLICKHOUSE_PUBLISHER_PASSWORD:-}
       <<: *app-env
     depends_on:
       postgres:
@@ -360,6 +399,7 @@ services:
 volumes:
   web_image_cache:
   postgres_data:
+  clickhouse_data:
   redis_data:
   pgadmin_data:
   operational_logs:

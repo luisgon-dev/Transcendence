@@ -12,7 +12,7 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// </summary>
 [DisableConcurrentExecution(timeoutInSeconds: 2 * 60 * 60)]
 [AutomaticRetry(Attempts = 0)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork(SliceManaged = true)]
 public sealed class RefreshChampionMatchupsJob(
     TranscendenceContext db,
     IPrecomputedAnalyticsRefresher refresher,
@@ -20,6 +20,7 @@ public sealed class RefreshChampionMatchupsJob(
     ILogger<RefreshChampionMatchupsJob> logger)
 {
     [Queue(HangfireQueues.AnalyticsBatch)]
+    [CoalesceAnalyticsRun]
     public async Task ExecuteAsync(CancellationToken ct)
     {
         var patch = await db.Patches
@@ -47,7 +48,7 @@ public sealed class RefreshChampionMatchupsJob(
         }
 
         logger.LogInformation(
-            "Champion matchup refresh patch {Patch} completed in {ElapsedMs}ms: {Rows} active rows.",
+            "Champion matchup slice run for patch {Patch} returned in {ElapsedMs}ms: {Rows} active rows.",
             patch,
             stopwatch.ElapsedMilliseconds,
             rows);

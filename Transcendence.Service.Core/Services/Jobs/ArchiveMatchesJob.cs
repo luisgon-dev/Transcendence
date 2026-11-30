@@ -8,6 +8,7 @@ namespace Transcendence.Service.Core.Services.Jobs;
 public sealed class ArchiveMatchesJob(MatchArchiveRetention retention, MatchArchiveTelemetry telemetry)
 {
     [Queue(HangfireQueues.Maintenance)]
+    [CoalesceAnalyticsRun]
     public async Task ExecuteAsync(CancellationToken ct)
     {
         try { await retention.RunAsync(ct); }

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+    <ItemGroup>
+        <PackageReference Include="DuckDB.NET.Data.Full" Version="1.5.6.1" />
+        <ProjectReference Include="..\Transcendence.Service.Core\Transcendence.Service.Core.csproj" />
+        <InternalsVisibleTo Include="Transcendence.IntegrationTests" />
+        <InternalsVisibleTo Include="Transcendence.Service.Core.Tests" />
+    </ItemGroup>
+</Project>

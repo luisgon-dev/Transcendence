@@ -23,6 +23,16 @@ public sealed class BuildLabOptions
     public int IncrementalOverlapPagesPerRun { get; set; } = 4;
     public int BackfillSweepCooldownSeconds { get; set; } = 300;
     public int BacklogSampleIntervalSeconds { get; set; } = 3600;
+    public bool UseContributionJournal { get; set; }
+    public int JournalMaxTailRowsPerChampion { get; set; } = 50_000;
+    public int JournalMaxTailBatchesPerChampion { get; set; } = 128;
+    public int JournalCompactionMinTailRows { get; set; } = 2_000;
+    public int JournalCompactionMaxTailRowsPerSlice { get; set; } = 10_000;
+    public int JournalCompactionMaxTailAgeSeconds { get; set; } = 120;
+    public int JournalCompactionMaxShardsPerRun { get; set; } = 64;
+    public int JournalCompactionMaxRunSeconds { get; set; } = 60;
+    public int JournalMaxPublishedSegmentsPerChampion { get; set; } = 8;
+    public int JournalCompactionMaxMergeRows { get; set; } = 10_000;
 
     /// <summary>
     /// Matches counted per job run. Bounds a run so the one-time backfill of a fresh patch proceeds over

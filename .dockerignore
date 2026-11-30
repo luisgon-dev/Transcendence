@@ -24,6 +24,8 @@
 **/.venv
 **/*.egg-info
 **/.pytest_cache
+**/.performance-artifacts
+**/.test-results
 **/.next
 **/out
 **/coverage

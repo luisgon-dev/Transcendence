@@ -5,6 +5,7 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.RiotApi;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -22,7 +23,8 @@ public sealed class ChampionSynergyFactOptions
 
 public sealed class ChampionSynergyFactMaterializer(
     TranscendenceContext db,
-    IOptions<ChampionSynergyFactOptions> options)
+    IOptions<ChampionSynergyFactOptions> options,
+    IStorageMaintenanceSliceGate? storageGate = null)
 {
     public const string CoverageFeature = "synergy-facts-ready";
 
@@ -41,8 +43,35 @@ public sealed class ChampionSynergyFactMaterializer(
         var started = Stopwatch.StartNew();
         var counted = 0;
         var walStart = await WalPositionAsync(ct);
+        try
+        {
+            var discovered = await StorageMaintenanceSlices.RunAsync(storageGate, "synergy-discovery", DiscoverAsync, ct);
+            foreach (var patch in discovered.Patches)
+            {
+                while (counted < budget && started.Elapsed.TotalSeconds < Math.Max(1, opts.MaxRunSeconds))
+                {
+                    if (walStart is { } initial && await WalPositionAsync(ct) is { } current && current >= initial &&
+                        current - initial >= (ulong)Math.Max(1, opts.MaxWalMegabytesPerRun) * 1024 * 1024)
+                        return counted;
+                    var added = await StorageMaintenanceSlices.RunAsync(storageGate, "synergy-source",
+                        token => MaterializeSliceAsync(patch, discovered.ArchivedIds,
+                            Math.Min(Math.Clamp(opts.MatchBatchSize, 1, 100), budget - counted), token), ct);
+                    if (added == 0) break;
+                    counted += added;
+                    if (opts.BatchDelayMilliseconds > 0)
+                        await Task.Delay(Math.Clamp(opts.BatchDelayMilliseconds, 0, 10_000), ct);
+                }
+            }
+        }
+        catch (StorageMaintenanceDeferredException) { db.ChangeTracker.Clear(); }
+        return counted;
+    }
+
+    private async Task<(List<string> Patches, List<Guid> ArchivedIds)> DiscoverAsync(CancellationToken ct)
+    {
+        var opts = options.Value;
         var archivedIds = new List<Guid>();
-        var managedArchiveIds = await db.MatchArchiveEntries.AsNoTracking().Select(x => x.MatchId).Take(500).ToListAsync(ct);
+        var managedArchiveIds = await db.MatchArchiveEntries.AsNoTracking().Where(x => x.Chunk.CompletedAtUtc == null).OrderBy(x => x.MatchId).Select(x => x.MatchId).Take(500).ToListAsync(ct);
         var patches = await db.Patches.AsNoTracking().OrderByDescending(patch => patch.IsActive)
             .ThenByDescending(patch => patch.ReleaseDate).Take(Math.Clamp(opts.PatchesToMaterialize, 1, 6))
             .Select(patch => patch.Version).ToListAsync(ct);
@@ -51,108 +80,95 @@ public sealed class ChampionSynergyFactMaterializer(
         {
             // Archive chunks are small and verified before pruning. Finish their compact facts first
             // so retention never destroys a source that the ordinary catch-up budget has not reached.
-            var pending = await db.Database.SqlQueryRaw<string>(
-                "SELECT DISTINCT m.\"Patch\" AS \"Value\" FROM \"Matches\" m JOIN _patch_archive_pending a ON a.\"Id\"=m.\"Id\" WHERE m.\"Patch\" IS NOT NULL")
+            archivedIds = await db.Database.SqlQueryRaw<Guid>("SELECT \"Id\" AS \"Value\" FROM _patch_archive_pending ORDER BY \"Id\" LIMIT 500")
                 .ToListAsync(ct);
-            archivedIds = await db.Database.SqlQueryRaw<Guid>("SELECT \"Id\" AS \"Value\" FROM _patch_archive_pending LIMIT 500")
-                .ToListAsync(ct);
+            var pending = await db.Matches.IgnoreQueryFilters().AsNoTracking().Where(match =>
+                    archivedIds.Contains(match.Id) && match.Patch != null)
+                .Select(match => match.Patch!).Distinct().ToListAsync(ct);
             patches = pending.Concat(patches).Distinct().ToList();
         }
-        var unfinished = await db.ChampionSynergySourceMatches.AsNoTracking()
+        var unfinished = await db.Patches.AsNoTracking()
             .Where(source => !db.AnalyticsResponseSnapshots.Any(snapshot =>
-                snapshot.Feature == CoverageFeature && snapshot.ScopeKey == "global" && snapshot.Patch == source.Patch))
-            .Select(source => source.Patch).Distinct().ToListAsync(ct);
+                snapshot.Feature == CoverageFeature && snapshot.ScopeKey == "global" && snapshot.Patch == source.Version) && db.ChampionSynergySourceMatches.Any(row => row.Patch == source.Version))
+            .OrderBy(source => source.ReleaseDate).Select(source => source.Version).Take(6).ToListAsync(ct);
         if (managedArchiveIds.Count > 0)
         {
             var pendingPatches = await db.MatchArchiveChunks.Where(x => x.CompletedAtUtc == null).Select(x => x.Patch).ToListAsync(ct);
             archivedIds = managedArchiveIds.Concat(archivedIds).Distinct().ToList();
             patches = pendingPatches.Concat(patches).Distinct().ToList();
         }
-        patches = patches.Concat(unfinished).Distinct().ToList();
-        foreach (var patch in patches)
+        return (patches.Concat(unfinished).Distinct().ToList(), archivedIds);
+    }
+
+    private async Task<int> MaterializeSliceAsync(string patch, List<Guid> archivedIds, int take, CancellationToken ct)
+    {
+        var missing = Missing(patch);
+        if (archivedIds.Count > 0 && await missing.AnyAsync(match => archivedIds.Contains(match.Id), ct))
+            missing = missing.Where(match => archivedIds.Contains(match.Id));
+        var matches = await missing.OrderBy(match => match.Id)
+            .Take(take)
+            .Select(match => new { match.Id, match.Patch, match.QueueId, match.QueueType, match.QueueFamily, match.PlatformRegion })
+            .ToListAsync(ct);
+        if (matches.Count == 0)
         {
-            while (counted < budget &&
-                   started.Elapsed.TotalSeconds < Math.Max(1, opts.MaxRunSeconds))
+            var coverage = await db.AnalyticsResponseSnapshots.FirstOrDefaultAsync(row =>
+                row.Feature == CoverageFeature && row.ScopeKey == "global" && row.Patch == patch, ct);
+            if (coverage == null)
             {
-                if (walStart is { } initial && await WalPositionAsync(ct) is { } current && current >= initial &&
-                    current - initial >= (ulong)Math.Max(1, opts.MaxWalMegabytesPerRun) * 1024 * 1024)
-                    return counted;
-                var missing = Missing(patch);
-                if (archivedIds.Count > 0 && await missing.AnyAsync(match => archivedIds.Contains(match.Id), ct))
-                    missing = missing.Where(match => archivedIds.Contains(match.Id));
-                var matches = await missing.OrderBy(match => match.Id)
-                    .Take(Math.Min(Math.Clamp(opts.MatchBatchSize, 1, 500), budget - counted))
-                    .Select(match => new { match.Id, match.Patch, match.QueueId, match.QueueType, match.QueueFamily, match.PlatformRegion })
-                    .ToListAsync(ct);
-                if (matches.Count == 0)
+                coverage = new AnalyticsResponseSnapshot
                 {
-                    var coverage = await db.AnalyticsResponseSnapshots.FirstOrDefaultAsync(row =>
-                        row.Feature == CoverageFeature && row.ScopeKey == "global" && row.Patch == patch, ct);
-                    if (coverage == null)
-                    {
-                        coverage = new AnalyticsResponseSnapshot
-                        {
-                            Id = Guid.NewGuid(), Feature = CoverageFeature, ScopeKey = "global", Patch = patch, Payload = "true"
-                        };
-                        db.AnalyticsResponseSnapshots.Add(coverage);
-                    }
-                    coverage.ComputedAtUtc = DateTime.UtcNow;
-                    await db.SaveChangesAsync(ct);
-                    db.ChangeTracker.Clear();
-                    break;
-                }
-                var ids = matches.Select(match => match.Id).ToList();
-                var participants = await db.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
-                    .Where(participant => ids.Contains(participant.MatchId))
-                    .Select(participant => new
-                    {
-                        participant.MatchId, participant.ParticipantId, participant.SummonerId,
-                        participant.ChampionId, participant.TeamPosition, participant.TeamId, participant.Win
-                    }).ToListAsync(ct);
-                foreach (var match in matches)
-                {
-                    var team = participants.Where(participant => participant.MatchId == match.Id).ToList();
-                    // Match the raw query's legacy predicates exactly, including a family-only Flex
-                    // row or inconsistent row that qualifies in both existing queue scopes.
-                    var queues = new List<string>();
-                    if (match.QueueId == 420 || (match.QueueId == 0 && match.QueueType == "420"))
-                        queues.Add(QueueCatalog.QueueFamilyRankedSoloDuo);
-                    if (match.QueueFamily == QueueCatalog.QueueFamilyRankedFlex || match.QueueId == 440 ||
-                        (match.QueueId == 0 && match.QueueType == "440"))
-                        queues.Add(QueueCatalog.QueueFamilyRankedFlex);
-                    foreach (var queue in queues)
-                    foreach (var focal in team.Where(participant => !string.IsNullOrWhiteSpace(participant.TeamPosition)))
-                    {
-                        ChampionSynergyFact Fact(int partnerId, int partnerChampion, string partnerRole) => new()
-                        {
-                            MatchId = match.Id, ParticipantId = focal.ParticipantId, PartnerParticipantId = partnerId,
-                            SummonerId = focal.SummonerId, Patch = patch, QueueFamily = queue,
-                            PlatformRegion = match.PlatformRegion ?? "", ChampionId = focal.ChampionId,
-                            Role = focal.TeamPosition!, Win = focal.Win,
-                            PartnerChampionId = partnerChampion, PartnerRole = partnerRole
-                        };
-                        db.ChampionSynergyFacts.Add(Fact(0, 0, ""));
-                        foreach (var partner in team.Where(participant => participant.TeamId == focal.TeamId &&
-                                     participant.ParticipantId != focal.ParticipantId &&
-                                     participant.ChampionId != focal.ChampionId &&
-                                     IsPair(focal.TeamPosition!, participant.TeamPosition)))
-                            db.ChampionSynergyFacts.Add(Fact(partner.ParticipantId, partner.ChampionId, partner.TeamPosition!));
-                    }
-                    db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch
-                    {
-                        MatchId = match.Id, Patch = patch, MaterializedAtUtc = DateTime.UtcNow
-                    });
-                }
-                // SaveChanges commits facts and the source ledger together. A cancelled/failed batch
-                // cannot leave partially counted matches and a later run safely resumes.
-                await db.SaveChangesAsync(ct);
-                db.ChangeTracker.Clear();
-                counted += matches.Count;
-                if (opts.BatchDelayMilliseconds > 0)
-                    await Task.Delay(Math.Clamp(opts.BatchDelayMilliseconds, 0, 10_000), ct);
+                    Id = Guid.NewGuid(), Feature = CoverageFeature, ScopeKey = "global", Patch = patch, Payload = "true"
+                };
+                db.AnalyticsResponseSnapshots.Add(coverage);
             }
+            coverage.ComputedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+            db.ChangeTracker.Clear();
+            return 0;
         }
-        return counted;
+        var ids = matches.Select(match => match.Id).ToList();
+        var participants = await db.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
+            .Where(participant => ids.Contains(participant.MatchId))
+            .Select(participant => new
+            {
+                participant.MatchId, participant.ParticipantId, participant.SummonerId,
+                participant.ChampionId, participant.TeamPosition, participant.TeamId, participant.Win
+            }).ToListAsync(ct);
+        foreach (var match in matches)
+        {
+            var team = participants.Where(participant => participant.MatchId == match.Id).ToList();
+            var queues = new List<string>();
+            if (match.QueueId == 420 || (match.QueueId == 0 && match.QueueType == "420"))
+                queues.Add(QueueCatalog.QueueFamilyRankedSoloDuo);
+            if (match.QueueFamily == QueueCatalog.QueueFamilyRankedFlex || match.QueueId == 440 ||
+                (match.QueueId == 0 && match.QueueType == "440"))
+                queues.Add(QueueCatalog.QueueFamilyRankedFlex);
+            foreach (var queue in queues)
+            foreach (var focal in team.Where(participant => !string.IsNullOrWhiteSpace(participant.TeamPosition)))
+            {
+                ChampionSynergyFact Fact(int partnerId, int partnerChampion, string partnerRole) => new()
+                {
+                    MatchId = match.Id, ParticipantId = focal.ParticipantId, PartnerParticipantId = partnerId,
+                    SummonerId = focal.SummonerId, Patch = patch, QueueFamily = queue,
+                    PlatformRegion = match.PlatformRegion ?? "", ChampionId = focal.ChampionId,
+                    Role = focal.TeamPosition!, Win = focal.Win,
+                    PartnerChampionId = partnerChampion, PartnerRole = partnerRole
+                };
+                db.ChampionSynergyFacts.Add(Fact(0, 0, ""));
+                foreach (var partner in team.Where(participant => participant.TeamId == focal.TeamId &&
+                             participant.ParticipantId != focal.ParticipantId &&
+                             participant.ChampionId != focal.ChampionId &&
+                             IsPair(focal.TeamPosition!, participant.TeamPosition)))
+                    db.ChampionSynergyFacts.Add(Fact(partner.ParticipantId, partner.ChampionId, partner.TeamPosition!));
+            }
+            db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch
+            {
+                MatchId = match.Id, Patch = patch, MaterializedAtUtc = DateTime.UtcNow
+            });
+        }
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+        return matches.Count;
     }
 
     private async Task<ulong?> WalPositionAsync(CancellationToken ct)

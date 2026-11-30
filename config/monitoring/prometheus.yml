@@ -42,3 +42,8 @@ scrape_configs:
   - job_name: transcendence-redis
     static_configs:
       - targets: ["transcendence-redis-exporter:9121"]
+
+  - job_name: transcendence-clickhouse
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["clickhouse:9363"]

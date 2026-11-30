@@ -24,6 +24,12 @@ public class ChampionMatchupSnapshot
     public DateTime? CompletedAtUtc { get; set; }
     public DateTime SourceCutoffUtc { get; set; }
     public int AttemptCount { get; set; }
+    public int FailureCount { get; set; }
+    public Guid? LastRankSummonerId { get; set; }
+    public bool RankSnapshotComplete { get; set; }
+    public int? PendingChampionId { get; set; }
+    public DateTime? ChampionPageUpdatedAtUtc { get; set; }
+    public Guid? ChampionPageFactId { get; set; }
     public int SourceFactCount { get; set; }
     public int TotalChampionCount { get; set; }
     public int ProcessedChampionCount { get; set; }

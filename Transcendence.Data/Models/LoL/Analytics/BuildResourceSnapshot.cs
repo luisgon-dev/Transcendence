@@ -19,8 +19,10 @@ public class BuildResourceSnapshot
     public BuildResourceSnapshotStatus Status { get; set; } = BuildResourceSnapshotStatus.Building;
     public bool IsActive { get; set; }
     public bool IsFullRebuild { get; set; }
+    public bool DurableBatchCounts { get; set; }
     public DateTime StartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
+    public DateTime? LastScanCompletedAtUtc { get; set; }
     public int ProcessedMatchCount { get; set; }
     public string? FailureReason { get; set; }
 

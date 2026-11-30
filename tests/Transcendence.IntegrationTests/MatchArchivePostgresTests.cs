@@ -3,12 +3,15 @@ using System.IO.Compression;
 using System.Data;
 using System.Data.Common;
 using System.Text;
+using System.Diagnostics.Metrics;
+using System.Diagnostics;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Transcendence.Analytics.Columnar;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -18,11 +21,12 @@ using Transcendence.Data.Models.Service;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.Analytics.Historical;
 using Transcendence.Service.Core.Services.Analytics;
+using Xunit.Abstractions;
 
 namespace Transcendence.IntegrationTests;
 
 [Collection(PostgresIntegrationCollection.Name)]
-public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture) : IAsyncLifetime
+public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly string name = "archive_" + Guid.NewGuid().ToString("N");
     private readonly string root = Path.Combine(Path.GetTempPath(), "archive-" + Guid.NewGuid().ToString("N"));
@@ -56,7 +60,7 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         {
             Enabled = true, Directory = Path.Combine(root, "nas"), MaintenanceDirectory = maintenance,
             KeepPatches = 1, BatchDelayMilliseconds = 0, IoPressureFile = pressure,
-            MaxWalMegabytesPerRun = 4096, CommandTimeoutSeconds = 120
+            MaxWalMegabytesPerRun = 4096, CommandTimeoutSeconds = 120, PriorityRetryDelaySeconds = 0
         };
         Directory.CreateDirectory(settings.Directory);
         telemetry = new MatchArchiveTelemetry();
@@ -245,6 +249,211 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(5170);
         (await db.Set<HistoricalCoverageStat>().SumAsync(s => s.Games)).Should().Be(5170);
         (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(517);
+    }
+
+    [Fact]
+    public async Task HistoricalColumnar_RealPostgresExportMatchesCsvAndResumesWithCorruptionFallback()
+    {
+        var now = DateTime.UtcNow.AddDays(-80);
+        var seeded = new[] { await SeedCompetitiveAsync(now, 103, 112), await SeedCompetitiveAsync(now.AddHours(1), 103, 112),
+            await SeedCompetitiveAsync(now.AddHours(2), 103, 112) };
+        foreach (var match in seeded)
+        {
+            db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState { MatchId = match.Id, Match = match,
+                Status = MatchTimelineFetchStatus.Success, SchemaVersion = 2, LastSuccessAtUtc = now.AddHours(4), SourcePatch = match.Patch });
+            foreach (var participant in match.Participants)
+            {
+                foreach (var minute in new[] { 10, 15, 25 })
+                    db.MatchParticipantTimelineSnapshots.Add(new MatchParticipantTimelineSnapshot
+                    {
+                        MatchId = match.Id, Match = match, ParticipantId = participant.ParticipantId, MinuteMark = minute,
+                        FrameTimestampMs = minute * 60000, Gold = minute * 300 + (participant.TeamId == 100 ? 500 : 0), Xp = minute * 400,
+                        Cs = minute * 6, Level = minute / 2 + 1, QualityFlags = "EXACT", DerivedAtUtc = now.AddHours(5)
+                    });
+                db.MatchParticipantItemPurchases.Add(new MatchParticipantItemPurchase { MatchId = match.Id, Match = match,
+                    ParticipantId = participant.ParticipantId, PurchaseIndex = 0, ItemId = 3001, TimestampMs = 800000,
+                    Category = BuildItemCategory.Legendary });
+            }
+        }
+        await db.SaveChangesAsync();
+        settings.RequireHistoricalFacts = false;
+        settings.RequireCoachingFacts = false;
+        await retention.RunAsync(CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var chunk = await db.MatchArchiveChunks.AsNoTracking().SingleAsync();
+        chunk.FrozenMatches.Should().Be(3);
+        chunk.CompletedAtUtc.Should().NotBeNull();
+        (await db.Matches.IgnoreQueryFilters().CountAsync()).Should().Be(0);
+        var rawDirectory = Path.Combine(settings.Directory, chunk.RelativePath);
+        var originalManifest = await File.ReadAllTextAsync(Path.Combine(rawDirectory, "_manifest.json"));
+        var raw = JsonSerializer.Deserialize<ArchiveManifest>(originalManifest, MatchArchiveFiles.Json)!;
+        var source = new HistoricalColumnarSource(settings.Directory, rawDirectory, chunk.RelativePath, ColumnarStorage.HashText(originalManifest), raw);
+        var options = Options.Create(new HistoricalAnalyticsOptions { ColumnarEnabled = true, ColumnarConversionSeconds = 120,
+            ColumnarReadSeconds = 30, ArchiveMatchBatchSize = 1, ArchiveBatchDelayMilliseconds = 0 });
+        using var historicalTelemetry = new HistoricalAnalyticsTelemetry();
+        var outcomes = new List<string>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, owner) =>
+        {
+            if (instrument.Meter.Name == HistoricalAnalyticsTelemetry.MeterName && instrument.Name == "historical_analytics.columnar") owner.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "outcome" && tag.Value is string outcome) outcomes.Add(outcome);
+        });
+        listener.Start();
+        DuckDbHistoricalColumnarArchive Adapter() => new(options, NullLogger<DuckDbHistoricalColumnarArchive>.Instance);
+        HistoricalArchiveReplay Replay(DuckDbHistoricalColumnarArchive adapter) => new(db, options, Options.Create(settings), new TestDestination(),
+            NullLogger<HistoricalArchiveReplay>.Instance, historicalTelemetry, adapter);
+        var adapter = Adapter();
+        var replay = Replay(adapter);
+        var derived = ColumnarStorage.DerivedDirectory(source);
+        Directory.CreateDirectory(Path.GetDirectoryName(derived)!);
+        var abandonedStage = Path.Combine(Path.GetDirectoryName(derived)!, ".stage-" + Path.GetFileName(derived) + "-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(abandonedStage);
+        await File.WriteAllBytesAsync(Path.Combine(abandonedStage, "matches.parquet"), [1, 2, 3]);
+        (await adapter.TryOpenAsync(source, CancellationToken.None)).Should().BeNull();
+
+        var slicedAdapter = new DuckDbHistoricalColumnarArchive(options, NullLogger<DuckDbHistoricalColumnarArchive>.Instance, new ColumnarOneStageGate());
+        await Replay(slicedAdapter).ConvertNextColumnarAsync(CancellationToken.None);
+        outcomes.Should().Contain("conversion_deferred");
+        (await slicedAdapter.ReadCursorAsync(settings.Directory, CancellationToken.None)).InFlightRelativePath.Should().Be(chunk.RelativePath);
+        var partial = ColumnarStorage.PartialDirectory(source);
+        var partialCheckpoint = await ColumnarStorage.ReadJsonAsync<ColumnarManifest>(Path.Combine(partial, "_partial.json"), CancellationToken.None);
+        partialCheckpoint!.Files.Keys.Should().BeEquivalentTo(new[] { "matches", "participants" });
+        var retainedRoster = await File.ReadAllBytesAsync(Path.Combine(partial, "matches.parquet"));
+        (await adapter.TryOpenAsync(source, CancellationToken.None)).Should().BeNull("unpublished partial files are never read as history");
+
+        await replay.ConvertNextColumnarAsync(CancellationToken.None);
+        outcomes.Should().Contain("converted");
+        (await adapter.IsCurrentAsync(source, CancellationToken.None)).Should().BeTrue();
+        (await File.ReadAllBytesAsync(Path.Combine(derived, "matches.parquet"))).Should().Equal(retainedRoster);
+        Directory.Exists(partial).Should().BeFalse();
+        var rawRoster = await HistoricalArchiveReplay.ReadRosterAsync(rawDirectory, raw, CancellationToken.None);
+        var selected = new HashSet<Guid> { seeded[1].Id };
+        var rawSelection = await HistoricalArchiveReplay.ReadProjectionAsync(rawDirectory, raw, rawRoster, selected, CancellationToken.None);
+        await using (var reader = await adapter.TryOpenAsync(source, CancellationToken.None))
+        {
+            reader.Should().NotBeNull();
+            var columnarRoster = await reader!.ReadRosterAsync(CancellationToken.None);
+            columnarRoster.Matches.Should().Equal(rawRoster.Matches);
+            columnarRoster.Participants.Should().Equal(rawRoster.Participants);
+            var projected = await reader.ReadProjectionAsync(selected, CancellationToken.None);
+            projected.Items.Should().Equal(rawSelection.Items);
+            projected.Anchors.Should().Equal(rawSelection.Anchors);
+            projected.Frames.Should().Equal(rawSelection.Frames!);
+            projected.Purchases.Should().Equal(rawSelection.Purchases!);
+            projected.Frames!.Should().OnlyContain(f => f.MatchId == seeded[1].Id);
+        }
+
+        var manifestPath = Path.Combine(derived, "_manifest.json");
+        var derivedManifest = await File.ReadAllTextAsync(manifestPath);
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => adapter.ConvertAsync(source, cancelled.Token));
+        }
+        (await File.ReadAllTextAsync(manifestPath)).Should().Be(derivedManifest);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        (await replay.ReplayNextAsync(materializer, 1, () => Task.FromResult(true), CancellationToken.None)).Should().Be(1);
+        (await ImportAsync(chunk)).ImportedMatches.Should().Be(1);
+        outcomes.Should().Contain("replay_parquet");
+
+        var framesPath = Path.Combine(derived, "frames.parquet");
+        var altered = await File.ReadAllBytesAsync(framesPath);
+        altered[altered.Length / 2] ^= 0x5a;
+        await File.WriteAllBytesAsync(framesPath, altered);
+        adapter = Adapter();
+        replay = Replay(adapter);
+        materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        (await replay.ReplayNextAsync(materializer, 1, () => Task.FromResult(true), CancellationToken.None)).Should().Be(1);
+        (await ImportAsync(chunk)).ImportedMatches.Should().Be(2);
+        outcomes.Should().Contain("replay_csv_fallback");
+        (await adapter.IsCurrentAsync(source, CancellationToken.None)).Should().BeFalse();
+        await adapter.ConvertAsync(source, CancellationToken.None);
+        (await adapter.IsCurrentAsync(source, CancellationToken.None)).Should().BeTrue();
+
+        var rawItems = Path.Combine(rawDirectory, "MatchParticipantItems.csv.gz");
+        var originalItems = await File.ReadAllBytesAsync(rawItems);
+        await File.AppendAllTextAsync(rawItems, "mutated source");
+        (await replay.ReplayNextAsync(materializer, 1, () => Task.FromResult(true), CancellationToken.None)).Should().Be(0);
+        var failed = await ImportAsync(chunk);
+        failed.ImportedMatches.Should().Be(2);
+        failed.LastError.Should().NotBeNullOrWhiteSpace();
+        await File.WriteAllBytesAsync(rawItems, originalItems);
+        await db.Set<HistoricalArchiveImport>().Where(i => i.ArchiveChunkId == chunk.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(i => i.RetryAfterUtc, (DateTime?)null));
+        db.ChangeTracker.Clear();
+        await adapter.ConvertAsync(source, CancellationToken.None);
+        (await replay.ReplayNextAsync(materializer, 1, () => Task.FromResult(true), CancellationToken.None)).Should().Be(1);
+        (await replay.ReplayNextAsync(materializer, 1, () => Task.FromResult(true), CancellationToken.None)).Should().Be(0);
+        var complete = await ImportAsync(chunk);
+        complete.ImportedMatches.Should().Be(3);
+        complete.CoachingImportedMatches.Should().Be(3);
+        complete.ImportedAtUtc.Should().NotBeNull();
+        complete.CoachingImportedAtUtc.Should().NotBeNull();
+        (await db.Set<HistoricalParticipantFact>().CountAsync()).Should().Be(6);
+        (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(6);
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(3);
+        (await File.ReadAllTextAsync(Path.Combine(rawDirectory, "_manifest.json"))).Should().Be(originalManifest);
+        foreach (var table in raw.Rows) await MatchArchiveFiles.VerifyAsync(Path.Combine(rawDirectory, table.Key + ".csv.gz"), table.Value, CancellationToken.None);
+    }
+
+    private sealed class ColumnarOneStageGate : IStorageMaintenanceSliceGate
+    {
+        private int stages;
+        public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken cancellationToken, int? maximumSeconds = null) =>
+            workload == "historical-columnar-table" && ++stages > 1 ? null : new StorageMaintenanceSlice(null, cancellationToken, TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
+    public async Task HistoricalColumnar_ConvertsRepresentative492MatchChunkWithinStorageSlicesAndQueriesExactSubset()
+    {
+        var chunk = await SeedArchiveChunkAsync("columnar-large", 492, DateTime.UtcNow.AddDays(-3));
+        var directory = Path.Combine(settings.Directory, chunk.RelativePath);
+        var manifestText = await File.ReadAllTextAsync(Path.Combine(directory, "_manifest.json"));
+        var raw = JsonSerializer.Deserialize<ArchiveManifest>(manifestText, MatchArchiveFiles.Json)!;
+        var source = new HistoricalColumnarSource(settings.Directory, directory, chunk.RelativePath, ColumnarStorage.HashText(manifestText), raw);
+        var options = Options.Create(new HistoricalAnalyticsOptions { ColumnarEnabled = true, ColumnarMemoryMegabytes = 256,
+            ColumnarTempMegabytes = 1024, ColumnarMaxChunkMegabytes = 512 });
+        var gate = new ColumnarTimingGate();
+        var adapter = new DuckDbHistoricalColumnarArchive(options, NullLogger<DuckDbHistoricalColumnarArchive>.Instance, gate);
+        var conversion = Stopwatch.StartNew();
+        await adapter.ConvertAsync(source, CancellationToken.None);
+        conversion.Stop();
+        gate.Slices.Should().HaveCount(6).And.OnlyContain(slice => !slice.Expired);
+        var derived = await ColumnarStorage.ReadCurrentManifestAsync(source, 512 * 1024L * 1024, CancellationToken.None);
+        derived!.Files["matches"].Rows.Should().Be(492);
+        derived.Files["participants"].Rows.Should().Be(4920);
+        derived.Files["frames"].Rows.Should().Be(492 * 10 * 31);
+        var csvTimer = Stopwatch.StartNew();
+        var rawRoster = await HistoricalArchiveReplay.ReadRosterAsync(directory, raw, CancellationToken.None);
+        var selected = rawRoster.Matches.Skip(25).Take(25).Select(m => m.Id).ToHashSet();
+        var csvSubset = await HistoricalArchiveReplay.ReadProjectionAsync(directory, raw, rawRoster, selected, CancellationToken.None);
+        csvTimer.Stop();
+        var parquetTimer = Stopwatch.StartNew();
+        await using var reader = await adapter.TryOpenAsync(source, CancellationToken.None);
+        reader.Should().NotBeNull();
+        var parquetRoster = await reader!.ReadRosterAsync(CancellationToken.None);
+        var parquetSubset = await reader.ReadProjectionAsync(selected, CancellationToken.None);
+        parquetTimer.Stop();
+        parquetRoster.Matches.Should().Equal(rawRoster.Matches);
+        parquetRoster.Participants.Should().Equal(rawRoster.Participants);
+        parquetSubset.Items.Should().Equal(csvSubset.Items);
+        parquetSubset.Anchors.Should().Equal(csvSubset.Anchors);
+        parquetSubset.Frames.Should().Equal(csvSubset.Frames!);
+        parquetSubset.Purchases.Should().Equal(csvSubset.Purchases!);
+        var csvBytes = ColumnarStorage.Fingerprints(source).Values.Sum(f => f.Bytes);
+        var parquetBytes = derived.Files.Values.Sum(f => f.Bytes);
+        output.WriteLine($"492 matches; CSV={csvBytes} bytes, Parquet={parquetBytes} bytes; conversion={conversion.Elapsed.TotalMilliseconds:F1} ms; max storage slice={gate.Slices.Max(s => s.Seconds):F3} s; CSV subset={csvTimer.Elapsed.TotalMilliseconds:F1} ms; checked Parquet subset={parquetTimer.Elapsed.TotalMilliseconds:F1} ms");
+    }
+
+    private sealed class ColumnarTimingGate : IStorageMaintenanceSliceGate
+    {
+        public List<(bool Expired, double Seconds)> Slices { get; } = [];
+        public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken cancellationToken, int? maximumSeconds = null) =>
+            new StorageMaintenanceSlice(null, cancellationToken, TimeSpan.FromSeconds(60), (expired, seconds) => Slices.Add((expired, seconds)));
     }
 
     [Fact]

@@ -7,4 +7,14 @@ public sealed class PrecomputedAnalyticsOptions
     public int CommandTimeoutSeconds { get; set; } = 45;
     public int MaxGenerationResumeAttempts { get; set; } = 3;
     public int RetainedMatchupGenerations { get; set; } = 2;
+    public int MatchupMaxRunSeconds { get; set; } = 180;
+    public int MatchupMaxSourcePagesPerRun { get; set; } = 60;
+    public int MatchupSourceDiscoveryPageSize { get; set; } = 1000;
+    public int MatchupEventDiscoveryPageSize { get; set; } = 1000;
+    public int MatchupMaxRankBatchesPerRun { get; set; } = 20;
+    public int MatchupRankBatchSize { get; set; } = 1000;
+    public int MatchupMaxChampionBatchesPerRun { get; set; } = 18;
+    public int MatchupChampionFactPageSize { get; set; } = 2000;
+    public int MatchupSourceOverlapMinutes { get; set; } = 60;
+    public int MatchupMinimumRefreshMinutes { get; set; } = 45;
 }

@@ -143,6 +143,16 @@ public sealed class HistoricalResearchStat
     public DateTime UpdatedAtUtc { get; set; }
 }
 
+public sealed class HistoricalResearchPublication
+{
+    public int SchemaVersion { get; set; }
+    public int ChampionId { get; set; }
+    public Guid Revision { get; set; }
+    public Guid? PublishedRevision { get; set; }
+    public DateTime? CheckedAtUtc { get; set; }
+    public int PublishedRows { get; set; }
+}
+
 public sealed class HistoricalCoverageStat
 {
     public int SchemaVersion { get; set; } = HistoricalParticipantFact.CurrentSchemaVersion;
@@ -210,6 +220,11 @@ public sealed class HistoricalAnalyticsModelConfiguration
             entity.ToTable("RawScanCursor", "historical");
             entity.HasKey(x => x.SchemaVersion);
             entity.Property(x => x.ActivePatch).HasMaxLength(32);
+        });
+        modelBuilder.Entity<HistoricalResearchPublication>(entity =>
+        {
+            entity.ToTable("ResearchPublications", "historical");
+            entity.HasKey(x => new { x.SchemaVersion, x.ChampionId });
         });
         modelBuilder.Entity<HistoricalResearchStat>(entity =>
         {

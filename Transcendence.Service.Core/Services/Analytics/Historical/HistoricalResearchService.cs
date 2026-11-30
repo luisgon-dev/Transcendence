@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿using System.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -30,7 +31,8 @@ public interface IHistoricalResearchService
         int window, string? endingPatch, int? opponentChampionId, int? itemId, CancellationToken ct);
 }
 
-public sealed class HistoricalResearchService(TranscendenceContext db, IOptions<HistoricalAnalyticsOptions> options) : IHistoricalResearchService
+public sealed class HistoricalResearchService(TranscendenceContext db, IOptions<HistoricalAnalyticsOptions> options,
+    ResearchDimensionReader? dimensions = null) : IHistoricalResearchService
 {
     private const int Version = HistoricalParticipantFact.CurrentSchemaVersion;
     private int MinimumGames => Math.Clamp(options.Value.MinimumGames, 10, 10000);
@@ -47,6 +49,17 @@ public sealed class HistoricalResearchService(TranscendenceContext db, IOptions<
     }
 
     public async Task<HistoricalResearchResponse> GetChampionAsync(int championId, string role, string region, string rankTier,
+        int window, string? endingPatch, int? opponentChampionId, int? itemId, CancellationToken ct)
+    {
+        await using var snapshot = db.Database.IsNpgsql() && db.Database.CurrentTransaction == null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
+            : null;
+        var response = await ReadChampionAsync(championId, role, region, rankTier, window, endingPatch, opponentChampionId, itemId, ct);
+        if (snapshot != null) await snapshot.CommitAsync(ct);
+        return response;
+    }
+
+    private async Task<HistoricalResearchResponse> ReadChampionAsync(int championId, string role, string region, string rankTier,
         int window, string? endingPatch, int? opponentChampionId, int? itemId, CancellationToken ct)
     {
         var patchesQuery = db.Patches.AsNoTracking().AsQueryable();
@@ -91,8 +104,9 @@ public sealed class HistoricalResearchService(TranscendenceContext db, IOptions<
                 new(Count(RankObservationProvenance.RecentPreMatch), Count(RankObservationProvenance.StalePreMatch),
                     Count(RankObservationProvenance.PostMatch), Count(RankObservationProvenance.Unknown)), row?.UpdatedAtUtc);
         }).ToArray();
-        var matchups = await GetDimensionAsync(scoped, HistoricalResearchDimension.Matchup, opponentChampionId, 8, selectedPatches, byPatch, ct);
-        var items = await GetDimensionAsync(scoped, HistoricalResearchDimension.Item, itemId, 12, selectedPatches, byPatch, ct);
+        var published = dimensions == null ? null : await dimensions.TryReadAsync(championId, patchNames, role, region, tiers, ct);
+        var matchups = await GetDimensionAsync(scoped, HistoricalResearchDimension.Matchup, opponentChampionId, 8, selectedPatches, byPatch, published, ct);
+        var items = await GetDimensionAsync(scoped, HistoricalResearchDimension.Item, itemId, 12, selectedPatches, byPatch, published, ct);
         var regional = allRegions.Where(s => s.Dimension == HistoricalResearchDimension.Champion && s.PlatformRegion != "");
         if (tiers is not null) regional = regional.Where(s => s.RankProvenance == RankObservationProvenance.RecentPreMatch && tiers.Contains(s.RankTier));
         var regionRows = await regional.GroupBy(s => new { s.Patch, Scope = s.PlatformRegion }).Select(g =>
@@ -106,15 +120,29 @@ public sealed class HistoricalResearchService(TranscendenceContext db, IOptions<
 
     private async Task<IReadOnlyList<HistoricalDimensionSeries>> GetDimensionAsync(IQueryable<HistoricalResearchStat> scoped,
         HistoricalResearchDimension dimension, int? selectedId, int limit, IReadOnlyList<HistoricalPatchOption> patches,
-        IReadOnlyDictionary<string, Summary> denominators, CancellationToken ct)
+        IReadOnlyDictionary<string, Summary> denominators, List<ResearchDimensionCount>? published, CancellationToken ct)
     {
-        var query = scoped.Where(s => s.Dimension == dimension);
-        var top = await query.GroupBy(s => s.DimensionId).Select(g => new { Id = g.Key, Games = g.Sum(s => s.Games) })
-            .OrderByDescending(r => r.Games).ThenBy(r => r.Id).Take(limit).ToListAsync(ct);
-        var ids = top.Select(t => t.Id).ToList();
-        if (selectedId is { } id && !ids.Contains(id)) ids.Add(id);
-        if (ids.Count == 0) return [];
-        var grouped = (await Summarize(query.Where(s => ids.Contains(s.DimensionId))).ToListAsync(ct)).ToLookup(row => row.DimensionId);
+        List<int> ids;
+        ILookup<int, ResearchDimensionCount> grouped;
+        if (published != null)
+        {
+            var rows = published.Where(r => r.Dimension == (int)dimension).ToList();
+            ids = rows.GroupBy(r => r.DimensionId).OrderByDescending(g => g.Sum(r => r.Games)).ThenBy(g => g.Key)
+                .Take(limit).Select(g => g.Key).ToList();
+            if (selectedId is { } id && !ids.Contains(id)) ids.Add(id);
+            grouped = rows.ToLookup(r => r.DimensionId);
+        }
+        else
+        {
+            var query = scoped.Where(s => s.Dimension == dimension);
+            ids = await query.GroupBy(s => s.DimensionId).Select(g => new { Id = g.Key, Games = g.Sum(s => s.Games) })
+                .OrderByDescending(r => r.Games).ThenBy(r => r.Id).Take(limit).Select(r => r.Id).ToListAsync(ct);
+            if (selectedId is { } id && !ids.Contains(id)) ids.Add(id);
+            if (ids.Count == 0) return [];
+            grouped = (await Summarize(query.Where(s => ids.Contains(s.DimensionId))).ToListAsync(ct))
+                .Select(s => new ResearchDimensionCount(s.Patch, (int)dimension, s.DimensionId, s.Games, s.Wins, s.LaneGames, s.GoldDiffAt15Sum))
+                .ToLookup(row => row.DimensionId);
+        }
         return ids.Select(id =>
         {
             var byPatch = grouped[id].ToDictionary(row => row.Patch);

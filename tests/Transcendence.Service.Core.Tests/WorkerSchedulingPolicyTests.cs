@@ -164,7 +164,7 @@ public class WorkerSchedulingPolicyTests
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshBuildResourceAnalyticsJobId &&
             x.IsEnabled &&
-            x.CronExpression == "40 * * * *");
+            x.CronExpression == "4-59/5 * * * *");
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshProAnalyticsJobId &&
             x.IsEnabled &&
@@ -172,7 +172,7 @@ public class WorkerSchedulingPolicyTests
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshChampionMatchupsJobId &&
             x.IsEnabled &&
-            x.CronExpression == "35 * * * *");
+            x.CronExpression == "*/5 * * * *");
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshChampionBuildSnapshotsJobId &&
             x.IsEnabled &&

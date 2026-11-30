@@ -7,6 +7,7 @@ ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["Transcendence.Service/Transcendence.Service.csproj", "Transcendence.Service/"]
 COPY ["Transcendence.Service.Core/Transcendence.Service.Core.csproj", "Transcendence.Service.Core/"]
+COPY ["Transcendence.Analytics.Columnar/Transcendence.Analytics.Columnar.csproj", "Transcendence.Analytics.Columnar/"]
 COPY ["Transcendence.Data/Transcendence.Data.csproj", "Transcendence.Data/"]
 RUN dotnet restore "Transcendence.Service/Transcendence.Service.csproj"
 COPY . .
@@ -15,7 +16,9 @@ RUN dotnet build "Transcendence.Service.csproj" -c $BUILD_CONFIGURATION -o /app/
 
 FROM build AS publish
 ARG BUILD_CONFIGURATION=Release
-RUN dotnet publish "Transcendence.Service.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false
+ARG TARGETARCH
+RUN case "$TARGETARCH" in amd64) rid=linux-x64;; arm64) rid=linux-arm64;; *) exit 1;; esac && \
+    dotnet publish "Transcendence.Service.csproj" -c $BUILD_CONFIGURATION -r "$rid" --self-contained false -o /app/publish /p:UseAppHost=false
 
 FROM base AS final
 ARG SOURCE_REVISION=unknown

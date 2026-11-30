@@ -7,7 +7,7 @@ namespace Transcendence.Service.Core.Services.Jobs;
 
 [DisableConcurrentExecution(600)]
 [AutomaticRetry(Attempts = 0)]
-[StorageMaintenanceWork]
+[StorageMaintenanceWork(SliceManaged = true)]
 public sealed class RefreshHistoricalAnalyticsJob(HistoricalAnalyticsMaterializer materializer)
 {
     [Queue(HangfireQueues.AnalyticsIncremental)]

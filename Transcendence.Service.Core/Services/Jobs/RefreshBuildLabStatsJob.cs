@@ -17,7 +17,7 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// Tops up the Build Lab stats with matches counted since the last run. Each run is bounded by
 /// <see cref="BuildLabOptions.MaxMatchesPerRun"/>, so a fresh patch backfills across several runs.
 /// </summary>
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork(SliceManaged = true)]
 public sealed class RefreshBuildLabStatsJob(
     TranscendenceContext db,
     IBuildLabStatsRefresher refresher,
@@ -61,11 +61,11 @@ public sealed class RefreshBuildLabStatsJob(
             var stopwatch = Stopwatch.StartNew();
             var result = await refresher.RefreshAsync(mode, ct);
             telemetry.RecordMatchesCounted(result.MatchesCounted);
-            var completedOrMadeProgress = result.MatchesCounted > 0 || !result.PressureDeferred && !result.BatchTimeoutDeferred;
+            var completedOrMadeProgress = result.MatchesCounted > 0 || !result.PressureDeferred && !result.BatchTimeoutDeferred && !result.StorageDeferred;
             telemetry.RecordResult(result.Backlog, result.BacklogSampledAtUtc, completedOrMadeProgress);
             telemetry.RecordRun(completedOrMadeProgress ? "success" : "skipped");
             projectionTelemetry?.Record("buildlab", mode, result.MatchesCounted,
-                result.BatchTimeoutDeferred ? "batch_timeout" : result.PressureDeferred ? "deferred" : "success");
+                result.StorageDeferred ? "storage_deferred" : result.BatchTimeoutDeferred ? "batch_timeout" : result.PressureDeferred ? "deferred" : "success");
             logger.LogInformation(
                 "Build Lab {Mode} refresh counted {Matches} matches into {Rows} stat rows in {ElapsedMs}ms across patches {Patches}; backlog sample {Backlog} as of {SampledAt}.",
                 mode,

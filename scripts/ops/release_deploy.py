@@ -88,6 +88,13 @@ def load_manifest(bundle):
 
 def validate_config(config, images, public_url):
     services = config["services"]
+    if "clickhouse" in services:
+        store = services["clickhouse"]
+        if store.get("ports") or not re.fullmatch(r"clickhouse/clickhouse-server:[^@]+@sha256:[a-f0-9]{64}", store["image"]):
+            raise ValueError("ClickHouse must be digest-pinned and private")
+        accounts = [store["environment"].get("RESEARCH_" + role + "_PASSWORD", "") for role in ("READER", "PUBLISHER")]
+        if len(set(accounts)) != 2 or any(len(key) < 32 or "CHANGE_ME" in key.upper() for key in accounts):
+            raise ValueError("ClickHouse needs separate reader and publisher credentials")
     for component in COMPONENTS:
         if services[component]["image"] != images[component]:
             raise ValueError("Compose does not match the release image contract")
@@ -221,7 +228,7 @@ class Engine:
             "service": {"environment": {"Database__AutoMigrate": "false"}},
             "webapi": {"environment": {"Database__AutoMigrate": "false"}}}})
         self.command = ["docker", "compose", "--project-directory", str(self.bundle), "-p", project,
-                        "--env-file", str(self.env_file), "-f", str(self.bundle / "compose.yml"),
+                        "--profile", "analytics-store", "--env-file", str(self.env_file), "-f", str(self.bundle / "compose.yml"),
                         "-f", str(self.override)]
 
     def run(self, argv, timeout=300, input=None, combined=False):
@@ -336,6 +343,18 @@ class Engine:
         write_json(path, config)
         return path
 
+    def restore_research_store(self, previous):
+        if "clickhouse" not in json.loads(previous.read_text())["services"]:
+            self.compose("rm", "--stop", "--force", "clickhouse")
+            return
+        command = self.command
+        self.command = ["docker", "compose", "--profile", "analytics-store", "-p", self.project, "-f", str(previous)]
+        try:
+            self.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "clickhouse")
+            self.wait(["clickhouse"])
+        finally:
+            self.command = command
+
     def rollback(self, previous, components=COMPONENTS):
         command = self.command
         self.command = ["docker", "compose", "-p", self.project, "-f", str(previous)]
@@ -422,6 +441,13 @@ class Engine:
                         raise RuntimeError("Active blue-green slot has drifted or is unhealthy")
             else:
                 self.wait(COMPONENTS)
+            retained = json.loads(Path(current["config"]).read_text())
+            store = retained["services"].get("clickhouse")
+            if store:
+                actual = self.inspect("clickhouse")
+                expected = self.run(["docker", "image", "inspect", store["image"], "--format", "{{.Id}}"]).strip()
+                if actual["Image"] != expected or actual["State"].get("Health", {}).get("Status") != "healthy":
+                    raise RuntimeError("ClickHouse image or readiness differs from the accepted release")
             http_probe(base_url, self.manifest["revision"], profile, current.get("candidate"), api_url)
             self.status("healthy")
             return
@@ -448,11 +474,18 @@ class Engine:
             traffic_backup.write_bytes(traffic_file.read_bytes())
         write_json(transaction, dict(release=self.release, current=current, previous=str(previous),
             pointer=str(prior_pointer) if prior_pointer else None, mode=mode, base_url=base_url,
-            api_url=api_url, profile=profile, traffic_file=str(traffic_file) if traffic_file else None))
+            api_url=api_url, profile=profile, research_store="clickhouse" in config["services"],
+            traffic_file=str(traffic_file) if traffic_file else None))
         changed = False
         traffic_previous = None
         candidate = None
+        store_changed = False
         try:
+            if "clickhouse" in config["services"]:
+                self.compose("pull", "clickhouse", timeout=600)
+                store_changed = True
+                self.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "clickhouse")
+                self.wait(["clickhouse"])
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "operational-logs-init")
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "web-cache-init")
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Database__AutoMigrate=true",
@@ -480,7 +513,11 @@ class Engine:
                             route=candidate.project if candidate else None, api_url=api_url)
             rendered = self.attempt / "deployed.json"
             write_json(rendered, config)
-            write_json(current_path, dict(release=self.release, config=str(rendered),
+            worker_env = config["services"]["service"]["environment"]
+            journal_enabled = all(str(worker_env.get(key, "false")).lower() == "true" for key in
+                                  ("Analytics__BuildLab__Enabled", "Analytics__BuildLab__UseContributionJournal"))
+            minimum_protocol = max((current or {}).get("minimumBuildLabStorageProtocol", 0), int(journal_enabled))
+            write_json(current_path, dict(release=self.release, config=str(rendered), minimumBuildLabStorageProtocol=minimum_protocol,
                        candidate=candidate.project if candidate else None, mode=mode, completedAt=time.time()))
             pointer = self.state / ".current.tmp"
             pointer.unlink(missing_ok=True)
@@ -499,6 +536,8 @@ class Engine:
                     temporary.write_bytes(traffic_previous)
                     temporary.chmod(0o644)
                     temporary.replace(traffic_file)
+                if store_changed:
+                    self.restore_research_store(previous)
                 if changed:
                     self.rollback(previous, ["service"] if mode == "blue-green" else COMPONENTS)
                 if current:
@@ -572,6 +611,8 @@ class Engine:
                 temporary.write_bytes((self.attempt / "prior-traffic.yml").read_bytes())
                 temporary.chmod(0o644)
                 temporary.replace(path)
+            if record.get("research_store"):
+                self.restore_research_store(Path(record["previous"]))
             self.rollback(Path(record["previous"]), ["service"] if record["mode"] == "blue-green" else COMPONENTS)
             if current:
                 wait_for_public(record["base_url"], current["release"].removeprefix("release-"),
@@ -606,6 +647,7 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
     env = directory / "stage.env"
     token = secrets.token_hex(32)
     env.write_text("\n".join(("POSTGRES_DB=release_stage", "POSTGRES_USER=postgres",
+        f"CLICKHOUSE_READER_PASSWORD={secrets.token_hex(32)}", f"CLICKHOUSE_PUBLISHER_PASSWORD={secrets.token_hex(32)}",
         f"POSTGRES_PASSWORD={token}", "REDIS_CONNECTION=redis:6379", "RIOT_API_KEY_LOL=RGAPI-unused",
         "JWT_ISSUER=release-stage", "JWT_AUDIENCE=release-stage", f"JWT_SIGNING_KEY={token}",
         "JWT_ACCESS_TOKEN_MINUTES=15", "AUTH_BOOTSTRAP_API_KEY=", f"WEB_TRN_BACKEND_API_KEY={token}",
@@ -619,15 +661,15 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
     engine.environment = stage_environment(engine.manifest["images"])
     config = json.loads(engine.compose("config", "--format", "json"))
     config["services"] = {k: v for k, v in config["services"].items()
-                          if k in (*COMPONENTS, "postgres", "redis", "web-cache-init", "operational-logs-init")}
+                          if k in (*COMPONENTS, "postgres", "redis", "clickhouse", "web-cache-init", "operational-logs-init")}
     for name, service in config["services"].items():
         service.pop("container_name", None)
         service.pop("build", None)
         service.pop("ports", None)
         service["restart"] = "no"
         service["cpus"] = 1.0
-        service["mem_limit"] = "256m" if name == "redis" else "1g"
-        service["pids_limit"] = 256
+        service["mem_limit"] = {"redis": "256m", "clickhouse": "2g"}.get(name, "1g")
+        service["pids_limit"] = 512 if name == "clickhouse" else 256
         if name == "service":
             service["environment"]["Database__AutoMigrate"] = "false"
         if name in ("web", "webapi"):
@@ -645,8 +687,9 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
     # Acquire every pinned application image before the migration's --pull never.
     engine.compose("pull", *COMPONENTS, timeout=600)
     try:
-        engine.compose("up", "-d", "--no-build", "postgres", "redis", "operational-logs-init", "web-cache-init")
-        engine.wait(["postgres", "redis"])
+        stores = [name for name in ("postgres", "redis", "clickhouse") if name in config["services"]]
+        engine.compose("up", "-d", "--no-build", *stores, "operational-logs-init", "web-cache-init")
+        engine.wait(stores)
         engine.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Database__AutoMigrate=true",
                        "-e", "Database__MigrateOnly=true", "service", timeout=900)
         seeds = ("scripts/e2e/seed-profile.sql",) if legacy_fixture else (
@@ -660,6 +703,15 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
             engine.compose("exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "release_stage",
                 input='INSERT INTO "ApiClientKeys" ("Id", "Name", "KeyHash", "KeyPrefix", "IsRevoked", "CreatedAt", "ExpiresAt") '
                       f"VALUES (gen_random_uuid(), 'release-stage', '{key_hash}', '{token[:8]}', false, now(), now() + interval '1 hour');")
+        if not legacy_fixture and "clickhouse" in stores:
+            engine.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Analytics__ClickHouse__PublishOnce=true",
+                           "service", timeout=120)
+            canonical = engine.compose("exec", "-T", "postgres", "psql", "-qAt", "-U", "postgres", "-d", "release_stage",
+                "-c", 'SELECT count(*), sum("Games") FROM historical."ResearchStats" WHERE "ChampionId"=103 AND "Dimension">0 AND "Games">0').strip()
+            published = engine.compose("exec", "-T", "clickhouse", "clickhouse-client", "--query",
+                "SELECT concat(toString(count()),'|',toString(sum(Games))) FROM research.slices_v1 WHERE ChampionId=103").strip()
+            if canonical != published or published.startswith("0|"):
+                raise RuntimeError("Staged analytical publication differs from PostgreSQL")
         engine.compose("up", "-d", "--no-deps", "--no-build", "webapi", "web")
         engine.wait(["webapi", "web"])
         port = engine.compose("port", "web", "3000").strip().rsplit(":", 1)[1]

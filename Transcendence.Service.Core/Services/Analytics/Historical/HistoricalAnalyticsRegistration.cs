@@ -7,6 +7,9 @@ public static class HistoricalAnalyticsRegistration
     public static IServiceCollection AddHistoricalAnalytics(this IServiceCollection services)
     {
         services.AddOptions<HistoricalAnalyticsOptions>().BindConfiguration("Analytics:Historical");
+        services.AddOptions<ResearchClickHouseOptions>().BindConfiguration("Analytics:ClickHouse");
+        services.AddHttpClient<ResearchClickHouse>(client => client.Timeout = TimeSpan.FromSeconds(15));
+        services.AddScoped<ResearchDimensionReader>();
         services.AddScoped<IHistoricalResearchService, HistoricalResearchService>();
         return services;
     }
@@ -17,6 +20,8 @@ public static class HistoricalAnalyticsRegistration
         services.AddScoped<HistoricalArchiveReplay>();
         services.AddScoped<HistoricalAnalyticsMaterializer>();
         services.AddScoped<RefreshHistoricalAnalyticsJob>();
+        services.AddScoped<HistoricalResearchPublisher>();
+        services.AddScoped<PublishHistoricalResearchJob>();
         return services;
     }
 }

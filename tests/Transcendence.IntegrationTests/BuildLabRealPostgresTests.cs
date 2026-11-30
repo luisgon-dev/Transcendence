@@ -23,7 +23,7 @@ using Transcendence.Service.Core.Services.Analytics.Models;
 namespace Transcendence.IntegrationTests;
 
 [Collection(PostgresIntegrationCollection.Name)]
-public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output)
+public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output)
 {
     private const int Ahri = 103;
     private const int Zed = 238;
@@ -891,15 +891,26 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
     {
         await using var db = NewDb();
         await db.Database.OpenConnectionAsync();
-        // The shared container's table is tiny, so a sequential scan would win on cost; disabling it
-        // asks only whether the index can serve the read, i.e. whether its predicate is implied.
-        await db.Database.ExecuteSqlRawAsync("SET enable_seqscan = off");
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var patch = $"index-plan-{Guid.NewGuid():N}"[..24];
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "BuildLabOptionStats" (
+                "ChampionId", "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage",
+                "Patch", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
+            SELECT 100 + n % 170, 'MIDDLE', 0,
+                   CASE WHEN n % 100 = 0 THEN 'ALL' ELSE 'KR' END,
+                   n::bigint, CASE WHEN n % 100 = 0 THEN 1 ELSE 3 END::smallint, 1,
+                   {patch}, CASE WHEN n % 100 = 0 THEN '3031' ELSE n::text END, 2, 10, 5, 7000
+            FROM generate_series(1, 12000) AS n
+            """);
+        await db.Database.ExecuteSqlRawAsync("""ANALYZE "BuildLabOptionStats"; SET LOCAL enable_seqscan = off""");
 
         foreach (var itemId in new[] { "3031", null })
         {
             await using var command = BuildResourceAnalyticsService
-                .PurchaseCountsQuery(db, "16.20", "ALL", itemId)
+                .PurchaseCountsQuery(db, patch, "ALL", itemId)
                 .CreateDbCommand();
+            command.Transaction = transaction.GetDbTransaction();
             command.CommandText = "EXPLAIN " + command.CommandText;
             var plan = new List<string>();
             await using (var reader = await command.ExecuteReaderAsync())
@@ -1076,9 +1087,9 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
     }
 
     // The newest release date on the shared container, so this test's patch is the one refreshed first.
-    private async Task<string> SeedPatchAsync(int releaseYears = 50)
+    private async Task<string> SeedPatchAsync(int releaseYears = 50, string? version = null)
     {
-        var patch = $"bl-{Guid.NewGuid():N}"[..12];
+        var patch = version ?? $"bl-{Guid.NewGuid():N}"[..12];
         await using var db = NewDb();
         db.Patches.Add(new Patch
         {

@@ -154,6 +154,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         CoachingModelConfiguration.ConfigureCoaching(modelBuilder);
         HistoricalAnalyticsModelConfiguration.ConfigureHistoricalAnalytics(modelBuilder);
         modelBuilder.ConfigureBuildLabThroughput();
+        modelBuilder.ConfigureMatchupThroughput();
         modelBuilder.ConfigureDraft();
 
         modelBuilder.Entity<MatchArchiveChunk>(entity =>

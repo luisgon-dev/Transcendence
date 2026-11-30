@@ -36,6 +36,9 @@ public sealed class AdminJobsFacade(
         WorkerRecurringJobPolicy.RefreshCoachingBackfillJobId,
         WorkerRecurringJobPolicy.RefreshHistoricalBackfillJobId,
         WorkerRecurringJobPolicy.ReplayHistoricalArchivesJobId,
+        WorkerRecurringJobPolicy.RefreshHistoricalColumnarJobId,
+        WorkerRecurringJobPolicy.PublishHistoricalResearchJobId,
+        WorkerRecurringJobPolicy.CompactBuildLabJournalJobId,
         WorkerRecurringJobPolicy.RefreshBuildLabBackfillJobId
     ];
 

@@ -98,6 +98,13 @@ internal static class HistoricalResearchAccumulator
                         new NpgsqlParameter("now", now),
                         new NpgsqlParameter("deltas", NpgsqlDbType.Jsonb) { Value = JsonSerializer.Serialize(batch) }
                     }, ct);
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO historical."ResearchPublications" ("SchemaVersion","ChampionId","Revision","PublishedRows")
+                SELECT {HistoricalParticipantFact.CurrentSchemaVersion}, champion, gen_random_uuid(), 0
+                FROM unnest({deltas.Select(d => d.ChampionId).Distinct().Order().ToArray()}) AS champion
+                ORDER BY champion
+                ON CONFLICT ("SchemaVersion","ChampionId") DO UPDATE SET "Revision"=excluded."Revision"
+                """, ct);
             return;
         }
 

@@ -1,3 +1,4 @@
+using Transcendence.Analytics.Columnar;
 using Hangfire;
 using Transcendence.Service.Core.Services.Operations;
 using Hangfire.PostgreSql;
@@ -298,6 +299,7 @@ else
 // Register services
 builder.Services.AddTranscendenceCore();
 builder.Services.AddTranscendenceWorkerCore();
+builder.Services.AddHistoricalColumnarArchive();
 builder.Services.AddTranscendenceLeagueRiot(builder.Configuration);
 
 // add data repositories
@@ -334,6 +336,14 @@ if (builder.Configuration.GetValue("Database:MigrateOnly", false))
     host.Services.GetRequiredService<ILoggerFactory>()
         .CreateLogger("DatabaseMigration")
         .LogInformation("Database migration-only run completed; worker host will not start.");
+    return;
+}
+
+if (builder.Configuration.GetValue("Analytics:ClickHouse:PublishOnce", false))
+{
+    using var scope = host.Services.CreateScope();
+    await scope.ServiceProvider.GetRequiredService<Transcendence.Service.Core.Services.Analytics.Historical.HistoricalResearchPublisher>()
+        .RunAsync(CancellationToken.None);
     return;
 }
 

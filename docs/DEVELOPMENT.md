@@ -706,7 +706,7 @@ Build Atlas (`/lol/items/*` and `/lol/runes/*`) is served only from completed sn
 the HTTP request path never falls back to scanning raw match resources. Its recurring job is
 `refresh-build-resource-analytics`, controlled by:
 
-- `Jobs:Schedule:RefreshBuildResourceAnalyticsCron` (default `40 * * * *`)
+- `Jobs:Schedule:RefreshBuildResourceAnalyticsCron` (default `4-59/5 * * * *`)
 - `Jobs:Schedule:EnableRefreshBuildResourceAnalytics` (default `true`)
 - `Analytics:BuildAtlas:MatchBatchSize` (default `500`)
 - `Analytics:BuildAtlas:CommandTimeoutSeconds` (default `120`, clamped to 30–600)
@@ -834,7 +834,12 @@ one-worker `analytics-batch` pool; response warming has a separate one-worker `a
   (`Jobs:Schedule:RefreshPrecomputedAnalyticsCron`, default `30 * * * *`).
   A committed active-patch transition also queues the first tabular rollup.
 - `refresh-champion-matchups` advances the incremental/resumable matchup generation
-  (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `35 * * * *`).
+  (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `*/5 * * * *`).
+  It uses the concurrently built `IX_Matches_MatchupDiscovery` for all successful Solo/Duo games,
+  including remakes. During migration adoption, monitor `pg_stat_progress_create_index` and verify
+  `pg_index.indisready` and `pg_index.indisvalid` for this index. The concurrent build still consumes
+  I/O and WAL on the retained match table; measure source-page throughput and foreground latency
+  after it finishes rather than treating DDL pressure as a steady-state analytics regression.
 - `refresh-champion-build-snapshots` atomically replaces serialized champion build responses
   (`Jobs:Schedule:RefreshChampionBuildSnapshotsCron`, default `10 */6 * * *`).
 - `refresh-build-resource-analytics` retains its independent schedule on `analytics-batch`.
@@ -1393,3 +1398,20 @@ connection cleanup after a failed metrics query.
 release versions into labelled desktop health metrics; all others use `other`.
 No secret, database migration or new scrape target is needed. The opt-in desktop
 client must be deployed separately. See `docs/API.md` for the closed event schema.
+
+## Running the analytical store
+
+The signed stack and local development share the root `compose.yml`. Enable the `analytics-store` Compose profile to run the pinned ClickHouse server on the internal application network. Set `CLICKHOUSE_READER_PASSWORD` and `CLICKHOUSE_PUBLISHER_PASSWORD` to separate random values of at least 32 characters in the local environment file. The worker uses the publisher account and the WebAPI uses the read-only account.
+
+```bash
+docker compose --profile analytics-store config --images
+docker compose --profile analytics-store up -d clickhouse
+docker compose run --rm --no-deps -e Analytics__ClickHouse__PublishOnce=true service
+dotnet test tests/Transcendence.IntegrationTests --filter FullyQualifiedName~HistoricalResearchStoreTests
+```
+
+The one-shot command publishes one bounded pass from an already migrated PostgreSQL database and exits before starting the worker host. The recurring job `publish-historical-research` runs each minute. It checks inventory for missing partitions and revisits older publications after a day. The default pass admits up to 12 champion partitions in 45 seconds. A champion above `Analytics:ClickHouse:MaxShardRows` (default 50,000) uses the canonical query path.
+
+`BUILD_LAB_USE_JOURNAL` defaults to true in Compose. Once the worker commits the first journal batch, the database records activation. The reader always includes published and pending counts. `compact-build-lab-journal` runs on the Build Lab queue each minute. The writer yields if a champion has 50,000 pending cells or 128 batches. Compaction and counting share the existing pressure controls.
+
+`HISTORICAL_COLUMNAR_ENABLED` controls worker-side Parquet conversion and reads. The managed job `refresh-historical-columnar` converts verified source chunks. The default DuckDB budget uses one thread, 256 MiB memory and 1 GiB temporary disk. The worker keeps derived files under `_historical-columnar/v1` on the archive volume. Originals retain their existing manifest, digest and retention rules.

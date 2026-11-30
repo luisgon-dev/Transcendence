@@ -26,7 +26,7 @@ def build(revision, records, output):
         images[component] = record["image"]
     paths = [ROOT / "compose.yml", ROOT / "scripts/perf/seed-leaderboard.sql"]
     paths += sorted((ROOT / "scripts/e2e").glob("seed-*.sql"))
-    paths += [ROOT / "config/monitoring/grafana/dashboards/competitive-intelligence.json",
+    paths += [ROOT / "config/monitoring/prometheus.yml", ROOT / "config/monitoring/grafana/dashboards/competitive-intelligence.json",
               ROOT / "config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml"]
     paths += sorted((ROOT / "scripts/ops").glob("release_*.py"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.service"))
@@ -37,7 +37,7 @@ def build(revision, records, output):
     files = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in paths if p.is_file()}
     manifest = dict(schema=1, release=f"release-{revision}", revision=revision,
-                    images=images, files=files, databaseRollback="application-only")
+                    images=images, files=files, databaseRollback="application-only", buildLabStorageProtocol=1)
     output.mkdir(parents=True, exist_ok=True)
     (output / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
     with tarfile.open(output / "release.tgz", "w:gz") as archive:

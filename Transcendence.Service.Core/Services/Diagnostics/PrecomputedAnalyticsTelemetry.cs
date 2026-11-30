@@ -95,6 +95,13 @@ public sealed class PrecomputedAnalyticsTelemetry : IDisposable
     public void RecordGenerationStarted(int attempt) =>
         Interlocked.Exchange(ref resumeAttempt, Math.Max(1, attempt));
 
+    public void RecordGenerationDeferred(double elapsedMilliseconds)
+    {
+        events.Add(1, new TagList { { "phase", "generation" }, { "result", "deferred" } });
+        generationDurationMilliseconds.Record(Math.Max(0, elapsedMilliseconds),
+            new TagList { { "result", "deferred" } });
+    }
+
     public void RecordGenerationSucceeded(int rows, double elapsedMilliseconds)
     {
         Interlocked.Exchange(ref activeGenerationRows, Math.Max(0, rows));

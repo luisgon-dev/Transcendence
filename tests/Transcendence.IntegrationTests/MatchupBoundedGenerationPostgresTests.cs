@@ -1,0 +1,380 @@
+using FluentAssertions;
+using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.VisualBasic.FileIO;
+using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Service.Core.Services.Analytics;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Operations;
+
+namespace Transcendence.IntegrationTests;
+
+[Collection(PostgresIntegrationCollection.Name)]
+public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
+{
+    [Fact]
+    [Trait("Category", "LiveReplay")]
+    public async Task Live_raw_lane_pairs_publish_exact_rank_and_timeline_aggregates_after_recovery()
+    {
+        var path = Environment.GetEnvironmentVariable("TRANSCENDENCE_MATCHUP_LIVE_REPLAY_CSV");
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            output.WriteLine("No external live match fixture supplied; deterministic source and recovery regression remains available.");
+            return;
+        }
+        var atoms = ReadLiveRows(path);
+        atoms.Should().NotBeEmpty();
+        var originalPatch = atoms.Select(row => row.Patch).Distinct().Single();
+        var patch = $"matchup-live-{Guid.NewGuid():N}"[..24];
+        var withheld = atoms.GroupBy(row => row.MatchOrdinal).First(group => group.Count(row => row.TimelineDerivedAtUtc.HasValue) >= 2).Key;
+        var matchIds = new Dictionary<int, Guid>();
+        var arrived = DateTime.UtcNow.AddMinutes(-1);
+        await using (var db = NewDb())
+        {
+            var summoners = atoms.GroupBy(row => row.SummonerOrdinal).ToDictionary(group => group.Key, group =>
+            {
+                var id = Guid.NewGuid();
+                var summoner = new Summoner { Id = id, PlatformRegion = "NA1", Region = "americas", Puuid = id.ToString("N"),
+                    GameName = id.ToString("N")[..10], TagLine = "NA1", RiotSummonerId = id.ToString("N") };
+                db.Summoners.Add(summoner);
+                var tier = group.Select(row => row.RankTier).Distinct().Single();
+                if (!string.IsNullOrWhiteSpace(tier)) db.Ranks.Add(new Rank { Id = Guid.NewGuid(), SummonerId = id, QueueType = "RANKED_SOLO_5x5", Tier = tier });
+                return summoner;
+            });
+            foreach (var group in atoms.GroupBy(row => row.MatchOrdinal))
+            {
+                var match = new Match { Id = Guid.NewGuid(), MatchId = "LIVE_MATCHUP_" + Guid.NewGuid().ToString("N"),
+                    MatchDate = DateTimeOffset.UtcNow.AddDays(-1).AddMinutes(-group.Key).ToUnixTimeMilliseconds(), Patch = patch,
+                    PlatformRegion = "NA1", Duration = 1800, Status = FetchStatus.Success, QueueId = 420,
+                    QueueFamily = "RANKED_SOLO_DUO", QueueType = "420", FetchedAt = arrived };
+                db.Matches.Add(match);
+                matchIds.Add(group.Key, match.Id);
+                foreach (var atom in group)
+                {
+                    var summoner = summoners[atom.SummonerOrdinal];
+                    db.MatchParticipants.Add(new MatchParticipant { Id = Guid.NewGuid(), MatchId = match.Id, Match = match,
+                        SummonerId = summoner.Id, Summoner = summoner, Puuid = summoner.Puuid, ParticipantId = atom.ParticipantId,
+                        TeamId = atom.TeamId, ChampionId = atom.ChampionId, TeamPosition = atom.Role, Win = atom.Win });
+                }
+                if (group.Key != withheld) AddLiveTimeline(db, match, group, arrived);
+            }
+            await db.SaveChangesAsync();
+        }
+        var options = new PrecomputedAnalyticsOptions { MatchupSourceMatchBatchSize = 10, MatchupSourceDiscoveryPageSize = 50,
+            MatchupMaxSourcePagesPerRun = 8, MatchupRankBatchSize = 100, MatchupMaxRankBatchesPerRun = 3,
+            MatchupMaxChampionBatchesPerRun = 20, MatchupChampionFactPageSize = 2, MatchupMinimumRefreshMinutes = 0 };
+        var gate = new DeferralGate { TimeoutNextChampion = true, DenyNextChampion = true };
+        var clock = Stopwatch.StartNew();
+        var first = await PublishAsync(patch, gate, previous: null, options);
+        await AssertLiveAggregatesAsync(first, atoms, withheld);
+        await using (var db = NewDb())
+        {
+            var match = await db.Matches.SingleAsync(row => row.Id == matchIds[withheld]);
+            AddLiveTimeline(db, match, atoms.Where(row => row.MatchOrdinal == withheld), DateTime.UtcNow);
+            await db.SaveChangesAsync();
+        }
+        var second = await PublishAsync(patch, gate, first.Id, options);
+        await AssertLiveAggregatesAsync(second, atoms, withheld: null);
+        gate.Timeouts.Should().Be(1);
+        gate.PagedSlices.Should().BePositive();
+        first.FailureCount.Should().Be(0);
+        second.FailureCount.Should().Be(0);
+        output.WriteLine($"Live matchup replay patch {originalPatch}: {matchIds.Count} original matches, {atoms.Count} participant rows, " +
+            $"{second.SourceFactCount} lane-pair facts, {second.TotalChampionCount} champions; two complete generations with original rank and " +
+            $"minute-15 aggregates, one delayed timeline, one blocked lease, {gate.PagedSlices} recovery pages and {clock.Elapsed.TotalSeconds:F2}s wall time.");
+    }
+
+    private async Task AssertLiveAggregatesAsync(ChampionMatchupSnapshot generation, List<LiveRow> atoms, int? withheld)
+    {
+        var expected = atoms.GroupBy(row => row.MatchOrdinal).SelectMany(group =>
+        {
+            var ordered = group.OrderBy(row => row.ParticipantId).ToArray();
+            return ordered.Where(row => !string.IsNullOrWhiteSpace(row.Role)).Select(row => new
+                { Player = row, Opponent = ordered.FirstOrDefault(other => other.Role == row.Role && other.TeamId != row.TeamId) })
+                .Where(pair => pair.Opponent is not null).Select(pair =>
+                {
+                    var player = pair.Player;
+                    var opponent = pair.Opponent!;
+                    var hasTimeline = player.MatchOrdinal != withheld && player.TimelineDerivedAtUtc.HasValue && opponent.TimelineDerivedAtUtc.HasValue;
+                    return new { player.ChampionId, player.Role, Opponent = opponent.ChampionId,
+                        Tier = player.RankTier ?? RankTierCatalog.Unranked, player.Win, HasTimeline = hasTimeline,
+                        Gold = hasTimeline ? player.Gold!.Value - opponent.Gold!.Value : 0,
+                        Xp = hasTimeline ? player.Xp!.Value - opponent.Xp!.Value : 0,
+                        Latest = player.MatchOrdinal == withheld ? null : player.TimelineDerivedAtUtc };
+                });
+        }).GroupBy(row => new { row.Tier, row.ChampionId, row.Role, row.Opponent })
+            .Select(group => new LiveAggregate(group.Key.Tier, group.Key.ChampionId, group.Key.Role, group.Key.Opponent,
+                group.Count(), group.Count(row => row.Win), group.Count(row => row.HasTimeline), group.Sum(row => (long)row.Gold),
+                group.Sum(row => (long)row.Xp), group.Max(row => row.Latest))).ToArray();
+        await using var db = NewDb();
+        var actual = await db.ChampionMatchupStats.AsNoTracking().Where(row => row.SnapshotId == generation.Id).Select(row =>
+            new LiveAggregate(row.RankTier, row.ChampionId, row.Role, row.OpponentChampionId, row.Games, row.Wins,
+                row.TimelineGames, row.SumGoldDiffAt15, row.SumXpDiffAt15, row.LatestTimelineAtUtc)).ToListAsync();
+        actual.Should().BeEquivalentTo(expected);
+        generation.SourceFactCount.Should().Be(expected.Sum(row => row.Games));
+        generation.TotalChampionCount.Should().Be(expected.Select(row => row.ChampionId).Distinct().Count());
+        generation.ProcessedChampionCount.Should().Be(generation.TotalChampionCount);
+        (await db.ChampionMatchupSourceMatches.CountAsync(row => row.Patch == generation.Patch)).Should().Be(atoms.Select(row => row.MatchOrdinal).Distinct().Count());
+        (await db.ChampionMatchupFacts.CountAsync(row => row.Patch == generation.Patch)).Should().Be(generation.SourceFactCount);
+        (await db.Set<ChampionMatchupPendingStat>().CountAsync(row => row.SnapshotId == generation.Id)).Should().Be(0);
+    }
+
+    private static void AddLiveTimeline(TranscendenceContext db, Match match, IEnumerable<LiveRow> rows, DateTime successAt)
+    {
+        var snapshots = rows.Where(row => row.TimelineDerivedAtUtc.HasValue).Select(row => new MatchParticipantTimelineSnapshot
+        {
+            Match = match, MatchId = match.Id, ParticipantId = row.ParticipantId, MinuteMark = 15,
+            Gold = row.Gold!.Value, Xp = row.Xp!.Value, DerivedAtUtc = row.TimelineDerivedAtUtc!.Value, FrameTimestampMs = 900_000
+        }).ToArray();
+        if (snapshots.Length == 0) return;
+        db.MatchParticipantTimelineSnapshots.AddRange(snapshots);
+        db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState { Match = match, MatchId = match.Id,
+            Status = MatchTimelineFetchStatus.Success, LastSuccessAtUtc = successAt, SourcePatch = match.Patch });
+    }
+
+    private static List<LiveRow> ReadLiveRows(string path)
+    {
+        using var parser = new TextFieldParser(path) { TextFieldType = FieldType.Delimited, HasFieldsEnclosedInQuotes = true };
+        parser.SetDelimiters(",");
+        parser.ReadFields().Should().BeEquivalentTo(new[] { "patch", "match_ordinal", "summoner_ordinal", "participant_id", "team_id", "champion_id", "role", "win", "rank_tier", "gold", "xp", "timeline_derived_at" }, options => options.WithStrictOrdering());
+        var rows = new List<LiveRow>();
+        while (!parser.EndOfData)
+        {
+            var values = parser.ReadFields()!;
+            int Int(int index) => int.Parse(values[index], CultureInfo.InvariantCulture);
+            int? OptionalInt(int index) => string.IsNullOrWhiteSpace(values[index]) ? null : Int(index);
+            rows.Add(new LiveRow(values[0], Int(1), Int(2), Int(3), Int(4), Int(5), values[6],
+                values[7] is "t" or "true", string.IsNullOrWhiteSpace(values[8]) ? null : values[8], OptionalInt(9), OptionalInt(10),
+                string.IsNullOrWhiteSpace(values[11]) ? null : DateTime.Parse(values[11], CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal)));
+        }
+        return rows;
+    }
+
+    private sealed record LiveRow(string Patch, int MatchOrdinal, int SummonerOrdinal, int ParticipantId, int TeamId,
+        int ChampionId, string Role, bool Win, string? RankTier, int? Gold, int? Xp, DateTime? TimelineDerivedAtUtc);
+    private sealed record LiveAggregate(string Tier, int ChampionId, string Role, int Opponent, int Games, int Wins,
+        int TimelineGames, long Gold, long Xp, DateTime? Latest);
+
+    [Fact]
+    public async Task Committed_source_rank_and_champion_pages_resume_and_publish_complete_corrected_generations()
+    {
+        var patch = $"matchup-{Guid.NewGuid():N}"[..20];
+        var start = DateTime.UtcNow.AddMinutes(-5);
+        Guid correctedMatchId;
+        await using (var db = NewDb())
+        {
+            correctedMatchId = AddMatch(db, patch, 0, start).Id;
+            for (var i = 1; i < 6; i++) AddMatch(db, patch, i, start);
+            await db.SaveChangesAsync();
+        }
+
+        var gate = new DeferralGate();
+        await AdvanceAsync(patch, gate);
+        await using (var db = NewDb())
+        {
+            (await db.ChampionMatchupSourceMatches.CountAsync(row => row.Patch == patch)).Should().Be(2);
+            (await db.ChampionMatchupSnapshots.CountAsync(row => row.Patch == patch)).Should().Be(0);
+        }
+
+        Guid generationId;
+        for (var attempt = 0;; attempt++)
+        {
+            attempt.Should().BeLessThan(20);
+            await AdvanceAsync(patch, gate);
+            await using var db = NewDb();
+            var building = await db.ChampionMatchupSnapshots.AsNoTracking().SingleOrDefaultAsync(row => row.Patch == patch);
+            if (building is null) continue;
+            building.Status.Should().Be(ChampionMatchupSnapshotStatus.Building);
+            building.IsActive.Should().BeFalse();
+            (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == building.Id)).Should().Be(2);
+            generationId = building.Id;
+            break;
+        }
+
+        await using (var db = NewDb())
+        {
+            var corrected = await db.Matches.SingleAsync(row => row.Id == correctedMatchId);
+            var capturedAt = DateTime.UtcNow;
+            db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState
+            {
+                Match = corrected, MatchId = corrected.Id, Status = MatchTimelineFetchStatus.Success,
+                LastSuccessAtUtc = capturedAt, SourcePatch = patch
+            });
+            db.MatchParticipantTimelineSnapshots.AddRange(
+                new MatchParticipantTimelineSnapshot { Match = corrected, MatchId = corrected.Id, ParticipantId = 1,
+                    MinuteMark = 15, Gold = 5500, Xp = 6300, DerivedAtUtc = capturedAt, FrameTimestampMs = 900_000 },
+                new MatchParticipantTimelineSnapshot { Match = corrected, MatchId = corrected.Id, ParticipantId = 6,
+                    MinuteMark = 15, Gold = 4500, Xp = 6000, DerivedAtUtc = capturedAt, FrameTimestampMs = 900_000 });
+            AddMatch(db, patch, 7, DateTime.UtcNow);
+            await db.SaveChangesAsync();
+        }
+
+        gate.DenyNextChampion = true;
+        gate.TimeoutNextChampion = true;
+        var first = await PublishAsync(patch, gate, previous: null);
+        first.Id.Should().Be(generationId);
+        first.AttemptCount.Should().BeGreaterThan(3);
+        first.FailureCount.Should().Be(0);
+        first.SourceFactCount.Should().Be(12);
+        first.TotalChampionCount.Should().Be(4);
+        first.ProcessedChampionCount.Should().Be(4);
+        gate.Denied.Should().Be(1);
+        gate.Timeouts.Should().Be(1);
+        gate.PagedSlices.Should().BeGreaterThan(1);
+        await using (var db = NewDb())
+        {
+            (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == first.Id)).Should().Be(12);
+            (await db.ChampionMatchupStats.Where(row => row.SnapshotId == first.Id).SumAsync(row => row.TimelineGames)).Should().Be(0);
+            (await db.Set<ChampionMatchupPendingStat>().CountAsync(row => row.SnapshotId == first.Id)).Should().Be(0);
+        }
+
+        var second = await PublishAsync(patch, gate, first.Id);
+        second.Id.Should().NotBe(first.Id);
+        second.SourceFactCount.Should().Be(14);
+        second.FailureCount.Should().Be(0);
+        await using (var db = NewDb())
+        {
+            (await db.ChampionMatchupSourceMatches.CountAsync(row => row.Patch == patch)).Should().Be(7);
+            (await db.ChampionMatchupFacts.CountAsync(row => row.Patch == patch)).Should().Be(14);
+            var rows = await db.ChampionMatchupStats.AsNoTracking().Where(row => row.SnapshotId == second.Id).ToListAsync();
+            rows.Sum(row => row.Games).Should().Be(14);
+            rows.Sum(row => row.TimelineGames).Should().Be(2);
+            rows.Where(row => row.ChampionId == 100).Sum(row => row.SumGoldDiffAt15).Should().Be(1000);
+            rows.Where(row => row.ChampionId == 200).Sum(row => row.SumGoldDiffAt15).Should().Be(-1000);
+            var ledger = await db.ChampionMatchupSourceMatches.SingleAsync(row => row.MatchId == correctedMatchId);
+            ledger.SourceTimelineSuccessAtUtc.Should().NotBeNull();
+            ledger.TimelineSnapshotCount.Should().Be(2);
+            (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == second.Id)).Should().Be(14);
+            (await db.ChampionMatchupSnapshots.CountAsync(row => row.Patch == patch && row.IsActive)).Should().Be(1);
+        }
+    }
+
+    private async Task<ChampionMatchupSnapshot> PublishAsync(string patch, DeferralGate gate, Guid? previous, PrecomputedAnalyticsOptions? options = null)
+    {
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            await AdvanceAsync(patch, gate, options);
+            await using var db = NewDb();
+            var active = await db.ChampionMatchupSnapshots.AsNoTracking().SingleOrDefaultAsync(row => row.Patch == patch && row.IsActive);
+            if (active is not null && active.Id != previous)
+            {
+                active.Status.Should().Be(ChampionMatchupSnapshotStatus.Ready);
+                return active;
+            }
+            if (previous.HasValue) active!.Id.Should().Be(previous.Value);
+            var building = await db.ChampionMatchupSnapshots.AsNoTracking().SingleOrDefaultAsync(row =>
+                row.Patch == patch && row.Status == ChampionMatchupSnapshotStatus.Building);
+            if (building?.PendingChampionId is { } pending && building.ChampionPageFactId.HasValue)
+            {
+                (await db.Set<ChampionMatchupPendingStat>().CountAsync(row => row.SnapshotId == building.Id && row.ChampionId == pending))
+                    .Should().BePositive();
+                (await db.ChampionMatchupStats.CountAsync(row => row.SnapshotId == building.Id && row.ChampionId == pending)).Should().Be(0);
+            }
+            (await db.ChampionMatchupSnapshots.CountAsync(row => row.Patch == patch && row.Status == ChampionMatchupSnapshotStatus.Failed))
+                .Should().Be(0);
+        }
+        throw new InvalidOperationException("Bounded generation did not finish.");
+    }
+
+    private async Task AdvanceAsync(string patch, IStorageMaintenanceSliceGate gate, PrecomputedAnalyticsOptions? options = null)
+    {
+        await using var db = NewDb(gate is DeferralGate deferral ? deferral : null);
+        var computeOptions = Options.Create(new ChampionAnalyticsComputeOptions());
+        var refresher = new PrecomputedAnalyticsRefresher(db,
+            new ChampionBuildComputeService(db, computeOptions, NullLogger<ChampionBuildComputeService>.Instance),
+            new ChampionProComputeService(db, computeOptions), Options.Create(new TieringOptions()),
+            NullLogger<PrecomputedAnalyticsRefresher>.Instance, Options.Create(options ?? new PrecomputedAnalyticsOptions
+            {
+                MatchupSourceMatchBatchSize = 2, MatchupSourceDiscoveryPageSize = 3, MatchupEventDiscoveryPageSize = 2000,
+                MatchupMaxSourcePagesPerRun = 1,
+                MatchupRankBatchSize = 2, MatchupMaxRankBatchesPerRun = 1,
+                MatchupChampionBatchSize = 1, MatchupMaxChampionBatchesPerRun = 1,
+                MatchupChampionFactPageSize = 1, MaxGenerationResumeAttempts = 1, MatchupMinimumRefreshMinutes = 0
+            }), storageGate: gate);
+        await refresher.RefreshMatchupsAsync(patch, CancellationToken.None);
+    }
+
+    private TranscendenceContext NewDb(DeferralGate? gate = null)
+    {
+        var builder = new DbContextOptionsBuilder<TranscendenceContext>().UseNpgsql(fixture.ConnectionString);
+        if (gate is not null) builder.AddInterceptors(new ColdAggregationTimeout(gate));
+        return new(builder.Options);
+    }
+
+    private static Match AddMatch(TranscendenceContext db, string patch, int index, DateTime fetchedAt)
+    {
+        var match = new Match
+        {
+            Id = Guid.NewGuid(), MatchId = "MATCHUP_" + Guid.NewGuid().ToString("N"),
+            MatchDate = DateTimeOffset.UtcNow.AddDays(-3).AddMinutes(-index).ToUnixTimeMilliseconds(),
+            Patch = patch, PlatformRegion = "NA1", Duration = 1800, Status = FetchStatus.Success,
+            QueueId = 420, QueueFamily = "RANKED_SOLO_DUO", QueueType = "420", FetchedAt = fetchedAt
+        };
+        db.Matches.Add(match);
+        for (var side = 0; side < 2; side++)
+        {
+            var id = Guid.NewGuid();
+            var summoner = new Summoner
+            {
+                Id = id, PlatformRegion = "NA1", Region = "americas", Puuid = id.ToString("N"),
+                GameName = id.ToString("N")[..10], TagLine = "NA1", RiotSummonerId = id.ToString("N")
+            };
+            db.Summoners.Add(summoner);
+            db.Ranks.Add(new Rank { Id = Guid.NewGuid(), SummonerId = id, QueueType = "RANKED_SOLO_5x5", Tier = side == 0 ? "EMERALD" : "DIAMOND" });
+            db.MatchParticipants.Add(new MatchParticipant
+            {
+                Id = Guid.NewGuid(), Match = match, MatchId = match.Id, Summoner = summoner, SummonerId = id,
+                Puuid = summoner.Puuid, ParticipantId = side == 0 ? 1 : 6, TeamId = side == 0 ? 100 : 200,
+                ChampionId = (side == 0 ? 100 : 200) + index % 2,
+                TeamPosition = "TOP", Win = (index + side) % 2 == 0
+            });
+        }
+        return match;
+    }
+
+    private sealed class DeferralGate : IStorageMaintenanceSliceGate
+    {
+        public bool DenyNextChampion { get; set; }
+        public bool TimeoutNextChampion { get; set; }
+        public int Denied { get; private set; }
+        public int Timeouts { get; set; }
+        public int PagedSlices { get; private set; }
+        public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken cancellationToken, int? maximumSeconds = null)
+        {
+            if (DenyNextChampion && workload == "matchup-champion")
+            {
+                DenyNextChampion = false;
+                Denied++;
+                return null;
+            }
+            if (workload == "matchup-champion-page") PagedSlices++;
+            return new StorageMaintenanceSlice(null, cancellationToken, TimeSpan.FromSeconds(30));
+        }
+    }
+
+    private sealed class ColdAggregationTimeout(DeferralGate gate) : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (gate.TimeoutNextChampion && command.CommandText.Contains("\"ChampionMatchupRankSnapshots\"", StringComparison.Ordinal) &&
+                command.CommandText.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase))
+            {
+                gate.TimeoutNextChampion = false;
+                gate.Timeouts++;
+                throw new TimeoutException("Injected cold aggregation timeout.");
+            }
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+}

@@ -18,21 +18,24 @@ public class WorkerJobScheduleOptions
     // Tabular core only; heavier response snapshots and matchups have independent ownership below.
     public string RefreshPrecomputedAnalyticsCron { get; set; } = "30 * * * *";
     // Matchups are incremental/resumable and must not wait behind the much longer build snapshot sweep.
-    public string RefreshChampionMatchupsCron { get; set; } = "35 * * * *";
+    public string RefreshChampionMatchupsCron { get; set; } = "*/5 * * * *";
     // Full serialized build responses are expensive and atomically replaced; refresh them less often.
     public string RefreshChampionBuildSnapshotsCron { get; set; } = "10 */6 * * *";
     public string RefreshRequestedChampionSectionsCron { get; set; } = "* * * * *";
     // Lightweight roster-backed snapshots run independently so a heavy matchup timeout cannot stale pro surfaces.
     public string RefreshProAnalyticsCron { get; set; } = "20 * * * *";
     // Independent from the champion precompute job, which may run long or fail on matchup aggregation.
-    public string RefreshBuildResourceAnalyticsCron { get; set; } = "40 * * * *";
+    public string RefreshBuildResourceAnalyticsCron { get; set; } = "4-59/5 * * * *";
     // Each run is bounded by Analytics:BuildLab:MaxMatchesPerRun; the job itself no-ops while Build Lab is off.
     public string RefreshBuildLabStatsCron { get; set; } = "*/2 * * * *";
     public string RefreshBuildLabBackfillCron { get; set; } = "1-59/2 * * * *";
+    public string CompactBuildLabJournalCron { get; set; } = "* * * * *";
     public string RefreshCoachingFactsCron { get; set; } = "*/2 * * * *";
     public string RefreshCoachingBackfillCron { get; set; } = "1-59/2 * * * *";
     public string RefreshHistoricalAnalyticsCron { get; set; } = "1-59/2 * * * *";
     public string RefreshHistoricalBackfillCron { get; set; } = "*/2 * * * *";
+    public string RefreshHistoricalColumnarCron { get; set; } = "1-59/4 * * * *";
+    public string PublishHistoricalResearchCron { get; set; } = "* * * * *";
     public string ReplayHistoricalArchivesCron { get; set; } = "*/2 * * * *";
     // Public dataset stats: one grouped scan of Matches (~0.2s from shared buffers on prod); the API
     // only ever reads the stored snapshot.
@@ -59,6 +62,7 @@ public class WorkerJobScheduleOptions
     public bool EnableRefreshCoachingFacts { get; set; } = true;
     public bool EnableRefreshHistoricalAnalytics { get; set; } = true;
     public bool EnableRefreshBuildLabBackfill { get; set; } = true;
+    public bool EnableCompactBuildLabJournal { get; set; } = true;
     public bool EnableRefreshCoachingBackfill { get; set; } = true;
     public bool EnableRefreshHistoricalBackfill { get; set; } = true;
     public bool EnableReplayHistoricalArchives { get; set; } = true;

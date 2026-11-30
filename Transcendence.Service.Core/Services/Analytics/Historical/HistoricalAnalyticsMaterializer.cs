@@ -16,6 +16,14 @@ public sealed class HistoricalAnalyticsOptions
 {
     public bool Enabled { get; set; } = true;
     public bool ReplayVerifiedArchives { get; set; } = true;
+    public bool ColumnarEnabled { get; set; } = true;
+    public int ColumnarThreads { get; set; } = 1;
+    public int ColumnarMemoryMegabytes { get; set; } = 256;
+    public int ColumnarTempMegabytes { get; set; } = 1024;
+    public int ColumnarMaxChunkMegabytes { get; set; } = 512;
+    public int ColumnarConversionSeconds { get; set; } = 180;
+    public int ColumnarReadSeconds { get; set; } = 30;
+    public int ColumnarDiscoveryPageSize { get; set; } = 20;
     public int MatchBatchSize { get; set; } = 25;
     public int MaxMatchesPerRun { get; set; } = 500;
     public int MaxRunSeconds { get; set; } = 120;
@@ -45,7 +53,7 @@ public sealed class HistoricalAnalyticsOptions
 
 public sealed class HistoricalAnalyticsMaterializer(TranscendenceContext db,
     IOptions<HistoricalAnalyticsOptions> options, HistoricalArchiveReplay archives, ILogger<HistoricalAnalyticsMaterializer> logger,
-    HistoricalAnalyticsTelemetry? telemetry = null, IAnalyticsPressureGate? pressure = null)
+    HistoricalAnalyticsTelemetry? telemetry = null, IAnalyticsPressureGate? pressure = null, IStorageMaintenanceSliceGate? storage = null)
 {
     private HistoricalAnalyticsOptions Settings => options.Value;
     internal const int SchemaVersion = HistoricalParticipantFact.CurrentSchemaVersion;
@@ -130,12 +138,14 @@ public sealed class HistoricalAnalyticsMaterializer(TranscendenceContext db,
                 var exhaustedStreams = new HashSet<int>();
                 for (var page = 0; page < Math.Clamp(Settings.MaxDiscoveryPagesPerRun, 1, 200) && completed < max && await WithinBudget(); page++)
                 {
-                    var result = mode == AnalyticsProjectionMode.Incremental
-                        ? await MaterializeIncrementalBatchAsync(Math.Min(batchSize, max - completed), token, exhaustedStreams)
-                        : await MaterializeBackfillBatchAsync(Math.Min(batchSize, max - completed), token, exhaustedStreams);
+                    var result = await StorageMaintenanceSlices.RunAsync(storage, mode == AnalyticsProjectionMode.Incremental ? "historical-incremental" : "historical-backfill",
+                        slice => mode == AnalyticsProjectionMode.Incremental
+                            ? MaterializeIncrementalBatchAsync(Math.Min(batchSize, max - completed), slice, exhaustedStreams)
+                            : MaterializeBackfillBatchAsync(Math.Min(batchSize, max - completed), slice, exhaustedStreams), token);
                     completed += result.Count;
                     if (mode == AnalyticsProjectionMode.Backfill && page == 0 && await WithinBudget())
-                        await ReconcileAsync(Math.Clamp(Settings.VerifyMatchesPerRun, 0, 100), token);
+                        await StorageMaintenanceSlices.RunAsync(storage, "historical-reconcile",
+                            slice => ReconcileAsync(Math.Clamp(Settings.VerifyMatchesPerRun, 0, 100), slice), token);
                     if (result.Stream < 0) break;
                     if (result.Exhausted) exhaustedStreams.Add(result.Stream);
                     if (delay > 0 && result.Count > 0)
@@ -148,6 +158,13 @@ public sealed class HistoricalAnalyticsMaterializer(TranscendenceContext db,
         {
             logger.LogInformation("Historical analytics {Mode} time budget elapsed; committed batches are preserved.", mode);
             success = true;
+        }
+        catch (StorageMaintenanceDeferredException)
+        {
+            deferred = true;
+            success = true;
+            db.ChangeTracker.Clear();
+            logger.LogInformation("Historical analytics {Mode} yielded to storage maintenance; committed slices are preserved.", mode);
         }
         finally
         {

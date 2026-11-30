@@ -4,9 +4,11 @@ using System.Data.Common;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
+using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
@@ -15,11 +17,12 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// Generation promotion is handled by the refresher; this job only resolves the active patch and
 /// applies bootstrap/no-op policy.
 /// </summary>
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork(SliceManaged = true)]
 public sealed class RefreshBuildResourceAnalyticsJob(
     TranscendenceContext db,
     IBuildResourceSnapshotRefresher refresher,
-    ILogger<RefreshBuildResourceAnalyticsJob> logger)
+    ILogger<RefreshBuildResourceAnalyticsJob> logger,
+    IOptions<BuildResourceSnapshotOptions>? options = null)
 {
     private const string ExecutionLockResource = "transcendence:build-atlas-refresh";
 
@@ -48,6 +51,15 @@ public sealed class RefreshBuildResourceAnalyticsJob(
 
         try
         {
+            if (!onlyIfMissing && !forceFullRebuild && options is not null)
+            {
+                var cutoff = DateTime.UtcNow.AddMinutes(-Math.Clamp(options.Value.IdleScanIntervalMinutes, 1, 60));
+                var idle = await db.BuildResourceSnapshots.AsNoTracking().AnyAsync(snapshot =>
+                    snapshot.Patch == patch && snapshot.IsActive && snapshot.Status == BuildResourceSnapshotStatus.Ready &&
+                    snapshot.LastScanCompletedAtUtc >= cutoff, ct);
+                if (idle && !await db.BuildResourceSnapshots.AsNoTracking().AnyAsync(snapshot =>
+                        snapshot.Patch == patch && snapshot.Status == BuildResourceSnapshotStatus.Building, ct)) return;
+            }
             if (onlyIfMissing)
             {
                 var ready = await db.BuildResourceSnapshots.AsNoTracking().AnyAsync(snapshot =>
@@ -66,11 +78,12 @@ public sealed class RefreshBuildResourceAnalyticsJob(
             var stopwatch = Stopwatch.StartNew();
             var result = await refresher.RefreshAsync(patch, forceFullRebuild, ct);
             logger.LogInformation(
-                "Build Atlas refresh patch {Patch} completed in {ElapsedMs}ms: snapshot={SnapshotId}, full={Full}, newMatches={Matches}, resourceRows={ResourceRows}, populationRows={PopulationRows}.",
+                "Build Atlas refresh patch {Patch} completed in {ElapsedMs}ms: snapshot={SnapshotId}, full={Full}, deferred={Deferred}, newMatches={Matches}, resourceRows={ResourceRows}, populationRows={PopulationRows}.",
                 patch,
                 stopwatch.ElapsedMilliseconds,
                 result.SnapshotId,
                 result.FullRebuild,
+                result.Deferred,
                 result.ProcessedMatchCount,
                 result.ResourceRows,
                 result.PopulationRows);

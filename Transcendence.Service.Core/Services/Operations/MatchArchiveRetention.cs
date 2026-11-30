@@ -21,6 +21,11 @@ public sealed class MatchArchiveTelemetry : IDisposable
     private readonly Meter meter = new(MeterName);
     private readonly Counter<long> pruned;
     private readonly Counter<long> failures;
+    private readonly Counter<long> sliceDeferrals;
+    private readonly Histogram<double> sliceDuration;
+    private readonly Histogram<double> priorityWait;
+    private readonly Counter<long> priorityDeferrals;
+    private long priorityNotBeforeTicks;
     private double lastRun;
     private double pendingAge;
     private long pending;
@@ -29,6 +34,10 @@ public sealed class MatchArchiveTelemetry : IDisposable
     {
         pruned = meter.CreateCounter<long>("match_archive.pruned", "{match}");
         failures = meter.CreateCounter<long>("match_archive.failures", "{run}");
+        sliceDeferrals = meter.CreateCounter<long>("match_archive.storage_slice_deferred");
+        sliceDuration = meter.CreateHistogram<double>("match_archive.storage_slice_duration", "s");
+        priorityWait = meter.CreateHistogram<double>("match_archive.priority_wait", "s");
+        priorityDeferrals = meter.CreateCounter<long>("match_archive.priority_deferred");
         meter.CreateObservableGauge("match_archive.last_run", () => Volatile.Read(ref lastRun), "s");
         meter.CreateObservableGauge("match_archive.pending", () => Interlocked.Read(ref pending), "{match}");
         meter.CreateObservableGauge("match_archive.pending_age", () => Volatile.Read(ref pendingAge), "s");
@@ -46,6 +55,21 @@ public sealed class MatchArchiveTelemetry : IDisposable
     public void Failed() => failures.Add(1);
     public void Tick() => Volatile.Write(ref lastRun, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     public void AwaitingAdoption(bool required) => Interlocked.Exchange(ref adoptionRequired, required ? 1 : 0);
+    public void StorageSliceDeferred(string workload) => sliceDeferrals.Add(1, new KeyValuePair<string, object?>("workload", workload),
+        new KeyValuePair<string, object?>("reason", "exclusive"));
+    public void StorageSliceCompleted(string workload, bool expired, double seconds)
+    {
+        sliceDuration.Record(seconds, new KeyValuePair<string, object?>("workload", workload));
+        if (expired) sliceDeferrals.Add(1, new KeyValuePair<string, object?>("workload", workload),
+            new KeyValuePair<string, object?>("reason", "deadline"));
+    }
+    public bool PriorityReady() => DateTime.UtcNow.Ticks >= Interlocked.Read(ref priorityNotBeforeTicks);
+    public void ObservePriority(double seconds, bool acquired)
+    {
+        priorityWait.Record(seconds, new KeyValuePair<string, object?>("acquired", acquired));
+        if (!acquired) priorityDeferrals.Add(1);
+    }
+    public void YieldPriority(TimeSpan delay) => Interlocked.Exchange(ref priorityNotBeforeTicks, DateTime.UtcNow.Add(delay).Ticks);
     public void Dispose() => meter.Dispose();
 }
 
@@ -59,14 +83,19 @@ internal static class ArchiveMaintenanceLease
         try
         {
             var started = Stopwatch.StartNew();
-            do
+            while (true)
             {
+                ct.ThrowIfCancellationRequested();
                 var storage = TryFile(Path.Combine(directory, "run.lock"), FileShare.None);
                 if (storage is not null) return new ExclusiveLease(storage, priority);
-                await Task.Delay(250, ct);
-            } while (started.Elapsed < wait);
-            priority.Dispose();
-            return null;
+                var remaining = wait - started.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    priority.Dispose();
+                    return null;
+                }
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(250) ? remaining : TimeSpan.FromMilliseconds(250), ct);
+            }
         }
         catch { priority.Dispose(); throw; }
     }
@@ -116,20 +145,28 @@ public sealed class MatchArchiveRetention(
     {
         if (!Settings.Enabled) return;
         telemetry.Tick();
+        if (!telemetry.PriorityReady()) return;
+        var reservation = Stopwatch.StartNew();
         using var maintenance = await ArchiveMaintenanceLease.AcquireExclusiveAsync(Settings.MaintenanceDirectory,
-            TimeSpan.FromSeconds(Math.Clamp(Settings.MaxRunSeconds, 1, 3600)), ct);
+            TimeSpan.FromSeconds(Math.Clamp(Settings.PriorityWaitSeconds, 1, 180)), ct);
+        telemetry.ObservePriority(reservation.Elapsed.TotalSeconds, maintenance is not null);
         if (maintenance is null)
         {
+            telemetry.YieldPriority(TimeSpan.FromSeconds(Math.Clamp(Settings.PriorityRetryDelaySeconds, 0, 600)));
             logger.LogInformation("Match archival deferred while storage maintenance owns the gate.");
             return;
         }
-        destination.Verify(Settings.Directory);
         try
         {
-            await db.Database.OpenConnectionAsync(ct);
-            await RunConnectedAsync(ct);
+            destination.Verify(Settings.Directory);
+            try
+            {
+                await db.Database.OpenConnectionAsync(ct);
+                await RunConnectedAsync(ct);
+            }
+            finally { await db.Database.CloseConnectionAsync(); }
         }
-        finally { await db.Database.CloseConnectionAsync(); }
+        finally { telemetry.YieldPriority(TimeSpan.FromSeconds(Math.Clamp(Settings.PriorityRetryDelaySeconds, 0, 600))); }
     }
 
     private async Task RunConnectedAsync(CancellationToken ct)

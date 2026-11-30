@@ -10,6 +10,7 @@ public sealed class HistoricalAnalyticsTelemetry : IDisposable
     private readonly Counter<long> matches;
     private readonly Counter<long> repairs;
     private readonly Counter<long> replays;
+    private readonly Counter<long> columnar;
     private readonly Counter<long> failures;
     private readonly Histogram<double> duration;
     private readonly Counter<long> modeMatches;
@@ -26,6 +27,7 @@ public sealed class HistoricalAnalyticsTelemetry : IDisposable
         matches = meter.CreateCounter<long>("historical_analytics.matches", "{match}");
         repairs = meter.CreateCounter<long>("historical_analytics.repairs", "{match}");
         replays = meter.CreateCounter<long>("historical_analytics.archive_replays", "{chunk}");
+        columnar = meter.CreateCounter<long>("historical_analytics.columnar", "{chunk}");
         failures = meter.CreateCounter<long>("historical_analytics.failures", "{run}");
         duration = meter.CreateHistogram<double>("historical_analytics.run.duration", "s");
         modeMatches = meter.CreateCounter<long>("historical_analytics.mode.matches", "{match}");
@@ -49,6 +51,7 @@ public sealed class HistoricalAnalyticsTelemetry : IDisposable
     }
     public void Repair(int count, string source) { if (count > 0) repairs.Add(count, new KeyValuePair<string, object?>("source", source)); }
     public void Replay(string outcome) => replays.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
+    public void Columnar(string outcome) => columnar.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
     public void Run(double elapsed, bool success, AnalyticsProjectionMode mode, bool deferred)
     {
         duration.Record(elapsed);

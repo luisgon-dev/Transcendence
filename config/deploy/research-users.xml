@@ -1,0 +1,31 @@
+<clickhouse>
+  <profiles>
+    <research_limits>
+      <max_threads>2</max_threads>
+      <max_execution_time>12</max_execution_time>
+      <max_memory_usage>268435456</max_memory_usage>
+      <output_format_json_quote_64bit_integers>0</output_format_json_quote_64bit_integers>
+    </research_limits>
+    <research_readonly>
+      <profile>research_limits</profile>
+      <readonly>1</readonly>
+    </research_readonly>
+  </profiles>
+  <users>
+    <research_reader>
+      <password hide_in_preprocessed="true" from_env="RESEARCH_READER_PASSWORD"/>
+      <networks><ip>::/0</ip></networks>
+      <profile>research_readonly</profile>
+      <grants><query>GRANT SELECT ON research.slices_v1</query></grants>
+    </research_reader>
+    <research_publisher>
+      <password hide_in_preprocessed="true" from_env="RESEARCH_PUBLISHER_PASSWORD"/>
+      <networks><ip>::/0</ip></networks>
+      <profile>research_limits</profile>
+      <grants>
+        <query>GRANT SELECT(partition, rows, database, table, active) ON system.parts</query>
+        <query>GRANT SELECT, INSERT, ALTER DELETE ON research.*</query>
+      </grants>
+    </research_publisher>
+  </users>
+</clickhouse>

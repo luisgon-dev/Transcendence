@@ -9,6 +9,7 @@ const affected = path => Object.keys(inputs).filter(component => inputs[componen
 test("shared build inputs trigger their consuming images", () => {
   assert.deepEqual(affected("packages/web-routes/src/index.js"), ["web", "perf"]);
   assert.deepEqual(affected("packages/api-client/src/index.ts"), ["web"]);
+  assert.deepEqual(affected("Transcendence.Analytics.Columnar/ColumnarDuckDb.cs"), ["service"]);
   assert.deepEqual(affected("Directory.Build.props"), ["webapi", "service"]);
   assert.deepEqual(affected("scripts/ci/backend-runtime-smoke.sh"), ["webapi", "service"]);
   assert.deepEqual(affected(".npmrc"), ["web"]);

@@ -100,6 +100,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IBuildResourceSnapshotRefresher, BuildResourceSnapshotRefresher>();
         services.AddScoped<IBuildLabService, BuildLabService>();
         services.AddScoped<IBuildLabStatsRefresher, BuildLabStatsRefresher>();
+        services.AddScoped<BuildLabJournalCompactor>();
         services.AddScoped<IChampionSynergyService, ChampionSynergyService>();
         services.AddScoped<IPrecomputedAnalyticsRefresher, PrecomputedAnalyticsRefresher>();
         // Read-side display metadata for the static-content endpoints. Registered
@@ -153,6 +154,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IMatchArchiveDestination, NetworkMatchArchiveDestination>();
         services.AddSingleton<MatchArchiveTelemetry>();
         services.AddSingleton<StorageMaintenanceFilter>();
+        services.AddSingleton<IStorageMaintenanceSliceGate, StorageMaintenanceSliceGate>();
         services.AddScoped<MatchArchiveRetention>();
         services.AddScoped<ArchiveMatchesJob>();
         services.AddScoped<ISummonerBootstrapService, SummonerBootstrapService>();
@@ -169,6 +171,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<RefreshProAnalyticsJob>();
         services.AddScoped<RefreshBuildResourceAnalyticsJob>();
         services.AddScoped<RefreshBuildLabStatsJob>();
+        services.AddScoped<CompactBuildLabJournalJob>();
         // The dataset-stats refresher scans Matches, so only the worker can resolve it; the API only
         // reads the stored snapshot through IDatasetStatsService.
         services.AddScoped<IDatasetStatsRefresher, DatasetStatsRefresher>();

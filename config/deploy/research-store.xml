@@ -1,0 +1,26 @@
+<clickhouse>
+  <logger><level>warning</level><size>10M</size><count>3</count></logger>
+  <max_server_memory_usage>1400000000</max_server_memory_usage>
+  <mark_cache_size>67108864</mark_cache_size>
+  <uncompressed_cache_size>33554432</uncompressed_cache_size>
+  <max_thread_pool_size>256</max_thread_pool_size>
+  <background_schedule_pool_size>8</background_schedule_pool_size>
+  <background_buffer_flush_schedule_pool_size>2</background_buffer_flush_schedule_pool_size>
+  <background_message_broker_schedule_pool_size>2</background_message_broker_schedule_pool_size>
+  <background_distributed_schedule_pool_size>2</background_distributed_schedule_pool_size>
+  <prometheus>
+    <endpoint>/metrics</endpoint>
+    <port>9363</port>
+    <metrics>true</metrics>
+    <events>true</events>
+    <asynchronous_metrics>true</asynchronous_metrics>
+  </prometheus>
+  <metric_log remove="1"/>
+  <asynchronous_metric_log remove="1"/>
+  <trace_log remove="1"/>
+  <text_log remove="1"/>
+  <query_thread_log remove="1"/>
+  <processors_profile_log remove="1"/>
+  <query_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></query_log>
+  <part_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></part_log>
+</clickhouse>

@@ -17,4 +17,5 @@ public sealed record BuildLabRefreshResult(
     long Backlog,
     DateTime? BacklogSampledAtUtc = null,
     bool PressureDeferred = false,
-    bool BatchTimeoutDeferred = false);
+    bool BatchTimeoutDeferred = false,
+    bool StorageDeferred = false);

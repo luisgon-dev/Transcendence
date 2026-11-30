@@ -9,7 +9,7 @@
       "rules": [
         {
           "uid": "trn-coaching-stale",
-          "title": "Coaching refresh stale",
+          "title": "Coaching incremental refresh stale",
           "condition": "B",
           "for": "10m",
           "noDataState": "OK",
@@ -25,7 +25,7 @@
               "model": {
                 "refId": "A",
                 "editorMode": "code",
-                "expr": "time() - max_over_time(transcendence_coaching_last_success_unixtime_seconds{job=\"transcendence-worker\"}[24h]) and max_over_time(transcendence_coaching_last_success_unixtime_seconds{job=\"transcendence-worker\"}[24h]) > 0",
+                "expr": "time() - max_over_time(transcendence_analytics_projection_last_success_seconds{job=\"transcendence-worker\",projection=\"coaching\",mode=\"incremental\"}[24h]) and max_over_time(transcendence_analytics_projection_last_success_seconds{job=\"transcendence-worker\",projection=\"coaching\",mode=\"incremental\"}[24h]) > 0",
                 "instant": true,
                 "range": false,
                 "intervalMs": 1000,
@@ -60,8 +60,8 @@
             "severity": "warning"
           },
           "annotations": {
-            "summary": "Coaching refresh stale",
-            "description": "No successful coaching materialization for one hour. Inspect maintenance deferral, command deadlines, WAL and worker queues."
+            "summary": "Coaching incremental refresh stale",
+            "description": "No successful coaching incremental run for one hour. Inspect pressure, maintenance deferral and the analytics-incremental lane; archive/backfill success cannot satisfy this rule."
           },
           "notification_settings": {
             "receiver": "transcendence-discord",
@@ -73,7 +73,7 @@
         },
         {
           "uid": "trn-historical-stale",
-          "title": "Historical refresh stale",
+          "title": "Historical incremental refresh stale",
           "condition": "B",
           "for": "10m",
           "noDataState": "OK",
@@ -89,7 +89,7 @@
               "model": {
                 "refId": "A",
                 "editorMode": "code",
-                "expr": "time() - max_over_time(historical_analytics_last_success_seconds{job=\"transcendence-worker\"}[24h]) and max_over_time(historical_analytics_last_success_seconds{job=\"transcendence-worker\"}[24h]) > 0",
+                "expr": "time() - max_over_time(historical_analytics_mode_last_success_seconds{job=\"transcendence-worker\",mode=\"incremental\"}[24h]) and max_over_time(historical_analytics_mode_last_success_seconds{job=\"transcendence-worker\",mode=\"incremental\"}[24h]) > 0",
                 "instant": true,
                 "range": false,
                 "intervalMs": 1000,
@@ -124,8 +124,8 @@
             "severity": "warning"
           },
           "annotations": {
-            "summary": "Historical refresh stale",
-            "description": "No successful historical materialization for one hour. Inspect storage maintenance deferral and the analytics-batch lane."
+            "summary": "Historical incremental refresh stale",
+            "description": "No successful historical incremental run for one hour. Inspect pressure, maintenance deferral and the analytics-incremental lane; archive/backfill success cannot satisfy this rule."
           },
           "notification_settings": {
             "receiver": "transcendence-discord",
@@ -318,6 +318,70 @@
           "annotations": {
             "summary": "Competitive analytics refresh errors",
             "description": "At least two materialization failures in the last hour. Inspect the worker and database evidence before increasing budgets."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        },
+        {
+          "uid": "trn-coaching-priority-age",
+          "title": "Coaching ready priority aging",
+          "condition": "B",
+          "for": "10m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "time() - transcendence_coaching_oldest_ready_priority_seconds{job=\"transcendence-worker\"} and transcendence_coaching_oldest_ready_priority_seconds{job=\"transcendence-worker\"} > 0",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A > 300",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Coaching ready priority aging",
+            "description": "An eligible ready player-refresh coaching ticket has waited over five minutes for ten minutes. Inspect incremental queue, pressure and maintenance before increasing concurrency."
           },
           "notification_settings": {
             "receiver": "transcendence-discord",

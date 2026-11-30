@@ -200,6 +200,33 @@ public class WorkerSchedulingPolicyTests
         policy.KnownJobIds.Should().Contain(WorkerRecurringJobPolicy.RefreshDatasetStatsJobId);
     }
 
+    [Fact]
+    public void Analytics_projection_modes_are_independently_scheduled_and_can_be_paused()
+    {
+        var policy = CreatePolicyWithDevelopmentOverrides(new WorkerSchedulingProfileDefinition());
+        var schedule = new WorkerJobScheduleOptions();
+        var descriptors = policy.BuildDescriptors(schedule);
+        var ids = new[]
+        {
+            WorkerRecurringJobPolicy.RefreshCoachingFactsJobId,
+            WorkerRecurringJobPolicy.RefreshCoachingBackfillJobId,
+            WorkerRecurringJobPolicy.RefreshHistoricalAnalyticsJobId,
+            WorkerRecurringJobPolicy.RefreshHistoricalBackfillJobId,
+            WorkerRecurringJobPolicy.ReplayHistoricalArchivesJobId,
+            WorkerRecurringJobPolicy.RefreshBuildLabStatsJobId,
+            WorkerRecurringJobPolicy.RefreshBuildLabBackfillJobId
+        };
+        descriptors.Where(x => ids.Contains(x.JobId)).Should().HaveCount(ids.Length)
+            .And.OnlyContain(x => x.IsEnabled);
+        schedule.EnableRefreshCoachingBackfill = false;
+        schedule.EnableReplayHistoricalArchives = false;
+        descriptors = policy.BuildDescriptors(schedule);
+        descriptors.Single(x => x.JobId == WorkerRecurringJobPolicy.RefreshCoachingBackfillJobId).IsEnabled.Should().BeFalse();
+        descriptors.Single(x => x.JobId == WorkerRecurringJobPolicy.RefreshCoachingFactsJobId).IsEnabled.Should().BeTrue();
+        descriptors.Single(x => x.JobId == WorkerRecurringJobPolicy.ReplayHistoricalArchivesJobId).IsEnabled.Should().BeFalse();
+        descriptors.Single(x => x.JobId == WorkerRecurringJobPolicy.RefreshHistoricalAnalyticsJobId).IsEnabled.Should().BeTrue();
+    }
+
     private static WorkerRecurringJobPolicy CreatePolicyWithDevelopmentOverrides(
         WorkerSchedulingProfileDefinition developmentProfile) =>
         new(Options.Create(new WorkerSchedulingProfileOptions

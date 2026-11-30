@@ -1,4 +1,5 @@
 using Hangfire;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Historical;
 using Transcendence.Service.Core.Services.Operations;
 
@@ -9,6 +10,15 @@ namespace Transcendence.Service.Core.Services.Jobs;
 [StorageMaintenanceWork]
 public sealed class RefreshHistoricalAnalyticsJob(HistoricalAnalyticsMaterializer materializer)
 {
-    [Queue(HangfireQueues.AnalyticsBatch)]
-    public Task ExecuteAsync(CancellationToken ct) => materializer.RunAsync(ct);
+    [Queue(HangfireQueues.AnalyticsIncremental)]
+    [CoalesceAnalyticsRun]
+    public Task ExecuteAsync(CancellationToken ct) => materializer.RunAsync(AnalyticsProjectionMode.Incremental, ct);
+
+    [Queue(HangfireQueues.AnalyticsBackfill)]
+    [CoalesceAnalyticsRun]
+    public Task ExecuteBackfillAsync(CancellationToken ct) => materializer.RunAsync(AnalyticsProjectionMode.Backfill, ct);
+
+    [Queue(HangfireQueues.AnalyticsArchiveReplay)]
+    [CoalesceAnalyticsRun]
+    public Task ExecuteArchiveAsync(CancellationToken ct) => materializer.RunAsync(AnalyticsProjectionMode.Archive, ct);
 }

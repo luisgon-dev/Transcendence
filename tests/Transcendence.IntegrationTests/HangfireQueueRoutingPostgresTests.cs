@@ -67,6 +67,23 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
             .Should().Equal(new Dictionary<string, long> { ["maintenance"] = 2 });
     }
 
+    [Fact]
+    public void Analytics_ticks_coalesce_until_their_mode_reaches_a_terminal_state()
+    {
+        var storage = CreateStorage();
+        var client = new BackgroundJobClient(storage);
+        var incremental = Job.FromExpression<RefreshCoachingFactsJob>(job => job.ExecuteAsync(CancellationToken.None));
+        var backfill = Job.FromExpression<RefreshCoachingFactsJob>(job => job.ExecuteBackfillAsync(CancellationToken.None));
+        var first = client.Create(incremental, new EnqueuedState(HangfireQueues.AnalyticsIncremental));
+        first.Should().NotBeNullOrEmpty();
+        client.Create(incremental, new EnqueuedState(HangfireQueues.AnalyticsIncremental)).Should().BeNull();
+        client.Create(backfill, new EnqueuedState(HangfireQueues.AnalyticsBackfill)).Should().NotBeNullOrEmpty();
+        client.Create(backfill, new EnqueuedState(HangfireQueues.AnalyticsBackfill)).Should().BeNull();
+        client.ChangeState(first!, new DeletedState(), EnqueuedState.StateName).Should().BeTrue();
+        client.Create(incremental, new EnqueuedState(HangfireQueues.AnalyticsIncremental)).Should().NotBeNullOrEmpty();
+        storage.GetMonitoringApi().Queues().Single(q => q.Name == HangfireQueues.AnalyticsBackfill).Length.Should().Be(1);
+    }
+
     // Each test gets its own schema so jobs from one never count toward another's queues.
     private PostgreSqlStorage CreateStorage()
     {

@@ -27,7 +27,9 @@ public class AnalyticsLaneIsolationTests
     [InlineData(typeof(RefreshBuildResourceAnalyticsJob), HangfireQueues.AnalyticsBatch)]
     [InlineData(typeof(WarmDefaultChampionProfilesJob), HangfireQueues.AnalyticsWarm)]
     [InlineData(typeof(RefreshDatasetStatsJob), HangfireQueues.AnalyticsWarm)]
-    [InlineData(typeof(RefreshBuildLabStatsJob), HangfireQueues.AnalyticsBatch)]
+    [InlineData(typeof(RefreshBuildLabStatsJob), HangfireQueues.AnalyticsBuildLab)]
+    [InlineData(typeof(RefreshCoachingFactsJob), HangfireQueues.AnalyticsIncremental)]
+    [InlineData(typeof(RefreshHistoricalAnalyticsJob), HangfireQueues.AnalyticsIncremental)]
     [InlineData(typeof(RefreshChampionSynergyFactsJob), HangfireQueues.AnalyticsBatch)]
     [InlineData(typeof(RefreshLeaderboardsJob), HangfireQueues.AnalyticsWarm)]
     public void AnalyticsJob_RunsOnItsReservedLane(Type jobType, string expectedQueue)
@@ -40,5 +42,18 @@ public class AnalyticsLaneIsolationTests
             $"{jobType.Name}.ExecuteAsync must carry [Queue(AnalyticsWarm)] so it runs on the dedicated, " +
             "rate-limit-free analytics pool and never queues behind Riot-throttled jobs");
         queue!.Queue.Should().Be(expectedQueue);
+    }
+
+    [Theory]
+    [InlineData(typeof(RefreshCoachingFactsJob), nameof(RefreshCoachingFactsJob.ExecuteBackfillAsync), HangfireQueues.AnalyticsBackfill)]
+    [InlineData(typeof(RefreshHistoricalAnalyticsJob), nameof(RefreshHistoricalAnalyticsJob.ExecuteBackfillAsync), HangfireQueues.AnalyticsBackfill)]
+    [InlineData(typeof(RefreshHistoricalAnalyticsJob), nameof(RefreshHistoricalAnalyticsJob.ExecuteArchiveAsync), HangfireQueues.AnalyticsArchiveReplay)]
+    [InlineData(typeof(RefreshBuildLabStatsJob), nameof(RefreshBuildLabStatsJob.ExecuteBackfillAsync), HangfireQueues.AnalyticsBuildLab)]
+    public void DiscretionaryAnalyticsModes_HaveReservedLanesAndCoalescing(Type jobType, string method, string expectedQueue)
+    {
+        var execute = jobType.GetMethod(method)!;
+        execute.GetCustomAttribute<QueueAttribute>()!.Queue.Should().Be(expectedQueue);
+        execute.GetCustomAttribute<CoalesceAnalyticsRunAttribute>().Should().NotBeNull();
+        jobType.GetCustomAttribute<StorageMaintenanceWorkAttribute>().Should().NotBeNull();
     }
 }

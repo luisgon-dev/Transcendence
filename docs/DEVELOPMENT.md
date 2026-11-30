@@ -2,7 +2,7 @@
 
 ## Competitive intelligence configuration
 
-The new pipeline runs on the existing analytics-batch queue. `Jobs:Schedule:RefreshCoachingFactsCron` and `Jobs:Schedule:RefreshHistoricalAnalyticsCron` stagger incremental refreshes every five minutes; their corresponding `EnableRefresh*` controls allow explicit operational deferral. `Analytics:Coaching` and `Analytics:Historical` bind independent batching, command-timeout, WAL and elapsed-time budgets from `config/backend.shared.json`.
+Competitive intelligence uses isolated incremental, backfill, archive-replay, and Build Lab queues. Existing heavyweight aggregation remains on `analytics-batch`. See [analytics throughput](ANALYTICS-THROUGHPUT.md) for schedules, limits, online indexes, pressure feedback, rollout and acceptance measurements.
 
 `COACHING_TIMELINE_ENABLED` maps to `Jobs:TimelineIngestion:CaptureCoachingTimeline`; `ANALYTICS_COVERAGE_SAMPLING_ENABLED` maps to `Jobs:ChampionAnalyticsIngestion:CoverageAwareSamplingEnabled`. Both default to true in Compose. `MATCH_ARCHIVE_REQUIRE_HISTORICAL_FACTS` and `MATCH_ARCHIVE_REQUIRE_COACHING_FACTS` default to true in Compose and retain verified raw sources until the associated compact facts are committed. Do not disable them to bypass missing-data or integrity failures.
 
@@ -208,7 +208,7 @@ dotnet ef database update --project Transcendence.Service --startup-project Tran
 Migration policy:
 - Do not hand-author or hand-edit EF migration files.
 - Generate migrations only via EF CLI (for example: `dotnet ef migrations add <Name> --project Transcendence.Service --startup-project Transcendence.Service`).
-- **Hot-table index/DDL is applied out-of-band, not via `database update`** — see the recipe below. CI (the migration-safety check) fails a PR that adds a non-concurrent `CreateIndex` or a defaulted `AddColumn` on `Summoners` / `Matches` / `MatchParticipants` / `MatchParticipantTimelineSnapshots` and points back here.
+- **Hot-table indexes must be generated as concurrent operations** — see the recipe below. CI rejects blocking `CreateIndex` and SQL-defaulted `AddColumn` operations on `Summoners`, `Matches`, `MatchParticipants`, `MatchParticipantTimelineSnapshots`, `MatchTimelineFetchStates`, and `BuildLabOptionStats`.
 
 Automatic migrations on startup (`Database:AutoMigrate`):
 - The **worker host** (`Transcendence.Service`) applies pending migrations on startup when `Database:AutoMigrate` is `true` (set in `config/backend.shared.json`, so it ships baked into the image). Only the worker can — it is the migrations assembly (`MigrationsAssembly("Transcendence.Service")`); the WebAPI host doesn't reference it and so never migrates (it relies on the worker). EF Core 9+ takes a database-wide migration lock, so concurrent worker instances stay safe. This removes the manual post-deploy `dotnet ef database update` step a migration-bearing release used to require (the WebAPI may briefly 500 on a brand-new table during the deploy window until the worker finishes).
@@ -216,50 +216,27 @@ Automatic migrations on startup (`Database:AutoMigrate`):
   exits before starting Hangfire or recurring-job startup. `poll-deploy.sh` runs the newly pulled worker
   image in this mode before replacing any app service, then aborts/quarantines the release on failure.
 - Locally, `dotnet run` with the shared config also auto-migrates your dev DB, so the manual `database update` above is optional; override with `Database:AutoMigrate=false` (user-secrets / `appsettings.Development.json`) if you want manual control. The OpenAPI export host force-disables it (`--Database:AutoMigrate=false`) since it boots against a throwaway connection.
-- **Hot-table index migrations are the exception** — auto-migrate would run them as a blocking `CREATE INDEX`. Apply them via the out-of-band recipe below (create the index concurrently, then record the migration in `__EFMigrationsHistory`) **before** the deploy so the migration is already applied and auto-migrate skips it. The migration-safety CI gate failing your PR is the signal to use the recipe.
+- The release migration phase can apply EF-generated concurrent indexes without blocking normal ingestion writes. Blocking DDL must be redesigned before merging; do not manually mark a migration as applied.
 - **CI applies the full chain to real Postgres.** Because prod auto-migrates on worker startup, a migration that compiles and passes the drift check but fails at *runtime* (PG-specific DDL, ordering, or type error) would crash-loop the worker while the deploy still reports success. The `migration-apply` job (`.github/workflows/ci-web-backend.yml`) spins up an ephemeral `postgres:18` service (the same major as prod and the integration tests) and runs `dotnet ef database update` from an empty database on every PR to surface those failures pre-merge — SQLite/InMemory tests cannot. It applies to an *empty* DB, so data-dependent migration failures still need a seeded follow-up. The `Transcendence.IntegrationTests` tier (see Backend Tests) additionally applies the chain **in-process** against a Testcontainers Postgres 18 and asserts every migration is applied with none pending — catching migration/model drift and PG-runtime faults from within `dotnet test`.
 
 #### Applying index migrations to hot tables
 
-`Summoners` (~4M+ rows), `Matches`, `MatchParticipants`, and `MatchParticipantTimelineSnapshots` (~22.5M rows) are large and continuously written by ingestion. EF's generated `CreateIndex` emits a plain `CREATE INDEX`, which holds a `SHARE` lock for the entire build and blocks ingestion writes for its duration. **Do not** apply such a migration with `dotnet ef database update`.
+Large, continuously written tables cannot tolerate a blocking index build. Configure each new hot-table index in the EF model with `.HasAnnotation("Npgsql:CreatedConcurrently", true)`, then generate the migration using the EF CLI. Do not hand-edit migration files or insert rows into `__EFMigrationsHistory` to bypass migration execution.
 
-**Preferred: build it concurrently inside the migration.** Replace the generated `CreateIndex`/`DropIndex` with
-`migrationBuilder.Sql("CREATE INDEX CONCURRENTLY IF NOT EXISTS ...", suppressTransaction: true)` (and
-`DROP INDEX CONCURRENTLY IF EXISTS` for a replaced index, after the new one is built). The worker's
-pre-deploy migration runs it while the old worker keeps serving, and `DatabaseMigrator` raises the
-command timeout to 30 minutes for migrations, so a long build does not fail the deploy. Examples:
-`AddBuildLabCoveringReadIndex`, `AddRankHistoryLatestIndex`. **Never pre-build the same index by
-hand while its migration may run**: the migration's `IF NOT EXISTS` waits on the in-progress build.
+Generate the upgrade SQL with `dotnet ef migrations script <FromMigration> <ToMigration> --project Transcendence.Service --startup-project Transcendence.Service`. Verify that the provider emits `CREATE INDEX CONCURRENTLY` outside an explicit transaction. The migration-safety lint recognizes the provider annotation on the specific generated index operation; it still rejects ordinary blocking indexes and SQL-defaulted columns on hot tables. The signed release migration phase applies the generated operations, with a 30-minute command timeout. Never pre-build the same index while the migration is running.
 
-**Alternative: split the apply** by hand, when a build must be scheduled around load:
+Monitor active index builds and verify validity after migration completes:
 
-1. Isolate the index in its own migration (don't bundle it with other DDL) so the steps below stay clean.
-2. Read the index name / table / columns from the generated migration's `Up()`.
-3. Build it without a lock, directly in psql. `CONCURRENTLY` cannot run inside a transaction, so run it as a standalone statement:
+```sql
+SELECT pid, phase, blocks_total, blocks_done
+FROM pg_stat_progress_create_index;
 
-   ```sql
-   CREATE INDEX CONCURRENTLY IF NOT EXISTS "IX_Summoners_Region_UpdatedAt"
-     ON "Summoners" ("PlatformRegion", "UpdatedAt");
-   ```
+SELECT indexrelid::regclass AS index, indisvalid, indisready
+FROM pg_index
+WHERE indrelid = '"Matches"'::regclass;
+```
 
-4. Verify the build succeeded — a failed concurrent build leaves an INVALID index that serves nothing and must be dropped and rebuilt:
-
-   ```sql
-   SELECT indexrelid::regclass AS index, indisvalid
-   FROM pg_index WHERE indrelid = '"Summoners"'::regclass;
-   -- indisvalid must be 't'. If 'f':  DROP INDEX CONCURRENTLY "<name>";  then redo step 3.
-   ```
-
-5. Record the migration as applied so EF treats it as done and never emits the locking `CREATE INDEX`:
-
-   ```sql
-   INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
-   VALUES ('20260612055024_AddSummonerRegionUpdatedAtIndex', '10.0.2');
-   ```
-
-   Use the migration's full id (`<timestamp>_<Name>`) and the EF Core product version from the migration's `.Designer.cs` `ProductVersion` annotation. Afterward, `dotnet ef migrations has-pending-model-changes` must report no drift.
-
-Prod precedent: `IX_Summoners_Region_UpdatedAt` was applied exactly this way — see the note on the `HasIndex(PlatformRegion, UpdatedAt)` call in `Transcendence.Data/TranscendenceContext.cs`.
+A failed concurrent build can leave an invalid index. Quarantine the release and investigate the catalog and migration state before retrying through the release controller; never mark the migration as applied manually.
 
 #### Troubleshooting: `MSB3552` / `CS2001` on `**/*.cs` or `**/*.resx`
 
@@ -670,6 +647,7 @@ Host-level concurrency is configurable without rebuilding:
 - `Jobs:Hangfire:Workers:Main` (default `8`)
 - `Jobs:Hangfire:Workers:Analytics` (default `1`)
 - `Jobs:Hangfire:Workers:Batch` (default `1`)
+- `Jobs:Hangfire:Workers:Incremental`, `Backfill`, `ArchiveReplay`, and `BuildLab` (each defaults to `1`, bounded to `1–4`)
 - `Jobs:Hangfire:Workers:Timeline` (default `2`)
 - `Jobs:Hangfire:Workers:Discovery` (default `2`)
 - `Jobs:Hangfire:Workers:History` (default `1`)
@@ -768,17 +746,7 @@ ingestion capture and stamp v2 at all — so the flip is the start of the backfi
 it. Enable it only with disk headroom confirmed, and read "Enabling Build Lab on an existing corpus"
 below first: the flip costs a multi-day, rate-gated re-ingestion of the retained corpus.
 
-`refresh-build-lab-stats` (`RefreshBuildLabStatsJob`, `analytics-batch` lane) counts newly eligible
-matches every 15 minutes (`Jobs:Schedule:RefreshBuildLabStatsCron`, default `*/15 * * * *`;
-`Jobs:Schedule:EnableRefreshBuildLabStats`, default `true`). It is registered regardless of the feature
-flag and no-ops while `Analytics:BuildLab:Enabled` is false. A PostgreSQL session advisory lock
-(`transcendence:build-lab-refresh`) keeps a manual trigger from overlapping the recurring run. Each
-batch commits its counts and its `BuildLabProcessedMatches` ledger rows in one transaction, so a crash
-or redeploy mid-run loses nothing and double counts nothing; the next run resumes where it stopped.
-Each upsert statement contains at most 500 option rows, while all chunks still commit atomically
-with the match ledger and coverage. Overlapping triggers skip through the session advisory lock
-instead of blocking on a second Hangfire mutex. Retention uses coverage/the indexed match ledger
-to discover old patches without scanning every option row.
+`refresh-build-lab-stats` and `refresh-build-lab-backfill` (`RefreshBuildLabStatsJob`, `analytics-build-lab` lane) stagger incremental and historical ticks every two minutes. Each mode is independently coalesced; jobs no-op while `Analytics:BuildLab:Enabled` is false. A PostgreSQL session advisory lock (`transcendence:build-lab-refresh`) protects overlapping triggers. The claim ledger, staged aggregate merge, coverage and scan checkpoint commit atomically; a failed batch preserves its previous cursor and contributes nothing. Retention uses coverage/the indexed match ledger to discover old patches without scanning every option row. The expensive exact backlog count is sampled with its timestamp rather than scanned on every tick.
 
 `Analytics:BuildLab` (`BuildLabOptions`, defaults in `config/backend.shared.json`):
 
@@ -792,7 +760,7 @@ to discover old patches without scanning every option row.
 | `CommandTimeoutSeconds` | `60` | Command timeout for the refresh's queries |
 | `MaxRunSeconds` | `120` | Elapsed budget checked between committed batches |
 | `BatchDelayMilliseconds` | `500` | Pause between committed batches |
-| `MaxWalMegabytesPerRun` | `32` | Cluster-wide WAL budget checked between committed batches |
+| `MaxWalMegabytesPerRun` | `128` | Cluster-wide WAL budget checked between committed batches; pressure gate and dynamic batch sizing also apply |
 
 Environment variables Compose supplies:
 
@@ -1187,14 +1155,14 @@ have no automatic purge; choose a retention policy as separate operational harde
 ## Running within a shared HDD budget
 
 Production Compose defaults to worker pools main=8, analytics-warm=1, analytics-batch=1,
- timeline=2, discovery=2, history=1. Override the `WORKER_*_CONCURRENCY` variables in `.env`
+incremental=1, backfill=1, archive-replay=1, Build Lab=1, timeline=2, discovery=2, history=1. Override the `WORKER_*_CONCURRENCY` variables in `.env`
 only after measuring full page response time, I/O pressure, WAL rate, and freshness.
 Discovery stops producing at 300 queued jobs (starts reducing at 100); timeline backfill stops
 at 250 (reduces at 100). Existing queued work drains normally. Interactive refresh queues retain
 priority in the main pool; reduced historical/discovery throughput is deliberate.
 
-Build Lab defaults to 25 matches per transaction, 500 matches/120 seconds/32 MiB of **cluster-wide**
-WAL per run, with 500 ms pacing and a 60-second statement timeout. Time/WAL checks happen between
+Build Lab defaults to 25 matches per incremental transaction, adaptive backfill (25 initial, 100 ceiling), and 500 matches/120 seconds/128 MiB of **cluster-wide**
+WAL per run, with 500 ms pacing and a 60-second statement timeout. Time/WAL and pressure checks happen between
 atomic batches; an in-flight batch can finish beyond the run budget. Expired stats and ledger cleanup
 removes at most 500 rows from each table per run, retaining coverage until the ledger is drained.
 The `BUILD_LAB_*` Compose variables in `.env.example` expose these settings without disabling

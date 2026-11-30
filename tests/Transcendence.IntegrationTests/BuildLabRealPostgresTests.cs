@@ -3,29 +3,27 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using System.Data.Common;
+using System.Diagnostics;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Xunit.Abstractions;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.IntegrationTests;
 
-/// <summary>
-/// Build Lab end to end on the real migrated schema: the refresher's unnest/ON CONFLICT upsert and
-/// ledger insert, then the service reading those rows back. SQLite cannot run either statement, so
-/// this is the only place they execute before prod.
-/// </summary>
 [Collection(PostgresIntegrationCollection.Name)]
-public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture)
+public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output)
 {
     private const int Ahri = 103;
     private const int Zed = 238;
@@ -33,7 +31,7 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
     private const int Malignance = 3118;
 
     [Fact]
-    public async Task Refresh_SplitUpsertsRollBackTogetherWithTheLedger_AndRetryCountsOnce()
+    public async Task Refresh_MergeAndClaimRollBackTogether_AndRetryCountsOnce()
     {
         var patch = await SeedPatchAsync();
         await using (var seed = NewDb())
@@ -43,23 +41,26 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
             await seed.SaveChangesAsync();
         }
 
-        var failure = new FailSecondUpsert();
+        var failure = new MergeObserver(() => throw new InvalidOperationException("Simulated failure after the merge."));
         await using (var failing = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
                          .UseNpgsql(fixture.ConnectionString).AddInterceptors(failure).Options))
         {
             var refresher = new BuildLabStatsRefresher(failing,
-                Options.Create(new BuildLabOptions { Enabled = true, MatchBatchSize = 200,
-                    PatchesToRetain = 50, PriorPatchesToRefresh = 50 }),
+                Options.Create(new BuildLabOptions { Enabled = true, BackfillMatchBatchSize = 200,
+                    BackfillInitialMatchBatchSize = 200,
+                    PatchesToRetain = 50, PriorPatchesToRefresh = 50, MaxDiscoveryPagesPerRun = 200,
+                    BatchDelayMilliseconds = 0, BackfillSweepCooldownSeconds = 0 }),
                 NullLogger<BuildLabStatsRefresher>.Instance);
             await Assert.ThrowsAsync<InvalidOperationException>(() => refresher.RefreshAsync(CancellationToken.None));
         }
 
-        failure.Upserts.Should().Be(2);
+        failure.Upserts.Should().Be(1);
         await using (var check = NewDb())
         {
             (await check.BuildLabOptionStats.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
             (await check.BuildLabProcessedMatches.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
             (await check.BuildLabCoverage.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+            (await check.Set<BuildLabScanCursor>().AnyAsync(row => row.Patch == patch && row.Mode == "Backfill")).Should().BeFalse();
         }
 
         (await RefreshAsync()).MatchesCounted.Should().BeGreaterThanOrEqualTo(200);
@@ -68,7 +69,7 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
         (await verified.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(200);
     }
 
-    private sealed class FailSecondUpsert : DbCommandInterceptor
+    private sealed class MergeObserver(Action? beforeCoverage = null) : DbCommandInterceptor
     {
         public int Upserts { get; private set; }
 
@@ -76,11 +77,534 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
             DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
             CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.StartsWith("INSERT INTO \"BuildLabOptionStats\"", StringComparison.Ordinal)
-                && ++Upserts == 2)
-                throw new InvalidOperationException("Simulated failure after the first upsert chunk.");
+            if (command.CommandText.StartsWith("INSERT INTO \"BuildLabOptionStats\"", StringComparison.Ordinal))
+                Upserts++;
+            if (command.CommandText.StartsWith("INSERT INTO \"BuildLabCoverage\"", StringComparison.Ordinal))
+                beforeCoverage?.Invoke();
             return new(result);
         }
+    }
+
+    [Fact]
+    public async Task Refresh_CancellationAfterMergeRollsBackClaimAndCursor()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using (var seed = NewDb())
+            {
+                AddGame(seed, patch, true, Luden, 0);
+                await seed.SaveChangesAsync();
+            }
+            using var cancellation = new CancellationTokenSource();
+            var observer = new MergeObserver(() =>
+            {
+                cancellation.Cancel();
+                cancellation.Token.ThrowIfCancellationRequested();
+            });
+            await using (var failing = NewDb(observer))
+            {
+                var refresher = new BuildLabStatsRefresher(failing, ScopedOptions(), NullLogger<BuildLabStatsRefresher>.Instance);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, cancellation.Token));
+            }
+            observer.Upserts.Should().Be(1);
+            await using var verified = NewDb();
+            (await verified.BuildLabOptionStats.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+            (await verified.BuildLabProcessedMatches.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+            (await verified.BuildLabCoverage.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+            (await verified.Set<BuildLabScanCursor>().AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+            var retry = new BuildLabStatsRefresher(verified, ScopedOptions(), NullLogger<BuildLabStatsRefresher>.Instance);
+            (await retry.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(1);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_ConcurrentIncrementalAndBackfillClaimEachMatchOnlyOnce()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            const int games = 120;
+            await using (var seed = NewDb())
+            {
+                for (var index = 0; index < games; index++)
+                    AddGame(seed, patch, index % 2 == 0, Luden, 0, timelineSuccessAt: DateTime.UtcNow.AddMinutes(-1));
+                await seed.SaveChangesAsync();
+            }
+            var rendezvous = new DiscoveryRendezvous();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            await using var incrementalDb = NewDb(rendezvous);
+            await using var backfillDb = NewDb(rendezvous);
+            var options = ScopedOptions(batchSize: games, pageSize: 5000);
+            var incremental = new BuildLabStatsRefresher(incrementalDb, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            var backfill = new BuildLabStatsRefresher(backfillDb, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            var results = await Task.WhenAll(
+                incremental.RefreshAsync(AnalyticsProjectionMode.Incremental, timeout.Token),
+                backfill.RefreshAsync(AnalyticsProjectionMode.Backfill, timeout.Token));
+            results.Select(result => result.Patches).Should().AllSatisfy(patches => patches.Should().Equal(patch));
+            results.Sum(result => result.MatchesCounted).Should().Be(games);
+            rendezvous.Participants.Should().BeGreaterThanOrEqualTo(2);
+            await using var verified = NewDb();
+            (await verified.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(games);
+            (await verified.BuildLabCoverage.Where(row => row.Patch == patch).Select(row => row.Matches).ToListAsync())
+                .Should().BeEquivalentTo(new long[] { games, games });
+            var firstItem = await verified.BuildLabOptionStats.SingleAsync(row =>
+                row.Patch == patch && row.ChampionId == Ahri && row.Region == "ALL" &&
+                row.OpponentChampionId == 0 && row.Family == BuildLabFamily.Item && row.Stage == 1);
+            firstItem.Games.Should().Be(games);
+            firstItem.Wins.Should().Be(games / 2);
+            firstItem.TimingSecondsSum.Should().Be(games * 700L);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    private sealed class DiscoveryRendezvous : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int participants;
+        public int Participants => Volatile.Read(ref participants);
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("WITH candidates AS MATERIALIZED", StringComparison.Ordinal))
+            {
+                var arrived = Interlocked.Increment(ref participants);
+                if (arrived == 2)
+                    gate.TrySetResult();
+                if (arrived <= 2)
+                    await gate.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_UsesOneSourceSnapshotAcrossConcurrentTimelineReplacement()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            Guid matchId;
+            await using (var seed = NewDb())
+            {
+                matchId = AddGame(seed, patch, true, Luden, 0).Id;
+                await seed.SaveChangesAsync();
+            }
+            var mutation = new TimelineMutationOnItemRead(async ct =>
+            {
+                await using var writer = NewDb();
+                await using var transaction = await writer.Database.BeginTransactionAsync(ct);
+                await writer.MatchParticipantItemEvents.Where(row => row.MatchId == matchId && row.ItemId == Luden)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.ItemId, Malignance), ct);
+                await writer.MatchParticipantTimelineSnapshots.Where(row => row.MatchId == matchId && row.ParticipantId == 1)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.Gold, 9000), ct);
+                await writer.MatchTimelineFetchStates.Where(row => row.MatchId == matchId)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.SchemaVersion, 3)
+                        .SetProperty(row => row.LastSuccessAtUtc, DateTime.UtcNow), ct);
+                await transaction.CommitAsync(ct);
+            });
+            await using (var db = NewDb(mutation))
+            {
+                var refresher = new BuildLabStatsRefresher(db, ScopedOptions(), NullLogger<BuildLabStatsRefresher>.Instance);
+                (await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(1);
+            }
+            mutation.Mutations.Should().Be(1);
+            await using var check = NewDb();
+            (await check.MatchParticipantItemEvents.AnyAsync(row => row.MatchId == matchId && row.ItemId == Malignance))
+                .Should().BeTrue();
+            (await check.MatchParticipantTimelineSnapshots.SingleAsync(row => row.MatchId == matchId && row.ParticipantId == 1))
+                .Gold.Should().Be(9000);
+            var firstItem = await check.BuildLabOptionStats.SingleAsync(row =>
+                row.Patch == patch && row.ChampionId == Ahri && row.Region == "ALL" &&
+                row.OpponentChampionId == 0 && row.Family == BuildLabFamily.Item && row.Stage == 1);
+            firstItem.ActionKey.Should().Be($"{Luden}");
+            firstItem.GoldBucket.Should().Be(2);
+            firstItem.Games.Should().Be(1);
+            var retry = new BuildLabStatsRefresher(check, ScopedOptions(), NullLogger<BuildLabStatsRefresher>.Instance);
+            (await retry.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).MatchesCounted.Should().Be(0);
+            (await check.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(1);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    private sealed class TimelineMutationOnItemRead(Func<CancellationToken, Task> mutate) : DbCommandInterceptor
+    {
+        private int mutations;
+        public int Mutations => Volatile.Read(ref mutations);
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"MatchParticipantItemEvents\"", StringComparison.Ordinal) &&
+                Interlocked.CompareExchange(ref mutations, 1, 0) == 0)
+                await mutate(cancellationToken);
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_OverlapClaimsLateCommitBehindFrontierWhileFrontierHasNewWork()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using (var seed = NewDb())
+            {
+                AddGame(seed, patch, true, Luden, 0, timelineSuccessAt: DateTime.UtcNow.AddMinutes(-2));
+                await seed.SaveChangesAsync();
+            }
+            var options = ScopedOptions(batchSize: 100, pageSize: 5000, pageBudget: 1);
+            options.Value.IncrementalOverlapPagesPerRun = 1;
+            await using var db = NewDb();
+            var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            (await refresher.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).MatchesCounted.Should().Be(1);
+            var frontier = await db.Set<BuildLabScanCursor>().AsNoTracking()
+                .SingleAsync(row => row.Patch == patch && row.Mode == "Incremental");
+            var firstOverlap = await db.Set<BuildLabScanCursor>().AsNoTracking()
+                .SingleAsync(row => row.Patch == patch && row.Mode == "Overlap");
+            frontier.LastTimelineSuccessAtUtc.Should().NotBeNull();
+            firstOverlap.LastCompletedSweepAtUtc.Should().NotBeNull();
+            firstOverlap.SweepThroughUtc.Should().BeNull();
+            var beforeFrontier = frontier.LastTimelineSuccessAtUtc!.Value.AddSeconds(-30);
+            var newer = DateTime.UtcNow;
+            newer.Should().BeAfter(frontier.LastTimelineSuccessAtUtc.Value);
+            Guid lateId;
+            Guid newerId;
+            await using (var seed = NewDb())
+            {
+                lateId = AddGame(seed, patch, true, Luden, 0, timelineSuccessAt: beforeFrontier).Id;
+                newerId = AddGame(seed, patch, true, Luden, 0, timelineSuccessAt: newer).Id;
+                await seed.SaveChangesAsync();
+            }
+            options.Value.MaxMatchesPerRun = 1;
+            (await refresher.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).MatchesCounted.Should().Be(1);
+            (await db.BuildLabProcessedMatches.AnyAsync(row => row.MatchId == lateId)).Should().BeTrue();
+            (await db.BuildLabProcessedMatches.AnyAsync(row => row.MatchId == newerId)).Should().BeFalse();
+            var unchangedFrontier = await db.Set<BuildLabScanCursor>().AsNoTracking()
+                .SingleAsync(row => row.Patch == patch && row.Mode == "Incremental");
+            unchangedFrontier.LastTimelineSuccessAtUtc.Should().Be(frontier.LastTimelineSuccessAtUtc);
+            var partialOverlap = await db.Set<BuildLabScanCursor>().AsNoTracking()
+                .SingleAsync(row => row.Patch == patch && row.Mode == "Overlap");
+            partialOverlap.SweepThroughUtc.Should().NotBeNull();
+            partialOverlap.LastMatchId.Should().Be(lateId);
+            options.Value.MaxMatchesPerRun = 500;
+            (await refresher.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).MatchesCounted.Should().Be(1);
+            (await db.BuildLabProcessedMatches.AnyAsync(row => row.MatchId == newerId)).Should().BeTrue();
+            (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(3);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_BoundedBackfillResumesAndIncrementalFindsLateTimelineWithoutRecounting()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            var ids = new List<Guid>();
+            await using (var seed = NewDb())
+            {
+                for (var index = 0; index < 5; index++)
+                {
+                    var match = AddGame(seed, patch, true, Luden, 0,
+                        timelineSchema: index == 4 ? 2 : 1,
+                        timelineSuccessAt: DateTime.UtcNow.AddDays(-2));
+                    match.MatchDate = 100 + index;
+                    ids.Add(match.Id);
+                }
+                await seed.SaveChangesAsync();
+            }
+            await using var db = NewDb();
+            var refresher = new BuildLabStatsRefresher(db, ScopedOptions(batchSize: 1, pageSize: 2, pageBudget: 1),
+                NullLogger<BuildLabStatsRefresher>.Instance);
+            var first = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+            first.MatchesCounted.Should().Be(0);
+            first.Backlog.Should().Be(1);
+            first.BacklogSampledAtUtc.Should().NotBeNull();
+            (await db.Set<BuildLabScanCursor>().AsNoTracking().SingleAsync(row => row.Patch == patch && row.Mode == "Backfill"))
+                .LastMatchDate.Should().Be(101);
+            (await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(0);
+            var third = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+            third.MatchesCounted.Should().Be(1);
+            third.BacklogSampledAtUtc.Should().Be(first.BacklogSampledAtUtc);
+            third.Backlog.Should().Be(first.Backlog);
+            var late = ids[0];
+            var alreadyCounted = ids[4];
+            await db.MatchTimelineFetchStates.Where(row => row.MatchId == late || row.MatchId == alreadyCounted)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.SchemaVersion, 3)
+                    .SetProperty(row => row.LastSuccessAtUtc, DateTime.UtcNow));
+            await db.MatchParticipantItemEvents.Where(row => row.MatchId == alreadyCounted && row.ItemId == Luden)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.ItemId, Malignance));
+            var fresh = new BuildLabStatsRefresher(db, ScopedOptions(batchSize: 10, pageSize: 5000),
+                NullLogger<BuildLabStatsRefresher>.Instance);
+            (await fresh.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).MatchesCounted.Should().Be(1);
+            (await fresh.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).MatchesCounted.Should().Be(0);
+            (await fresh.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(0);
+            (await db.BuildLabProcessedMatches.Where(row => row.Patch == patch).Select(row => row.MatchId).ToListAsync())
+                .Should().BeEquivalentTo(new[] { late, alreadyCounted });
+            var cell = await db.BuildLabOptionStats.SingleAsync(row => row.Patch == patch && row.ChampionId == Ahri &&
+                row.Region == "ALL" && row.OpponentChampionId == 0 && row.Family == BuildLabFamily.Item && row.Stage == 1);
+            cell.ActionKey.Should().Be($"{Luden}");
+            cell.Games.Should().Be(2);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_PressureGateStopsBetweenCommittedBatchesAndResumesWithoutLosingProgress()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using (var seed = NewDb())
+            {
+                for (var index = 0; index < 3; index++)
+                    AddGame(seed, patch, true, Luden, 0);
+                await seed.SaveChangesAsync();
+            }
+            await using var db = NewDb();
+            var pressure = new SingleBatchPressureGate();
+            var options = ScopedOptions(batchSize: 1, pageSize: 2);
+            var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance, pressure);
+            var paused = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+            paused.MatchesCounted.Should().Be(1);
+            paused.BacklogSampledAtUtc.Should().BeNull();
+            paused.PressureDeferred.Should().BeTrue();
+            (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(1);
+            pressure.AllowAll = true;
+            var resumed = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+            resumed.MatchesCounted.Should().Be(2);
+            resumed.PressureDeferred.Should().BeFalse();
+            (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(3);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    private sealed class SingleBatchPressureGate : IAnalyticsPressureGate
+    {
+        private int calls;
+        public bool AllowAll { get; set; }
+
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(AllowAll || Interlocked.Increment(ref calls) == 1);
+    }
+
+    [Fact]
+    public async Task Refresh_DurableBatchHintGrowsOnHealthyCommitAndShrinksOnLongCommit()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using (var seed = NewDb())
+            {
+                for (var index = 0; index < 30; index++)
+                    AddGame(seed, patch, true, Luden, 0);
+                await seed.SaveChangesAsync();
+            }
+            var options = ScopedOptions(batchSize: 40, pageSize: 100, pageBudget: 1);
+            options.Value.BackfillInitialMatchBatchSize = 10;
+            options.Value.MinimumAdaptiveBatchSize = 5;
+            await using (var db = NewDb())
+            {
+                var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+                (await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None))
+                    .MatchesCounted.Should().Be(10);
+                var hint = await db.Set<BuildLabScanCursor>().AsNoTracking()
+                    .SingleAsync(row => row.Patch == patch && row.Mode == "Backfill");
+                hint.SuggestedBatchSize.Should().Be(12);
+                hint.LastBatchDurationMs.Should().BeGreaterThanOrEqualTo(0);
+                hint.LastBatchWalBytes.Should().BeGreaterThan(0);
+            }
+            options.Value.TargetBatchSeconds = 1;
+            await using (var db = NewDb(new DelayMerge()))
+            {
+                var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+                (await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None))
+                    .MatchesCounted.Should().Be(12);
+                var hint = await db.Set<BuildLabScanCursor>().AsNoTracking()
+                    .SingleAsync(row => row.Patch == patch && row.Mode == "Backfill");
+                hint.SuggestedBatchSize.Should().Be(6);
+                hint.LastBatchDurationMs.Should().BeGreaterThanOrEqualTo(1000);
+                (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(22);
+            }
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    private sealed class DelayMerge(int milliseconds = 1100) : DbCommandInterceptor
+    {
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("INSERT INTO \"BuildLabOptionStats\"", StringComparison.Ordinal))
+                await Task.Delay(TimeSpan.FromMilliseconds(milliseconds), cancellationToken);
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_DueBacklogSampleRunsAfterMainElapsedBudgetIsExhausted()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using (var seed = NewDb())
+            {
+                AddGame(seed, patch, true, Luden, 0);
+                await seed.SaveChangesAsync();
+            }
+            var options = ScopedOptions();
+            options.Value.MaxRunSeconds = 3;
+            await using var db = NewDb(new DelayMerge(3100));
+            var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            var result = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+            result.MatchesCounted.Should().Be(1);
+            result.Backlog.Should().Be(0);
+            result.BacklogSampledAtUtc.Should().NotBeNull();
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_BatchTimeoutRollsBackContributionButPersistsSmallerRetryHint()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using (var seed = NewDb())
+            {
+                for (var index = 0; index < 20; index++)
+                    AddGame(seed, patch, true, Luden, 0);
+                await seed.SaveChangesAsync();
+            }
+            var options = ScopedOptions(batchSize: 20, pageBudget: 1);
+            options.Value.MinimumAdaptiveBatchSize = 5;
+            await using (var failing = NewDb(new MergeObserver(() => throw new TimeoutException("Merge deadline exceeded."))))
+            {
+                var refresher = new BuildLabStatsRefresher(failing, options, NullLogger<BuildLabStatsRefresher>.Instance);
+                var deferred = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+                deferred.BatchTimeoutDeferred.Should().BeTrue();
+                deferred.PressureDeferred.Should().BeFalse();
+                deferred.MatchesCounted.Should().Be(0);
+            }
+            await using (var db = NewDb())
+            {
+                (await db.BuildLabProcessedMatches.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+                (await db.BuildLabOptionStats.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+                (await db.BuildLabCoverage.AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+                var hint = await db.Set<BuildLabScanCursor>().AsNoTracking()
+                    .SingleAsync(row => row.Patch == patch && row.Mode == "Backfill");
+                hint.SuggestedBatchSize.Should().Be(10);
+                hint.LastMatchId.Should().BeNull();
+                hint.LastCompletedSweepAtUtc.Should().BeNull();
+                hint.LastBatchDurationMs.Should().BeNull();
+                var retry = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+                (await retry.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(10);
+                (await retry.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(10);
+                (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(20);
+            }
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_Coalesced120GameRosterBatchPreservesEveryCellWithFewerTargetWrites()
+    {
+        const int games = 120;
+        var small = await RunRosterBatchAsync(games, 25);
+        var large = await RunRosterBatchAsync(games, games);
+        small.Result.MatchesCounted.Should().Be(games);
+        large.Result.MatchesCounted.Should().Be(games);
+        small.Merges.Should().Be(5);
+        large.Merges.Should().Be(1);
+        large.Result.StatRowsWritten.Should().BeLessThan(small.Result.StatRowsWritten);
+        await using var check = NewDb();
+        var smallRows = check.BuildLabOptionStats.AsNoTracking().Where(row => row.Patch == small.Patch)
+            .Select(row => new { row.ChampionId, row.Role, row.OpponentChampionId, row.Region, row.PrefixHash,
+                row.Family, row.Stage, row.ActionKey, row.GoldBucket, row.Games, row.Wins, row.TimingSecondsSum });
+        var largeRows = check.BuildLabOptionStats.AsNoTracking().Where(row => row.Patch == large.Patch)
+            .Select(row => new { row.ChampionId, row.Role, row.OpponentChampionId, row.Region, row.PrefixHash,
+                row.Family, row.Stage, row.ActionKey, row.GoldBucket, row.Games, row.Wins, row.TimingSecondsSum });
+        (await smallRows.Except(largeRows).AnyAsync()).Should().BeFalse();
+        (await largeRows.Except(smallRows).AnyAsync()).Should().BeFalse();
+        (await largeRows.CountAsync()).Should().Be(large.Result.StatRowsWritten);
+        (await largeRows.Select(row => row.Role).Distinct().CountAsync()).Should().Be(5);
+        output.WriteLine($"120 synthetic 5v5 matches per variant: 25-match batches {small.Elapsed.TotalMilliseconds:F0}ms, " +
+                             $"{small.Merges} merges/{small.Result.StatRowsWritten} target rows/{small.WalBytes} WAL bytes; " +
+                         $"120-match batch {large.Elapsed.TotalMilliseconds:F0}ms, {large.Merges} merge/" +
+                             $"{large.Result.StatRowsWritten} target rows/{large.WalBytes} WAL bytes.");
+    }
+
+    private async Task<(string Patch, BuildLabRefreshResult Result, int Merges, TimeSpan Elapsed, ulong WalBytes)> RunRosterBatchAsync(
+        int games, int batchSize)
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using (var seed = NewDb())
+            {
+                var firstDate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                for (var index = 0; index < games; index++)
+                {
+                    var match = AddGame(seed, patch, index % 3 != 0, 60_000 + index % 12,
+                        index % 5 * 2000 - 4000, rosterVariant: index);
+                    match.MatchDate = firstDate + index;
+                }
+                await seed.SaveChangesAsync();
+            }
+            var observer = new MergeObserver();
+            await using var db = NewDb(observer);
+            var refresher = new BuildLabStatsRefresher(db, ScopedOptions(batchSize: batchSize), NullLogger<BuildLabStatsRefresher>.Instance);
+            var startWal = await CurrentWalAsync(db);
+            var started = Stopwatch.StartNew();
+            var result = await refresher.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+            return (patch, result, observer.Upserts, started.Elapsed, await CurrentWalAsync(db) - startWal);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    private static async Task<ulong> CurrentWalAsync(TranscendenceContext db)
+    {
+        var value = await db.Database.SqlQueryRaw<string>(
+            """SELECT pg_current_wal_insert_lsn()::text AS "Value" """).SingleAsync();
+        var parts = value.Split('/');
+        return (Convert.ToUInt64(parts[0], 16) << 32) | Convert.ToUInt64(parts[1], 16);
     }
 
     [Fact]
@@ -415,6 +939,37 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
     }
 
     [Fact]
+    public async Task Discovery_UsesBoundedKeysetIndexesBeforeEligibilityChecks()
+    {
+        await using var db = NewDb();
+        await db.Database.OpenConnectionAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off");
+        foreach (var (sql, index) in new[]
+                 {
+                     (BuildLabStatsRefresher.BackfillDiscoverySql, "IX_Matches_BuildLabDiscovery"),
+                     (BuildLabStatsRefresher.IncrementalDiscoverySql, "IX_MatchTimelineFetchStates_AnalyticsSuccess")
+                 })
+        {
+            await using var command = db.Database.GetDbConnection().CreateCommand();
+            command.Transaction = transaction.GetDbTransaction();
+            command.CommandText = "EXPLAIN " + sql;
+            command.Parameters.Add(new NpgsqlParameter("patch", "16.20"));
+            command.Parameters.Add(new NpgsqlParameter("lastDate", 100L));
+            command.Parameters.Add(new NpgsqlParameter("lastSuccess", DateTime.UtcNow.AddDays(-1)));
+            command.Parameters.Add(new NpgsqlParameter("through", DateTime.UtcNow));
+            command.Parameters.Add(new NpgsqlParameter("lastId", Guid.Empty));
+            command.Parameters.Add(new NpgsqlParameter("pageSize", 500));
+            await using var reader = await command.ExecuteReaderAsync();
+            var plan = new List<string>();
+            while (await reader.ReadAsync())
+                plan.Add(reader.GetString(0));
+            var explain = string.Join('\n', plan);
+            explain.Should().Contain("CTE candidates").And.Contain("Limit").And.Contain(index).And.Contain("Index Cond:").And.Contain("ROW(");
+        }
+    }
+
+    [Fact]
     public async Task Refresh_CountsCurrentPatchBeforeLockedExpiredRetention_AndLaterResumesCleanup()
     {
         var patch = await SeedPatchAsync();
@@ -482,10 +1037,29 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
             // otherwise push this one out of the active-plus-two window.
             Options.Create(new BuildLabOptions
             {
-                Enabled = true, MatchBatchSize = 2, PatchesToRetain = 50, PriorPatchesToRefresh = 50
+                Enabled = true, BackfillMatchBatchSize = 100, PatchesToRetain = 50, PriorPatchesToRefresh = 50,
+                BackfillInitialMatchBatchSize = 100,
+                MaxDiscoveryPagesPerRun = 200, BackfillSweepCooldownSeconds = 0, BatchDelayMilliseconds = 0
             }),
             NullLogger<BuildLabStatsRefresher>.Instance);
         return await refresher.RefreshAsync(CancellationToken.None);
+    }
+
+    private static IOptions<BuildLabOptions> ScopedOptions(int batchSize = 100, int pageSize = 500, int pageBudget = 24) =>
+        Options.Create(new BuildLabOptions
+        {
+            Enabled = true, MatchBatchSize = batchSize, BackfillMatchBatchSize = batchSize, DiscoveryPageSize = pageSize,
+            BackfillInitialMatchBatchSize = batchSize, TargetBatchSeconds = 120,
+            MaxDiscoveryPagesPerRun = pageBudget, PatchesToRetain = 50, PriorPatchesToRefresh = 0,
+            MaxMatchesPerRun = 500, MaxWalMegabytesPerRun = 2048, MaxRunSeconds = 120,
+            BatchDelayMilliseconds = 0, BackfillSweepCooldownSeconds = 0
+        });
+
+    private async Task DeactivatePatchAsync(string patch)
+    {
+        await using var db = NewDb();
+        await db.Patches.Where(row => row.Version == patch)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.IsActive, false));
     }
 
     private async Task<BuildLabResponse> ServiceGetAsync(BuildLabQuery query)
@@ -502,14 +1076,14 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
     }
 
     // The newest release date on the shared container, so this test's patch is the one refreshed first.
-    private async Task<string> SeedPatchAsync()
+    private async Task<string> SeedPatchAsync(int releaseYears = 50)
     {
         var patch = $"bl-{Guid.NewGuid():N}"[..12];
         await using var db = NewDb();
         db.Patches.Add(new Patch
         {
             Version = patch,
-            ReleaseDate = DateTime.UtcNow.AddYears(50).AddSeconds(Random.Shared.Next(1, 1_000_000)),
+            ReleaseDate = DateTime.UtcNow.AddYears(releaseYears).AddSeconds(Random.Shared.Next(1, 1_000_000)),
             DetectedAt = DateTime.UtcNow,
             IsActive = true
         });
@@ -520,7 +1094,7 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
         return patch;
     }
 
-    private static void AddGame(
+    private static Match AddGame(
         TranscendenceContext db,
         string patch,
         bool ahriWins,
@@ -528,7 +1102,9 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
         int ahriGoldLead,
         int timelineSchema = 2,
         int[]? extraOpeningItems = null,
-        int championId = Ahri)
+        int championId = Ahri,
+        DateTime? timelineSuccessAt = null,
+        int rosterVariant = -1)
     {
         var match = new Match
         {
@@ -550,11 +1126,13 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
             MatchId = match.Id,
             Match = match,
             Status = MatchTimelineFetchStatus.Success,
-            SchemaVersion = timelineSchema
+            SchemaVersion = timelineSchema,
+            LastSuccessAtUtc = timelineSuccessAt,
+            SourcePatch = patch
         });
 
         var ahri = AddParticipant(db, match, participantId: 1, teamId: 100, championId, ahriWins);
-        AddParticipant(db, match, participantId: 6, teamId: 200, Zed, !ahriWins);
+        var zed = AddParticipant(db, match, participantId: 6, teamId: 200, Zed, !ahriWins);
         db.MatchParticipantRunes.AddRange(
             Rune(ahri, RuneSelectionTree.Primary, 0, 8112),
             Rune(ahri, RuneSelectionTree.Primary, 1, 8143),
@@ -605,10 +1183,47 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
             FirstThree = "QEW",
             MaxOrder = "Q>E>W"
         });
+        if (rosterVariant >= 0)
+        {
+            var roster = new List<MatchParticipant> { zed };
+            var roles = new[] { "TOP", "JUNGLE", "BOTTOM", "UTILITY" };
+            for (var roleIndex = 0; roleIndex < roles.Length; roleIndex++)
+            {
+                var own = 1000 + roleIndex * 100 + rosterVariant % 6;
+                var enemy = 2000 + roleIndex * 100 + rosterVariant / 2 % 6;
+                roster.Add(AddParticipant(db, match, roleIndex + 2, 100, own, ahriWins, roles[roleIndex]));
+                roster.Add(AddParticipant(db, match, roleIndex + 7, 200, enemy, !ahriWins, roles[roleIndex]));
+            }
+            foreach (var participant in roster)
+            {
+                var variation = (rosterVariant + participant.ParticipantId) % 12;
+                Item(participant.ParticipantId, 5, 1056, BuildItemCategory.Starter);
+                Item(participant.ParticipantId, 450 + variation, 3000 + variation, BuildItemCategory.Boots);
+                Item(participant.ParticipantId, 700 + variation, 5000 + variation, BuildItemCategory.Legendary);
+                Item(participant.ParticipantId, 1200 + variation, 6000 + variation, BuildItemCategory.Legendary);
+                Item(participant.ParticipantId, 1500 + variation, 7000 + variation, BuildItemCategory.Legendary);
+                db.MatchParticipantRunes.AddRange(
+                    Rune(participant, RuneSelectionTree.Primary, 0, 8000 + variation),
+                    Rune(participant, RuneSelectionTree.Primary, 1, 8100 + variation),
+                    Rune(participant, RuneSelectionTree.Primary, 2, 8200 + variation),
+                    Rune(participant, RuneSelectionTree.Secondary, 0, 8300 + variation),
+                    Rune(participant, RuneSelectionTree.Secondary, 1, 8400 + variation));
+                if (participant.ParticipantId != 6)
+                    Frame(participant.ParticipantId, 5000);
+                db.MatchParticipantSkillOrders.Add(new MatchParticipantSkillOrder
+                {
+                    MatchId = match.Id, Match = match, ParticipantId = participant.ParticipantId,
+                    Sequence = "Q,E,W,Q,Q,R,Q,E,Q,E,R,E,E,W,W,R,W,W",
+                    FirstThree = "QEW", MaxOrder = "Q>E>W"
+                });
+            }
+        }
+        return match;
     }
 
     private static MatchParticipant AddParticipant(
-        TranscendenceContext db, Match match, int participantId, int teamId, int championId, bool win)
+        TranscendenceContext db, Match match, int participantId, int teamId, int championId, bool win,
+        string role = "MIDDLE")
     {
         var summoner = new Summoner
         {
@@ -633,7 +1248,7 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
             ParticipantId = participantId,
             TeamId = teamId,
             ChampionId = championId,
-            TeamPosition = "MIDDLE",
+            TeamPosition = role,
             Win = win,
             SummonerSpell1Id = 14,
             SummonerSpell2Id = 4
@@ -654,8 +1269,9 @@ public sealed class BuildLabRealPostgresTests(PostgresIntegrationFixture fixture
             SelectionIndex = index
         };
 
-    private TranscendenceContext NewDb() =>
+    private TranscendenceContext NewDb(params IInterceptor[] interceptors) =>
         new(new DbContextOptionsBuilder<TranscendenceContext>()
             .UseNpgsql(fixture.ConnectionString)
+            .AddInterceptors(interceptors)
             .Options);
 }

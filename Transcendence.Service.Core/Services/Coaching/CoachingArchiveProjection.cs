@@ -49,7 +49,7 @@ internal static class CoachingArchiveProjection
             var expectedSummoners = participantsByMatch[source.Id].Select(p => p.SummonerId)
                 .Where(id => id != Guid.Empty).ToHashSet();
             var freshLedger = priorLedger is not null && priorLedger.Version >= CoachingFactBuilder.FactVersion &&
-                (!source.FetchedAtUtc.HasValue || priorLedger.MaterializedAtUtc >= source.FetchedAtUtc) &&
+                priorLedger.SourceFetchedAtUtc == source.FetchedAtUtc &&
                 (!source.TimelineAtUtc.HasValue || priorLedger.SourceTimelineSuccessAtUtc >= source.TimelineAtUtc) &&
                 priorLedger.TimelineCapturedAtUtc == retained?.CapturedAtUtc;
             CoachingTimelineData? retainedReview = null;
@@ -121,7 +121,7 @@ internal static class CoachingArchiveProjection
             }
             var replacement = new CoachingMatchMaterialization
             {
-                MatchId = source.Id, Version = CoachingFactBuilder.FactVersion,
+                MatchId = source.Id, Version = CoachingFactBuilder.FactVersion, SourceFetchedAtUtc = source.FetchedAtUtc,
                 SourceTimelineSchemaVersion = priorLedger?.SourceTimelineSchemaVersion ?? 0, SourceTimelineSuccessAtUtc = source.TimelineAtUtc,
                 TimelineCapturedAtUtc = capturedAt, MaterializedAtUtc = now
             };

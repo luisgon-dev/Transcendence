@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Diagnostics;
@@ -22,17 +23,27 @@ public sealed class RefreshBuildLabStatsJob(
     IBuildLabStatsRefresher refresher,
     IOptions<BuildLabOptions> options,
     BuildLabTelemetry telemetry,
-    ILogger<RefreshBuildLabStatsJob> logger)
+    ILogger<RefreshBuildLabStatsJob> logger,
+    AnalyticsProjectionTelemetry? projectionTelemetry = null)
 {
     private const string ExecutionLockResource = "transcendence:build-lab-refresh";
 
-    [Queue(HangfireQueues.AnalyticsBatch)]
+    [Queue(HangfireQueues.AnalyticsBuildLab)]
     [AutomaticRetry(Attempts = 0)]
-    public async Task ExecuteAsync(CancellationToken ct)
+    [CoalesceAnalyticsRun]
+    public Task ExecuteAsync(CancellationToken ct) => ExecuteModeAsync(AnalyticsProjectionMode.Incremental, ct);
+
+    [Queue(HangfireQueues.AnalyticsBuildLab)]
+    [AutomaticRetry(Attempts = 0)]
+    [CoalesceAnalyticsRun]
+    public Task ExecuteBackfillAsync(CancellationToken ct) => ExecuteModeAsync(AnalyticsProjectionMode.Backfill, ct);
+
+    private async Task ExecuteModeAsync(AnalyticsProjectionMode mode, CancellationToken ct)
     {
         if (!options.Value.Enabled)
         {
             telemetry.RecordRun("skipped");
+            projectionTelemetry?.Record("buildlab", mode, 0, "disabled");
             return;
         }
 
@@ -41,27 +52,34 @@ public sealed class RefreshBuildLabStatsJob(
         {
             logger.LogInformation("Build Lab refresh skipped: another refresh is already running.");
             telemetry.RecordRun("skipped");
+            projectionTelemetry?.Record("buildlab", mode, 0, "locked");
             return;
         }
 
         try
         {
             var stopwatch = Stopwatch.StartNew();
-            var result = await refresher.RefreshAsync(ct);
+            var result = await refresher.RefreshAsync(mode, ct);
             telemetry.RecordMatchesCounted(result.MatchesCounted);
-            telemetry.RecordSuccess(result.Backlog);
-            telemetry.RecordRun("success");
+            var completedOrMadeProgress = result.MatchesCounted > 0 || !result.PressureDeferred && !result.BatchTimeoutDeferred;
+            telemetry.RecordResult(result.Backlog, result.BacklogSampledAtUtc, completedOrMadeProgress);
+            telemetry.RecordRun(completedOrMadeProgress ? "success" : "skipped");
+            projectionTelemetry?.Record("buildlab", mode, result.MatchesCounted,
+                result.BatchTimeoutDeferred ? "batch_timeout" : result.PressureDeferred ? "deferred" : "success");
             logger.LogInformation(
-                "Build Lab refresh counted {Matches} matches into {Rows} stat rows in {ElapsedMs}ms across patches {Patches}; {Backlog} matches still to count.",
+                "Build Lab {Mode} refresh counted {Matches} matches into {Rows} stat rows in {ElapsedMs}ms across patches {Patches}; backlog sample {Backlog} as of {SampledAt}.",
+                mode,
                 result.MatchesCounted,
                 result.StatRowsWritten,
                 stopwatch.ElapsedMilliseconds,
                 string.Join(",", result.Patches),
-                result.Backlog);
+                result.BacklogSampledAtUtc is not null ? result.Backlog : (long?)null,
+                result.BacklogSampledAtUtc);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             telemetry.RecordRun("error");
+            projectionTelemetry?.Record("buildlab", mode, 0, "error");
             throw;
         }
         finally

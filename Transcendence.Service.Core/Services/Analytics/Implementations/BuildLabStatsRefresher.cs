@@ -1,5 +1,7 @@
+using System.Data;
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -24,11 +26,15 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 public sealed class BuildLabStatsRefresher(
     TranscendenceContext context,
     IOptions<BuildLabOptions> optionsAccessor,
-    ILogger<BuildLabStatsRefresher> logger) : IBuildLabStatsRefresher
+    ILogger<BuildLabStatsRefresher> logger,
+    IAnalyticsPressureGate? pressure = null) : IBuildLabStatsRefresher
 {
     public const string AllRegions = "ALL";
     private const int RetentionBatchSize = 500;
     private const int RetentionMaxSeconds = 5;
+    private const int BacklogSampleMaxSeconds = 5;
+    private const string BacklogMode = "Backlog";
+    private const string OverlapMode = "Overlap";
     internal const string RetentionLocalSettingsSql = "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL lock_timeout = '1s'";
     internal const string DeleteExpiredStatsSql = """
         DELETE FROM "BuildLabOptionStats" AS target
@@ -49,8 +55,13 @@ public sealed class BuildLabStatsRefresher(
 
     private readonly BuildLabOptions options = optionsAccessor.Value;
 
-    public async Task<BuildLabRefreshResult> RefreshAsync(CancellationToken ct)
+    public Task<BuildLabRefreshResult> RefreshAsync(CancellationToken ct) =>
+        RefreshAsync(AnalyticsProjectionMode.Backfill, ct);
+
+    public async Task<BuildLabRefreshResult> RefreshAsync(AnalyticsProjectionMode mode, CancellationToken ct)
     {
+        if (mode is not (AnalyticsProjectionMode.Incremental or AnalyticsProjectionMode.Backfill))
+            throw new ArgumentOutOfRangeException(nameof(mode));
         var retained = await RecentPatchesAsync(Math.Max(1, options.PatchesToRetain), ct);
         if (retained.Count == 0)
         {
@@ -67,31 +78,78 @@ public sealed class BuildLabStatsRefresher(
 
             var refreshed = retained.Take(1 + Math.Max(0, options.PriorPatchesToRefresh)).ToList();
             var budget = Math.Max(1, options.MaxMatchesPerRun);
-            var batchSize = Math.Clamp(options.MatchBatchSize, 10, 5_000);
             var counted = 0;
             var rowsWritten = 0;
-            var rejected = new Dictionary<OpeningBuyRejection, int>();
-            foreach (var patch in refreshed)
+            var pressureDeferred = false;
+            var batchTimeoutDeferred = false;
+            async Task<bool> CanContinueWithPressureAsync()
             {
-                if (counted >= budget || !await HasRemainingBudgetAsync(started, initialWal, ct))
-                    break;
-                var prices = await context.ItemVersions.AsNoTracking()
-                    .Where(item => item.PatchVersion == patch)
-                    .ToDictionaryAsync(item => item.ItemId, item => item.PriceTotal, ct);
-                while (counted < budget && await HasRemainingBudgetAsync(started, initialWal, ct))
+                if (pressureDeferred)
+                    return false;
+                if (pressure != null && !await pressure.CanContinueAsync(mode, ct))
                 {
-                    var matchIds = await NextBatchAsync(patch, Math.Min(batchSize, budget - counted), ct);
-                    if (matchIds.Count == 0)
-                        break;
-                    rowsWritten += await CountBatchAsync(patch, matchIds, prices, rejected, ct);
-                    counted += matchIds.Count;
-                    logger.LogInformation(
-                        "Build Lab patch {Patch}: counted {Batch} matches ({Counted} this run).",
-                        patch, matchIds.Count, counted);
-                    if (options.BatchDelayMilliseconds > 0)
-                        await Task.Delay(Math.Clamp(options.BatchDelayMilliseconds, 0, 10_000), ct);
+                    pressureDeferred = true;
+                    return false;
+                }
+                return true;
+            }
+            async Task<bool> CanContinueAsync() =>
+                await HasRemainingBudgetAsync(started, initialWal, ct) && await CanContinueWithPressureAsync();
+
+            var rejected = new Dictionary<OpeningBuyRejection, int>();
+            var pricesByPatch = new Dictionary<string, Dictionary<int, int>>();
+
+            async Task RunPagesAsync(string cursorMode, int pageBudget, int matchBudget)
+            {
+                var pending = refreshed.ToList();
+                var discoveryPages = 0;
+                var countedAtStart = counted;
+                while (pending.Count > 0 && counted < budget && counted - countedAtStart < matchBudget && discoveryPages < pageBudget)
+                {
+                    foreach (var patch in pending.ToArray())
+                    {
+                        var remaining = Math.Min(budget - counted, matchBudget - (counted - countedAtStart));
+                        if (remaining <= 0 || discoveryPages >= pageBudget || !await CanContinueAsync())
+                            return;
+                        if (!pricesByPatch.TryGetValue(patch, out var prices))
+                        {
+                            prices = await context.ItemVersions.AsNoTracking().Where(item => item.PatchVersion == patch)
+                                .ToDictionaryAsync(item => item.ItemId, item => item.PriceTotal, ct);
+                            pricesByPatch.Add(patch, prices);
+                        }
+                        PageResult? result;
+                        try
+                        {
+                            result = await CountNextPageWithRetriesAsync(patch, cursorMode, remaining, prices, rejected, CanContinueAsync, ct);
+                        }
+                        catch (AdaptiveBatchTimeout exception)
+                        {
+                            await PersistBatchReductionAsync(patch, cursorMode, exception.BatchSize, exception.MinimumSize, ct);
+                            logger.LogWarning(exception.InnerException,
+                                "Build Lab {Mode} patch {Patch}: batch of {BatchSize} timed out and rolled back; reducing the next batch to {RetrySize}.",
+                                cursorMode, patch, exception.BatchSize, ReducedSize(exception.BatchSize, exception.MinimumSize));
+                            discoveryPages++;
+                            batchTimeoutDeferred = true;
+                            continue;
+                        }
+                        if (result is not { } page)
+                            return;
+                        discoveryPages++;
+                        if (page.Exhausted)
+                            pending.Remove(patch);
+                        counted += page.Matches;
+                        rowsWritten += page.Rows;
+                        if (page.Matches > 0)
+                            logger.LogInformation("Build Lab {Mode} patch {Patch}: counted {Batch} matches into {Rows} stat rows ({Counted} this run).",
+                                cursorMode, patch, page.Matches, page.Rows, counted);
+                        if (page.Matches > 0 && options.BatchDelayMilliseconds > 0)
+                            await Task.Delay(Math.Clamp(options.BatchDelayMilliseconds, 0, 10_000), ct);
+                    }
                 }
             }
+            if (mode == AnalyticsProjectionMode.Incremental)
+                await RunPagesAsync(OverlapMode, Math.Clamp(options.IncrementalOverlapPagesPerRun, 1, 16), Math.Max(1, budget / 4));
+            await RunPagesAsync(mode.ToString(), Math.Clamp(options.MaxDiscoveryPagesPerRun, 1, 200), budget - counted);
 
             // An over-budget or unpriceable opening buy is dropped, not counted; a sudden rise here is
             // the replay mis-reading a new event shape, which is worth knowing before it skews the page.
@@ -100,9 +158,11 @@ public sealed class BuildLabStatsRefresher(
                     "Build Lab rejected opening buys this run: {Rejections}.",
                     string.Join(", ", rejected.Select(pair => $"{pair.Key}={pair.Value}")));
 
-            var backlog = await EligibleUncounted(refreshed).LongCountAsync(ct);
-            await TryDeleteExpiredPatchesAsync(retained, started, initialWal, ct);
-            return new BuildLabRefreshResult(refreshed, counted, rowsWritten, backlog);
+            var backlog = await ReadBacklogSampleAsync(refreshed, CanContinueWithPressureAsync, ct);
+            if (await CanContinueAsync())
+                await TryDeleteExpiredPatchesAsync(retained, started, initialWal, ct);
+            return new BuildLabRefreshResult(refreshed, counted, rowsWritten, backlog.Count, backlog.SampledAtUtc,
+                pressureDeferred, batchTimeoutDeferred);
         }
         finally
         {
@@ -175,6 +235,8 @@ public sealed class BuildLabStatsRefresher(
 
     private async Task DeleteExpiredPatchesAsync(IReadOnlyList<string> retained, CancellationToken ct)
     {
+        await context.Set<BuildLabScanCursor>().Where(row => !retained.Contains(row.Patch))
+            .Take(RetentionBatchSize).ExecuteDeleteAsync(ct);
         var expired = await context.BuildLabCoverage.AsNoTracking()
             .Where(row => !retained.Contains(row.Patch)).OrderBy(row => row.Patch)
             .Select(row => row.Patch).FirstOrDefaultAsync(ct);
@@ -224,14 +286,312 @@ public sealed class BuildLabStatsRefresher(
                     state.SchemaVersion >= 2) &&
                 !context.BuildLabProcessedMatches.Any(processed => processed.MatchId == match.Id));
 
-    private async Task<List<Guid>> NextBatchAsync(string patch, int size, CancellationToken ct) =>
-        await EligibleUncounted([patch])
-            .OrderBy(match => match.Id)
-            .Select(match => match.Id)
-            .Take(size)
-            .ToListAsync(ct);
+    private async Task<BacklogSample> ReadBacklogSampleAsync(
+        IReadOnlyCollection<string> patches, Func<Task<bool>> canContinue, CancellationToken ct)
+    {
+        var activePatch = patches.First();
+        var scope = string.Join(",", patches);
+        var existing = await context.Set<BuildLabScanCursor>().AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Patch == activePatch && row.Mode == BacklogMode, ct);
+        var cached = existing?.BacklogScope == scope
+            ? new BacklogSample(existing.LastBacklog ?? 0, existing.LastBacklogSampledAtUtc)
+            : new BacklogSample(0, null);
+        if (cached.SampledAtUtc is { } sampledAt &&
+            sampledAt.AddSeconds(Math.Clamp(options.BacklogSampleIntervalSeconds, 60, 86_400)) > DateTime.UtcNow)
+            return cached;
+        if (!await canContinue())
+            return cached;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(BacklogSampleMaxSeconds));
+        var previousTimeout = context.Database.GetCommandTimeout();
+        context.Database.SetCommandTimeout(BacklogSampleMaxSeconds);
+        try
+        {
+            var now = DateTime.UtcNow;
+            var observedAt = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerMicrosecond, DateTimeKind.Utc);
+            var count = await EligibleUncounted(patches).LongCountAsync(timeout.Token);
+            await context.Database.ExecuteSqlAsync($"""
+                INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "BacklogScope", "LastBacklog", "LastBacklogSampledAtUtc")
+                VALUES ({activePatch}, {BacklogMode}, {scope}, {count}, {observedAt})
+                ON CONFLICT ("Patch", "Mode") DO UPDATE SET
+                    "BacklogScope" = EXCLUDED."BacklogScope",
+                    "LastBacklog" = EXCLUDED."LastBacklog",
+                    "LastBacklogSampledAtUtc" = EXCLUDED."LastBacklogSampledAtUtc"
+                WHERE "BuildLabScanCursors"."LastBacklogSampledAtUtc" IS NULL
+                    OR "BuildLabScanCursors"."LastBacklogSampledAtUtc" < EXCLUDED."LastBacklogSampledAtUtc"
+                """, timeout.Token);
+            return new BacklogSample(count, observedAt);
+        }
+        catch (Exception exception) when (!ct.IsCancellationRequested && context.Database.CurrentTransaction is null &&
+            exception is NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Build Lab deferred backlog sampling; counted batches remain committed.");
+            return cached;
+        }
+        finally
+        {
+            context.Database.SetCommandTimeout(previousTimeout);
+        }
+    }
 
-    private async Task<int> CountBatchAsync(
+    internal const string BackfillDiscoverySql = """
+        WITH candidates AS MATERIALIZED (
+            SELECT m."Id" AS "MatchId", m."MatchDate"
+            FROM "Matches" m
+            WHERE m."Patch" = @patch AND m."Patch" IS NOT NULL
+              AND m."Status" = 1 AND m."Duration" >= 300
+              AND (m."QueueId" = 420 OR (m."QueueId" = 0 AND m."QueueType" = '420'))
+              AND (m."MatchDate", m."Id") > (@lastDate, @lastId)
+            ORDER BY m."MatchDate", m."Id"
+            LIMIT @pageSize
+        )
+        SELECT c."MatchId", c."MatchDate", NULL::timestamptz AS "TimelineSuccessAtUtc",
+            (EXISTS (
+                SELECT 1 FROM "MatchTimelineFetchStates" t
+                WHERE t."MatchId" = c."MatchId" AND t."Status" = 1 AND t."SchemaVersion" >= 2
+            ) AND NOT EXISTS (
+                SELECT 1 FROM "BuildLabProcessedMatches" l WHERE l."MatchId" = c."MatchId"
+            )) AS "Eligible"
+        FROM candidates c
+        ORDER BY c."MatchDate", c."MatchId"
+        """;
+
+    internal const string IncrementalDiscoverySql = """
+        WITH candidates AS MATERIALIZED (
+            SELECT t."MatchId", t."LastSuccessAtUtc", t."SchemaVersion"
+            FROM "MatchTimelineFetchStates" t
+            WHERE t."Status" = 1 AND t."LastSuccessAtUtc" IS NOT NULL
+              AND (t."LastSuccessAtUtc", t."MatchId") > (@lastSuccess, @lastId)
+              AND t."LastSuccessAtUtc" <= @through
+            ORDER BY t."LastSuccessAtUtc", t."MatchId"
+            LIMIT @pageSize
+        )
+        SELECT c."MatchId", COALESCE(m."MatchDate", 0) AS "MatchDate", c."LastSuccessAtUtc" AS "TimelineSuccessAtUtc",
+            COALESCE(c."SchemaVersion" >= 2 AND m."Patch" = @patch AND m."Status" = 1 AND m."Duration" >= 300
+              AND (m."QueueId" = 420 OR (m."QueueId" = 0 AND m."QueueType" = '420'))
+              AND NOT EXISTS (
+                SELECT 1 FROM "BuildLabProcessedMatches" l WHERE l."MatchId" = c."MatchId"
+              ), FALSE) AS "Eligible"
+        FROM candidates c
+        JOIN "Matches" m ON m."Id" = c."MatchId"
+        ORDER BY c."LastSuccessAtUtc", c."MatchId"
+        """;
+
+    private async Task<PageResult?> CountNextPageWithRetriesAsync(
+        string patch, string cursorMode, int remainingMatches, IReadOnlyDictionary<int, int> prices,
+        Dictionary<OpeningBuyRejection, int> rejected, Func<Task<bool>> canContinue, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await CountNextPageAsync(patch, cursorMode, remainingMatches, prices, rejected, ct);
+            }
+            catch (PostgresException exception) when (context.Database.CurrentTransaction is null &&
+                !ct.IsCancellationRequested && attempt < 2 && exception.SqlState is
+                    PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected)
+            {
+                logger.LogInformation("Build Lab {Mode} patch {Patch}: concurrent write changed the snapshot; retrying the rolled-back page.",
+                    cursorMode, patch);
+                if (!await canContinue())
+                    return null;
+            }
+        }
+    }
+
+    private async Task<PageResult> CountNextPageAsync(
+        string patch, string cursorMode, int remainingMatches, IReadOnlyDictionary<int, int> prices,
+        Dictionary<OpeningBuyRejection, int> rejected, CancellationToken ct)
+    {
+        await using var transaction = context.Database.CurrentTransaction is null
+            ? await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
+            : null;
+        var scope = $"build-lab:{cursorMode}:{patch}";
+        var locked = await context.Database.SqlQueryRaw<bool>(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended(@scope, 0)) AS \"Value\"",
+            new NpgsqlParameter("scope", scope)).SingleAsync(ct);
+        if (!locked)
+            return new PageResult(0, 0, true);
+
+        var current = await context.Set<BuildLabScanCursor>().AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Patch == patch && row.Mode == cursorMode, ct)
+            ?? new BuildLabScanCursor { Patch = patch, Mode = cursorMode };
+        var overlap = cursorMode == OverlapMode;
+        var incremental = cursorMode != nameof(AnalyticsProjectionMode.Backfill);
+        if (!incremental && current.LastMatchId is null && current.LastCompletedSweepAtUtc is { } lastSweep &&
+            lastSweep.AddSeconds(Math.Clamp(options.BackfillSweepCooldownSeconds, 0, 86_400)) > DateTime.UtcNow)
+            return new PageResult(0, 0, true);
+
+        var cap = Math.Clamp(incremental ? options.MatchBatchSize : options.BackfillMatchBatchSize, 1, 250);
+        var minimum = Math.Clamp(options.MinimumAdaptiveBatchSize, 1, cap);
+        var initial = incremental ? cap : Math.Clamp(options.BackfillInitialMatchBatchSize, minimum, cap);
+        var preferred = Math.Clamp(current.SuggestedBatchSize ?? initial, minimum, cap);
+        var size = Math.Min(preferred, remainingMatches);
+        var pageSize = Math.Clamp(options.DiscoveryPageSize, size, 5000);
+        var now = DateTime.UtcNow;
+        var through = overlap ? current.SweepThroughUtc ?? now : now;
+        if (overlap)
+            current.SweepThroughUtc = through;
+        var lastSuccess = current.LastTimelineSuccessAtUtc ?? (overlap
+            ? through.AddMinutes(-Math.Clamp(options.IncrementalOverlapMinutes, 1, 180))
+            : now.AddHours(-Math.Clamp(options.IncrementalLookbackHours, 1, 168)));
+        var page = incremental
+            ? await context.Database.SqlQueryRaw<ScanCandidate>(IncrementalDiscoverySql,
+                new NpgsqlParameter("patch", patch),
+                new NpgsqlParameter("lastSuccess", lastSuccess),
+                new NpgsqlParameter("lastId", current.LastMatchId ?? Guid.Empty),
+                new NpgsqlParameter("through", through),
+                new NpgsqlParameter("pageSize", pageSize)).ToListAsync(ct)
+            : await context.Database.SqlQueryRaw<ScanCandidate>(BackfillDiscoverySql,
+                new NpgsqlParameter("patch", patch),
+                new NpgsqlParameter("lastDate", current.LastMatchDate ?? long.MinValue),
+                new NpgsqlParameter("lastId", current.LastMatchId ?? Guid.Empty),
+                new NpgsqlParameter("pageSize", pageSize)).ToListAsync(ct);
+        var ids = new List<Guid>(size);
+        var consumed = 0;
+        foreach (var entry in page)
+        {
+            consumed++;
+            if (entry.Eligible)
+                ids.Add(entry.MatchId);
+            if (ids.Count >= size)
+                break;
+        }
+        var exhausted = consumed == page.Count && page.Count < pageSize;
+        if (consumed > 0)
+        {
+            var last = page[consumed - 1];
+            current.LastMatchId = last.MatchId;
+            current.LastMatchDate = incremental ? null : last.MatchDate;
+            current.LastTimelineSuccessAtUtc = incremental ? last.TimelineSuccessAtUtc : null;
+        }
+        else if (incremental && current.LastTimelineSuccessAtUtc is null)
+        {
+            current.LastTimelineSuccessAtUtc = lastSuccess;
+        }
+        if ((!incremental || overlap) && exhausted)
+        {
+            current.LastMatchDate = null;
+            current.LastTimelineSuccessAtUtc = null;
+            current.LastMatchId = null;
+            current.LastCompletedSweepAtUtc = DateTime.UtcNow;
+            current.SweepThroughUtc = null;
+        }
+        List<Guid> claimed;
+        var rows = 0;
+        var batchRejections = new Dictionary<OpeningBuyRejection, int>();
+        try
+        {
+            var started = Stopwatch.StartNew();
+            var initialWal = ids.Count == 0 ? null : await ReadWalPositionAsync(ct);
+            claimed = await ClaimBatchAsync(patch, ids, ct);
+            if (claimed.Count > 0)
+            {
+                rows = await CountClaimedBatchAsync(patch, claimed, prices, batchRejections, ct);
+                var elapsed = started.Elapsed;
+                var finalWal = await ReadWalPositionAsync(ct);
+                var walBytes = initialWal is { } before && finalWal is { } after && after >= before
+                    ? (long?)Math.Min(after - before, (ulong)long.MaxValue) : null;
+                var next = AdaptSize(preferred, minimum, cap, claimed.Count, elapsed, walBytes);
+                current.SuggestedBatchSize = next;
+                current.LastBatchDurationMs = (long)elapsed.TotalMilliseconds;
+                current.LastBatchWalBytes = walBytes;
+                if (next != preferred)
+                    logger.LogInformation(
+                        "Build Lab {Mode} patch {Patch}: batch of {BatchSize} took {ElapsedMs}ms and {WalBytes} WAL bytes; next batch {NextSize}.",
+                        cursorMode, patch, claimed.Count, current.LastBatchDurationMs, walBytes, next);
+            }
+        }
+        catch (Exception exception) when (transaction is not null && !ct.IsCancellationRequested &&
+            ids.Count > minimum && size > minimum && IsBatchTimeout(exception))
+        {
+            throw new AdaptiveBatchTimeout(ids.Count, minimum, exception);
+        }
+        await context.Database.ExecuteSqlAsync($"""
+            INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "LastMatchDate", "LastTimelineSuccessAtUtc",
+                "LastMatchId", "LastCompletedSweepAtUtc", "SweepThroughUtc", "SuggestedBatchSize", "LastBatchDurationMs", "LastBatchWalBytes")
+            VALUES ({patch}, {current.Mode}, {current.LastMatchDate}, {current.LastTimelineSuccessAtUtc},
+                    {current.LastMatchId}, {current.LastCompletedSweepAtUtc}, {current.SweepThroughUtc}, {current.SuggestedBatchSize},
+                    {current.LastBatchDurationMs}, {current.LastBatchWalBytes})
+            ON CONFLICT ("Patch", "Mode") DO UPDATE SET
+                "LastMatchDate" = EXCLUDED."LastMatchDate",
+                "LastTimelineSuccessAtUtc" = EXCLUDED."LastTimelineSuccessAtUtc",
+                "LastMatchId" = EXCLUDED."LastMatchId",
+                "LastCompletedSweepAtUtc" = EXCLUDED."LastCompletedSweepAtUtc",
+                "SweepThroughUtc" = EXCLUDED."SweepThroughUtc",
+                "SuggestedBatchSize" = EXCLUDED."SuggestedBatchSize",
+                "LastBatchDurationMs" = EXCLUDED."LastBatchDurationMs",
+                "LastBatchWalBytes" = EXCLUDED."LastBatchWalBytes"
+            """, ct);
+        if (transaction != null)
+            await transaction.CommitAsync(ct);
+        foreach (var (rejection, count) in batchRejections)
+            rejected[rejection] = rejected.GetValueOrDefault(rejection) + count;
+        return new PageResult(claimed.Count, rows, exhausted);
+    }
+
+    private int AdaptSize(int preferred, int minimum, int cap, int claimed, TimeSpan elapsed, long? walBytes)
+    {
+        var targetSeconds = Math.Clamp(options.TargetBatchSeconds, 1, 1800);
+        var walBudget = (long)Math.Max(1, options.MaxWalMegabytesPerRun) * 1024 * 1024;
+        if (elapsed.TotalSeconds > targetSeconds || walBytes > walBudget / 2)
+            return ReducedSize(preferred, minimum);
+        if (claimed >= preferred && elapsed.TotalSeconds <= targetSeconds / 2.0 &&
+            walBytes is { } measured && measured <= walBudget / 4)
+            return Math.Min(cap, preferred + Math.Max(1, preferred / 4));
+        return preferred;
+    }
+
+    private static int ReducedSize(int size, int minimum) => Math.Max(minimum, size / 2);
+
+    private static bool IsBatchTimeout(Exception exception) =>
+        exception is TimeoutException or PostgresException { SqlState: PostgresErrorCodes.QueryCanceled } or
+            NpgsqlException { InnerException: TimeoutException };
+
+    private async Task PersistBatchReductionAsync(string patch, string cursorMode, int attempted, int minimum, CancellationToken ct)
+    {
+        var suggested = ReducedSize(attempted, minimum);
+        await context.Database.ExecuteSqlAsync($"""
+            INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "SuggestedBatchSize")
+            VALUES ({patch}, {cursorMode}, {suggested})
+            ON CONFLICT ("Patch", "Mode") DO UPDATE SET
+                "SuggestedBatchSize" = LEAST(
+                    COALESCE("BuildLabScanCursors"."SuggestedBatchSize", EXCLUDED."SuggestedBatchSize"),
+                    EXCLUDED."SuggestedBatchSize")
+            """, ct);
+    }
+
+    private async Task<List<Guid>> ClaimBatchAsync(string patch, List<Guid> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0)
+            return [];
+        await using var command = (NpgsqlCommand)context.Database.GetDbConnection().CreateCommand();
+        command.Transaction = (NpgsqlTransaction)context.Database.CurrentTransaction!.GetDbTransaction();
+        command.CommandTimeout = context.Database.GetCommandTimeout() ?? 60;
+        command.CommandText = """
+            INSERT INTO "BuildLabProcessedMatches" ("MatchId", "Patch", "ProcessedAtUtc")
+            SELECT m."Id", @patch, now()
+            FROM "Matches" m
+            WHERE m."Id" = ANY(@ids) AND m."Patch" = @patch AND m."Status" = 1 AND m."Duration" >= 300
+              AND (m."QueueId" = 420 OR (m."QueueId" = 0 AND m."QueueType" = '420'))
+              AND EXISTS (
+                  SELECT 1 FROM "MatchTimelineFetchStates" t
+                  WHERE t."MatchId" = m."Id" AND t."Status" = 1 AND t."SchemaVersion" >= 2
+              )
+            ORDER BY m."Id"
+            ON CONFLICT ("MatchId") DO NOTHING
+            RETURNING "MatchId"
+            """;
+        command.Parameters.AddWithValue("patch", patch);
+        command.Parameters.AddWithValue("ids", ids.ToArray());
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var claimed = new List<Guid>(ids.Count);
+        while (await reader.ReadAsync(ct))
+            claimed.Add(reader.GetGuid(0));
+        return claimed;
+    }
+
+    private async Task<int> CountClaimedBatchAsync(
         string patch,
         List<Guid> matchIds,
         IReadOnlyDictionary<int, int> prices,
@@ -299,6 +659,7 @@ public sealed class BuildLabStatsRefresher(
         var counts = new Dictionary<StatKey, Counts>();
         foreach (var match in participants.GroupBy(participant => participant.MatchId))
         {
+            ct.ThrowIfCancellationRequested();
             // A remake or early surrender says nothing about which build is better.
             if (match.Any(participant => participant.EarlySurrender))
                 continue;
@@ -326,13 +687,13 @@ public sealed class BuildLabStatsRefresher(
                         ? BuildLabDecisions.GoldBucket(TeamGoldDifference(teamGold, participant, timestamp))
                         : BuildLabDecisions.NeutralGoldBucket;
                     var timingSeconds = (decision.TimestampMs ?? 0) / 1000;
-                    Add(counts, participant, 0, AllRegions, decision, patch, bucket, timingSeconds);
+                    Add(counts, participant, 0, AllRegions, decision, bucket, timingSeconds);
                     if (!BuildLabDecisions.CountsInNarrowScopes(decision))
                         continue;
                     if (opponent > 0)
-                        Add(counts, participant, opponent, AllRegions, decision, patch, bucket, timingSeconds);
+                        Add(counts, participant, opponent, AllRegions, decision, bucket, timingSeconds);
                     if (participant.Region.Length > 0)
-                        Add(counts, participant, 0, participant.Region, decision, patch, bucket, timingSeconds);
+                        Add(counts, participant, 0, participant.Region, decision, bucket, timingSeconds);
                 }
             }
         }
@@ -342,37 +703,26 @@ public sealed class BuildLabStatsRefresher(
             .ToDictionary(match => match.Key, match => match.First().Region);
         var regions = matchIds.Select(id => regionByMatch.GetValueOrDefault(id, "")).ToArray();
 
-        await using var transaction = await context.Database.BeginTransactionAsync(ct);
         await UpsertAsync(patch, counts, ct);
-        // Coverage counts only the matches this statement newly ledgered, so a match that was
-        // already counted can never be added to the coverage twice.
         await context.Database.ExecuteSqlRawAsync(
             """
-            WITH ledgered AS (
-                INSERT INTO "BuildLabProcessedMatches" ("MatchId", "Patch", "ProcessedAtUtc")
-                SELECT id, @patch, now() FROM unnest(@ids) AS id
-                ON CONFLICT ("MatchId") DO NOTHING
-                RETURNING "MatchId"
-            )
             INSERT INTO "BuildLabCoverage" ("Patch", "Region", "Matches", "LastCountedAtUtc")
             SELECT @patch, scope.region, count(*), now()
-            FROM ledgered
-            JOIN unnest(@ids, @regions) AS batch(id, region) ON batch.id = ledgered."MatchId"
-            CROSS JOIN LATERAL (VALUES (@all), (NULLIF(batch.region, ''))) AS scope(region)
+            FROM unnest(@regions) AS batch(region)
+            CROSS JOIN LATERAL (VALUES (@all), (NULLIF(NULLIF(batch.region, ''), @all))) AS scope(region)
             WHERE scope.region IS NOT NULL
             GROUP BY scope.region
+            ORDER BY scope.region
             ON CONFLICT ("Patch", "Region") DO UPDATE SET
                 "Matches" = "BuildLabCoverage"."Matches" + EXCLUDED."Matches",
                 "LastCountedAtUtc" = EXCLUDED."LastCountedAtUtc"
             """,
             [
                 new NpgsqlParameter("patch", patch),
-                new NpgsqlParameter("ids", matchIds.ToArray()),
                 new NpgsqlParameter("regions", regions),
                 new NpgsqlParameter("all", AllRegions)
             ],
             ct);
-        await transaction.CommitAsync(ct);
         return counts.Count;
     }
 
@@ -396,7 +746,6 @@ public sealed class BuildLabStatsRefresher(
         int opponent,
         string region,
         BuildLabDecision decision,
-        string patch,
         short bucket,
         long timingSeconds)
     {
@@ -418,70 +767,90 @@ public sealed class BuildLabStatsRefresher(
         value.TimingSecondsSum += timingSeconds;
     }
 
+    internal const string MergeStagingSql = """
+        INSERT INTO "BuildLabOptionStats" (
+            "ChampionId", "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage",
+            "Patch", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
+        SELECT "ChampionId", "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage",
+               @patch, "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum"
+        FROM pg_temp.build_lab_batch_stage
+        ORDER BY "ChampionId", "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
+        ON CONFLICT ("ChampionId", "Role", "OpponentChampionId", "Region", "PrefixHash", "Family",
+                     "Stage", "Patch", "ActionKey", "GoldBucket")
+        DO UPDATE SET
+            "Games" = "BuildLabOptionStats"."Games" + EXCLUDED."Games",
+            "Wins" = "BuildLabOptionStats"."Wins" + EXCLUDED."Wins",
+            "TimingSecondsSum" = "BuildLabOptionStats"."TimingSecondsSum" + EXCLUDED."TimingSecondsSum"
+        """;
+
     private async Task UpsertAsync(string patch, Dictionary<StatKey, Counts> counts, CancellationToken ct)
     {
         if (counts.Count == 0)
             return;
-        // Keep individual statements bounded even when 25 matches expand into thousands of options.
-        // All chunks still share CountBatchAsync's transaction with the ledger and coverage.
-        // Follow the primary-key order to reduce random index access on the HDD and keep lock
-        // acquisition order consistent between statements.
-        var ordered = counts.Keys.OrderBy(key => key.ChampionId)
-            .ThenBy(key => key.Role, StringComparer.Ordinal)
-            .ThenBy(key => key.OpponentChampionId)
-            .ThenBy(key => key.Region, StringComparer.Ordinal)
-            .ThenBy(key => key.PrefixHash)
-            .ThenBy(key => key.Family)
-            .ThenBy(key => key.Stage)
-            .ThenBy(key => key.ActionKey, StringComparer.Ordinal)
-            .ThenBy(key => key.GoldBucket);
-        foreach (var chunk in ordered.Chunk(500))
-            await UpsertChunkAsync(patch, chunk, counts, ct);
-    }
-
-    private async Task UpsertChunkAsync(
-        string patch, StatKey[] keys, Dictionary<StatKey, Counts> counts, CancellationToken ct)
-    {
-        var values = keys.Select(key => counts[key]).ToArray();
-        await context.Database.ExecuteSqlRawAsync(
-            """
-            INSERT INTO "BuildLabOptionStats" (
+        await context.Database.ExecuteSqlRawAsync("""
+            CREATE TEMP TABLE IF NOT EXISTS build_lab_batch_stage (
+                "ChampionId" integer NOT NULL,
+                "Role" text NOT NULL,
+                "OpponentChampionId" integer NOT NULL,
+                "Region" text NOT NULL,
+                "PrefixHash" bigint NOT NULL,
+                "Family" smallint NOT NULL,
+                "Stage" smallint NOT NULL,
+                "ActionKey" text NOT NULL,
+                "GoldBucket" smallint NOT NULL,
+                "Games" integer NOT NULL,
+                "Wins" integer NOT NULL,
+                "TimingSecondsSum" bigint NOT NULL
+            ) ON COMMIT DROP;
+            TRUNCATE pg_temp.build_lab_batch_stage;
+            """, ct);
+        var connection = (NpgsqlConnection)context.Database.GetDbConnection();
+        await using (var importer = await connection.BeginBinaryImportAsync("""
+            COPY pg_temp.build_lab_batch_stage (
                 "ChampionId", "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage",
-                "Patch", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
-            SELECT champion, role, opponent, region, prefix, family, stage,
-                   @patch, action, bucket, games, wins, timing
-            FROM unnest(@champion, @role, @opponent, @region, @prefix, @family, @stage,
-                        @action, @bucket, @games, @wins, @timing)
-                 AS t(champion, role, opponent, region, prefix, family, stage,
-                      action, bucket, games, wins, timing)
-            ON CONFLICT ("ChampionId", "Role", "OpponentChampionId", "Region", "PrefixHash", "Family",
-                         "Stage", "Patch", "ActionKey", "GoldBucket")
-            DO UPDATE SET
-                "Games" = "BuildLabOptionStats"."Games" + EXCLUDED."Games",
-                "Wins" = "BuildLabOptionStats"."Wins" + EXCLUDED."Wins",
-                "TimingSecondsSum" = "BuildLabOptionStats"."TimingSecondsSum" + EXCLUDED."TimingSecondsSum"
-            """,
-            [
-                new NpgsqlParameter("patch", patch),
-                new NpgsqlParameter("champion", keys.Select(key => key.ChampionId).ToArray()),
-                new NpgsqlParameter("role", NpgsqlDbType.Array | NpgsqlDbType.Text)
-                    { Value = keys.Select(key => key.Role).ToArray() },
-                new NpgsqlParameter("opponent", keys.Select(key => key.OpponentChampionId).ToArray()),
-                new NpgsqlParameter("region", NpgsqlDbType.Array | NpgsqlDbType.Text)
-                    { Value = keys.Select(key => key.Region).ToArray() },
-                new NpgsqlParameter("prefix", keys.Select(key => key.PrefixHash).ToArray()),
-                new NpgsqlParameter("family", keys.Select(key => (short)key.Family).ToArray()),
-                new NpgsqlParameter("stage", keys.Select(key => key.Stage).ToArray()),
-                new NpgsqlParameter("action", NpgsqlDbType.Array | NpgsqlDbType.Text)
-                    { Value = keys.Select(key => key.ActionKey).ToArray() },
-                new NpgsqlParameter("bucket", keys.Select(key => key.GoldBucket).ToArray()),
-                new NpgsqlParameter("games", values.Select(value => value.Games).ToArray()),
-                new NpgsqlParameter("wins", values.Select(value => value.Wins).ToArray()),
-                new NpgsqlParameter("timing", values.Select(value => value.TimingSecondsSum).ToArray())
-            ],
-            ct);
+                "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
+            FROM STDIN (FORMAT BINARY)
+            """, ct))
+        {
+            foreach (var (key, value) in counts)
+            {
+                await importer.StartRowAsync(ct);
+                await importer.WriteAsync(key.ChampionId, NpgsqlDbType.Integer, ct);
+                await importer.WriteAsync(key.Role, NpgsqlDbType.Text, ct);
+                await importer.WriteAsync(key.OpponentChampionId, NpgsqlDbType.Integer, ct);
+                await importer.WriteAsync(key.Region, NpgsqlDbType.Text, ct);
+                await importer.WriteAsync(key.PrefixHash, NpgsqlDbType.Bigint, ct);
+                await importer.WriteAsync((short)key.Family, NpgsqlDbType.Smallint, ct);
+                await importer.WriteAsync(key.Stage, NpgsqlDbType.Smallint, ct);
+                await importer.WriteAsync(key.ActionKey, NpgsqlDbType.Text, ct);
+                await importer.WriteAsync(key.GoldBucket, NpgsqlDbType.Smallint, ct);
+                await importer.WriteAsync(value.Games, NpgsqlDbType.Integer, ct);
+                await importer.WriteAsync(value.Wins, NpgsqlDbType.Integer, ct);
+                await importer.WriteAsync(value.TimingSecondsSum, NpgsqlDbType.Bigint, ct);
+            }
+            var copied = await importer.CompleteAsync(ct);
+            if (copied != (ulong)counts.Count)
+                throw new InvalidOperationException("Build Lab staging row count does not match accumulated decisions.");
+        }
+        await context.Database.ExecuteSqlRawAsync(MergeStagingSql, [new NpgsqlParameter("patch", patch)], ct);
     }
 
+    private sealed class ScanCandidate
+    {
+        public Guid MatchId { get; set; }
+        public long MatchDate { get; set; }
+        public DateTime? TimelineSuccessAtUtc { get; set; }
+        public bool Eligible { get; set; }
+    }
+
+    private readonly record struct PageResult(int Matches, int Rows, bool Exhausted);
+    private readonly record struct BacklogSample(long Count, DateTime? SampledAtUtc);
+    private sealed class AdaptiveBatchTimeout(int batchSize, int minimumSize, Exception cause)
+        : Exception("Build Lab batch timed out.", cause)
+    {
+        public int BatchSize { get; } = batchSize;
+        public int MinimumSize { get; } = minimumSize;
+    }
     private sealed record ParticipantRow(
         Guid Id,
         Guid MatchId,

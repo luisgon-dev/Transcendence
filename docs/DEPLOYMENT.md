@@ -115,6 +115,8 @@ until completion. If construction is interrupted, inspect `pg_index.indisvalid` 
 `IX_BuildLabOptionStats_Patch` and resolve any invalid index artifact through reviewed maintenance
 before retrying the release; an application rollback does not remove the index.
 
+`AnalyticsThroughputCheckpoints` expands cursor, source-watermark and priority state and generates concurrent indexes `IX_Matches_AnalyticsScan`, `IX_Matches_AnalyticsFetched`, `IX_Matches_BuildLabDiscovery` and `IX_MatchTimelineFetchStates_AnalyticsSuccess`. Confirm disk headroom for all four before promotion. Monitor `pg_stat_progress_create_index` and `pg_index.indisvalid` for each; interrupted concurrent index creation can leave an invalid index that requires reviewed recovery before retry. Existing facts and aggregates remain readable. Older coaching source-watermark records are repaired conservatively before the new archive gate accepts them. Neither release rollback nor a queue pause resets or deletes prior counts.
+
 A failed release stays quarantined across polls and reports a nonzero exit and
 degraded metrics. A newer verified release can proceed. Inspect the private
 `attempts/<release>/` directory before an explicit retry:

@@ -16,8 +16,8 @@ SELECT DISTINCT f."MatchId", 1, now(), decode(
 FROM "CoachingMatchFacts" f WHERE f."Patch"='99.1'
 ON CONFLICT ("MatchId") DO NOTHING;
 
-INSERT INTO "CoachingMatchMaterializations" ("MatchId", "Version", "SourceTimelineSchemaVersion", "TimelineCapturedAtUtc", "MaterializedAtUtc")
-SELECT p."MatchId", 1, 0, p."CapturedAtUtc", now() FROM "CoachingTimelinePayloads" p
+INSERT INTO "CoachingMatchMaterializations" ("MatchId", "Version", "SourceFetchedAtUtc", "SourceTimelineSchemaVersion", "TimelineCapturedAtUtc", "MaterializedAtUtc")
+SELECT p."MatchId", 1, m."FetchedAt", 0, p."CapturedAtUtc", now() FROM "CoachingTimelinePayloads" p
 JOIN "Matches" m ON m."Id"=p."MatchId" WHERE m."Patch"='99.1'
 ON CONFLICT ("MatchId") DO NOTHING;
 

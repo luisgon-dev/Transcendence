@@ -153,6 +153,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     {
         CoachingModelConfiguration.ConfigureCoaching(modelBuilder);
         HistoricalAnalyticsModelConfiguration.ConfigureHistoricalAnalytics(modelBuilder);
+        modelBuilder.ConfigureBuildLabThroughput();
         modelBuilder.ConfigureDraft();
 
         modelBuilder.Entity<MatchArchiveChunk>(entity =>
@@ -223,6 +224,15 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         // Helpful secondary indexes for query patterns on matches
         modelBuilder.Entity<Match>()
             .HasIndex(x => x.MatchDate);
+        modelBuilder.Entity<Match>()
+            .HasIndex(x => new { x.MatchDate, x.Id })
+            .HasDatabaseName("IX_Matches_AnalyticsScan")
+            .HasAnnotation("Npgsql:CreatedConcurrently", true);
+        modelBuilder.Entity<Match>()
+            .HasIndex(x => new { x.FetchedAt, x.Id })
+            .HasDatabaseName("IX_Matches_AnalyticsFetched")
+            .HasFilter("\"Status\" = 1 AND \"FetchedAt\" IS NOT NULL")
+            .HasAnnotation("Npgsql:CreatedConcurrently", true);
         modelBuilder.Entity<Match>()
             .HasIndex(x => x.QueueType);
         modelBuilder.Entity<Match>()
@@ -618,6 +628,10 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
                 .OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(x => x.Status);
             entity.HasIndex(x => x.LastAttemptAtUtc);
+            entity.HasIndex(x => new { x.LastSuccessAtUtc, x.MatchId })
+                .HasDatabaseName("IX_MatchTimelineFetchStates_AnalyticsSuccess")
+                .HasFilter("\"Status\" = 1 AND \"LastSuccessAtUtc\" IS NOT NULL")
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
         });
 
         modelBuilder.Entity<MatchTimelineFetchState>()

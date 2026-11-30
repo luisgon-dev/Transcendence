@@ -40,6 +40,7 @@ public sealed class CoachingMatchMaterialization
 {
     public Guid MatchId { get; set; }
     public int Version { get; set; }
+    public DateTime? SourceFetchedAtUtc { get; set; }
     public int SourceTimelineSchemaVersion { get; set; }
     public DateTime? SourceTimelineSuccessAtUtc { get; set; }
     public DateTime? TimelineCapturedAtUtc { get; set; }
@@ -50,8 +51,19 @@ public sealed class CoachingScanCursor
 {
     public string Scope { get; set; } = "";
     public long? LastMatchDate { get; set; }
+    public DateTime? LastSourceAtUtc { get; set; }
+    public DateTime? ScanUpperBoundUtc { get; set; }
+    public DateTime? LastVisitedAtUtc { get; set; }
     public Guid? LastMatchId { get; set; }
     public DateTime? LastCompletedSweepAtUtc { get; set; }
+}
+
+public sealed class CoachingPriorityWork
+{
+    public Guid MatchId { get; set; }
+    public Guid Generation { get; set; }
+    public DateTime RequestedAtUtc { get; set; }
+    public DateTime NotBeforeUtc { get; set; }
 }
 
 public sealed class CoachingTimelinePayload

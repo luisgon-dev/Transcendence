@@ -51,6 +51,10 @@ public sealed class WorkerRecurringJobPolicy(
     public const string RefreshBuildLabStatsJobId = "refresh-build-lab-stats";
     public const string RefreshCoachingFactsJobId = "refresh-coaching-facts";
     public const string RefreshHistoricalAnalyticsJobId = "refresh-historical-analytics";
+    public const string RefreshCoachingBackfillJobId = "refresh-coaching-backfill";
+    public const string RefreshHistoricalBackfillJobId = "refresh-historical-backfill";
+    public const string ReplayHistoricalArchivesJobId = "replay-historical-archives";
+    public const string RefreshBuildLabBackfillJobId = "refresh-build-lab-backfill";
     public const string RefreshDatasetStatsJobId = "refresh-dataset-stats";
     public const string ArchiveMatchesJobId = "archive-matches";
 
@@ -95,6 +99,10 @@ public sealed class WorkerRecurringJobPolicy(
         RefreshBuildLabStatsJobId,
         RefreshCoachingFactsJobId,
         RefreshHistoricalAnalyticsJobId,
+        RefreshCoachingBackfillJobId,
+        RefreshHistoricalBackfillJobId,
+        ReplayHistoricalArchivesJobId,
+        RefreshBuildLabBackfillJobId,
         RefreshDatasetStatsJobId,
         ArchiveMatchesJobId,
         RetiredCreateBuildLabGenerationJobId,
@@ -129,6 +137,26 @@ public sealed class WorkerRecurringJobPolicy(
                 schedule.RefreshHistoricalAnalyticsCron, schedule.EnableRefreshHistoricalAnalytics,
                 (manager, cron) => manager.AddOrUpdate<RefreshHistoricalAnalyticsJob>(RefreshHistoricalAnalyticsJobId,
                     job => job.ExecuteAsync(CancellationToken.None), cron,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc })),
+            CreateDescriptor(RefreshCoachingBackfillJobId, "Jobs:Schedule:RefreshCoachingBackfillCron",
+                schedule.RefreshCoachingBackfillCron, schedule.EnableRefreshCoachingFacts && schedule.EnableRefreshCoachingBackfill,
+                (manager, cron) => manager.AddOrUpdate<RefreshCoachingFactsJob>(RefreshCoachingBackfillJobId,
+                    job => job.ExecuteBackfillAsync(CancellationToken.None), cron,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc })),
+            CreateDescriptor(RefreshHistoricalBackfillJobId, "Jobs:Schedule:RefreshHistoricalBackfillCron",
+                schedule.RefreshHistoricalBackfillCron, schedule.EnableRefreshHistoricalAnalytics && schedule.EnableRefreshHistoricalBackfill,
+                (manager, cron) => manager.AddOrUpdate<RefreshHistoricalAnalyticsJob>(RefreshHistoricalBackfillJobId,
+                    job => job.ExecuteBackfillAsync(CancellationToken.None), cron,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc })),
+            CreateDescriptor(ReplayHistoricalArchivesJobId, "Jobs:Schedule:ReplayHistoricalArchivesCron",
+                schedule.ReplayHistoricalArchivesCron, schedule.EnableRefreshHistoricalAnalytics && schedule.EnableReplayHistoricalArchives,
+                (manager, cron) => manager.AddOrUpdate<RefreshHistoricalAnalyticsJob>(ReplayHistoricalArchivesJobId,
+                    job => job.ExecuteArchiveAsync(CancellationToken.None), cron,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc })),
+            CreateDescriptor(RefreshBuildLabBackfillJobId, "Jobs:Schedule:RefreshBuildLabBackfillCron",
+                schedule.RefreshBuildLabBackfillCron, schedule.EnableRefreshBuildLabStats && schedule.EnableRefreshBuildLabBackfill,
+                (manager, cron) => manager.AddOrUpdate<RefreshBuildLabStatsJob>(RefreshBuildLabBackfillJobId,
+                    job => job.ExecuteBackfillAsync(CancellationToken.None), cron,
                     new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc })),
             CreateDescriptor(ArchiveMatchesJobId, "Jobs:Schedule:ArchiveMatchesCron",
                 schedule.ArchiveMatchesCron, schedule.EnableArchiveMatches,

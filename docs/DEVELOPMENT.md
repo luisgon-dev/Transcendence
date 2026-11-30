@@ -754,6 +754,7 @@ below first: the flip costs a multi-day, rate-gated re-ingestion of the retained
 | --- | --- | --- |
 | `Enabled` | `false` | Serving, the refresh, **and** the detailed timeline capture it reads |
 | `MatchBatchSize` | `25` | Matches counted per transaction |
+| `RetryBackfillOnPressure` | `true` | Allow one delayed historical page retry after a pressure deferral |
 | `MaxMatchesPerRun` | `500` | Per-run match bound; catch-up spans small recurring runs |
 | `PriorPatchesToRefresh` | `2` | Patches before the active one still topped up with late matches |
 | `PatchesToRetain` | `4` | Newest patches whose counts are kept; older stats and then ledger rows drain in bounded batches |
@@ -767,12 +768,17 @@ Environment variables Compose supplies:
 | Variable | Consumed by |
 | --- | --- |
 | `BUILD_LAB_ENABLED` | `Analytics__BuildLab__Enabled` on the **worker** (the refresh, timeline extras + the effective timeline schema version) *and* the **WebAPI** (serving — without it the API answers "not enabled" even while the worker counts) — one switch |
+| `BUILD_LAB_RETRY_ON_PRESSURE` | Set to `false` on the worker to suppress new and pending pressure retries. Regular refreshes keep their normal schedule. |
 | `TRN_FEATURE_BUILD_LAB`, `TRN_FEATURE_CHAMPION_RECOMMENDATIONS`, `TRN_FEATURE_BUILD_REFERENCE_LINKS` | web; independently expose each consumer surface once the active patch has been counted |
 
 Compose also supplies `BUILD_LAB_MATCH_BATCH_SIZE`, `BUILD_LAB_MAX_MATCHES_PER_RUN`,
 `BUILD_LAB_MAX_RUN_SECONDS`, `BUILD_LAB_BATCH_DELAY_MS`, `BUILD_LAB_MAX_WAL_MB`, and
 `BUILD_LAB_COMMAND_TIMEOUT_SECONDS` for the bounded worker refresh. Other Build Lab settings remain
 config-file settings; see the HDD operating limits below for the production overrides.
+
+Use `transcendence_buildlab_pressure_retry_matches_total` to count matches committed on a retry.
+Compare the decrease between timestamped backlog samples with foreground API p95 and database WAL
+growth over the same period to measure the effect on ingestion.
 
 Tests: `BuildLabDecisionsTests` and `BuildLabEstimatorTests` (`tests/Transcendence.Service.Core.Tests`)
 cover the pure replay and estimator; `BuildLabRealPostgresTests` (`tests/Transcendence.IntegrationTests`)

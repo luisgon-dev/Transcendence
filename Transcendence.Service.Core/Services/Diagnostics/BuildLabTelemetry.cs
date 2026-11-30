@@ -17,6 +17,7 @@ public sealed class BuildLabTelemetry : IDisposable
     private readonly Meter meter = new(MeterName, "2.0.0");
     private readonly Counter<long> refreshRuns;
     private readonly Counter<long> matchesCounted;
+    private readonly Counter<long> pressureRetryMatches;
     // An anchor, not an age: the gauge subtracts it from the observation time so the reported age keeps
     // growing between runs instead of freezing at the value the last run wrote.
     private long lastSuccessUnixSeconds;
@@ -31,6 +32,8 @@ public sealed class BuildLabTelemetry : IDisposable
         matchesCounted = meter.CreateCounter<long>(
             "transcendence_buildlab_matches_counted",
             description: "Matches whose build decisions were added to the Build Lab stats.");
+        pressureRetryMatches = meter.CreateCounter<long>("transcendence_buildlab_pressure_retry_matches",
+            description: "Matches committed by a delayed historical pressure retry.");
         meter.CreateObservableGauge(
             "transcendence_buildlab_last_success_age_seconds",
             () =>
@@ -53,12 +56,14 @@ public sealed class BuildLabTelemetry : IDisposable
         foreach (var result in Results)
             refreshRuns.Add(0, new KeyValuePair<string, object?>("result", result));
         matchesCounted.Add(0);
+        pressureRetryMatches.Add(0);
     }
 
     public void RecordRun(string result) =>
         refreshRuns.Add(1, new KeyValuePair<string, object?>("result", result));
 
     public void RecordMatchesCounted(int count) => matchesCounted.Add(count);
+    public void RecordPressureRetryMatches(int count) => pressureRetryMatches.Add(count);
 
     public void RecordResult(long backlog, DateTime? backlogSampledAtUtc, bool completedOrMadeProgress)
     {

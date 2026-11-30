@@ -347,7 +347,9 @@ jobs:
       - name: Hot-table DDL lint (newly-added migrations)
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || 'origin/main' }}
-        run: bash scripts/ci/check-migrations.sh
+        run: |
+          bash scripts/ci/test-check-migrations.sh
+          bash scripts/ci/check-migrations.sh
 
       # Fails if the EF model and the latest migration snapshot have drifted
       # (an entity changed without a migration → deployed code expects columns

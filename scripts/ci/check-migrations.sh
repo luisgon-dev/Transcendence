@@ -1,21 +1,10 @@
 #!/usr/bin/env bash
 #
-# check-migrations.sh — hot-table DDL safety lint for EF migrations.
-#
-# Fails when a migration ADDED by this branch (vs the base ref) performs DDL that
-# write-locks or rewrites one of the large, continuously-written tables. Such DDL
-# must be applied out-of-band — see docs/DEVELOPMENT.md, "Applying index migrations
-# to hot tables". Only newly-added migrations are inspected, so the many existing
-# plain-CreateIndex migrations already in history are never flagged.
-#
-# Env:
-#   BASE_REF   git ref to diff against (default: origin/main)
-#
 set -euo pipefail
 
 BASE_REF="${BASE_REF:-origin/main}"
 MIG_DIR='Transcendence.Service/Migrations'
-HOT_TABLES='Summoners|Matches|MatchParticipants|MatchParticipantTimelineSnapshots'
+HOT_TABLES='Summoners|Matches|MatchParticipants|MatchParticipantTimelineSnapshots|MatchTimelineFetchStates|BuildLabOptionStats'
 
 if ! git rev-parse --verify -q "${BASE_REF}^{commit}" >/dev/null 2>&1; then
   echo "check-migrations: base ref '${BASE_REF}' not found; skipping hot-table lint."
@@ -39,11 +28,8 @@ violations=0
 for f in "${NEW_MIGRATIONS[@]}"; do
   [ -f "$f" ] || continue
 
-  # (1) CreateIndex on a hot table — CREATE INDEX always takes a SHARE lock that
-  #     blocks writes for the full build. Split RS on ");" so each migrationBuilder
-  #     call is one record and the table is matched to the CreateIndex it belongs to.
-  if awk 'BEGIN{RS=");"} /CreateIndex\(/ && /table: *"('"$HOT_TABLES"')"/ {hit=1} END{exit !hit}' "$f"; then
-    echo "::error file=$f::Adds an index on a hot table (Summoners/Matches/MatchParticipants/MatchParticipantTimelineSnapshots) via plain CreateIndex, which write-locks the table. Build it with migrationBuilder.Sql("CREATE INDEX CONCURRENTLY IF NOT EXISTS ...", suppressTransaction: true) instead — see docs/DEVELOPMENT.md 'Applying index migrations to hot tables'."
+  if awk 'BEGIN{RS=");"} /CreateIndex\(/ && /table:[[:space:]]*"('"$HOT_TABLES"')"/ && !/[.]Annotation[[:space:]]*\([[:space:]]*"Npgsql:CreatedConcurrently"[[:space:]]*,[[:space:]]*true([[:space:]]*\)|[[:space:]]*$)/ {hit=1} END{exit !hit}' "$f"; then
+    echo "::error file=$f::Adds a blocking index on a hot table without the generated Npgsql:CreatedConcurrently=true annotation. Configure the concurrent index in the EF model and regenerate the migration; see docs/DEVELOPMENT.md 'Applying index migrations to hot tables'."
     violations=$((violations + 1))
   fi
 
@@ -51,7 +37,7 @@ for f in "${NEW_MIGRATIONS[@]}"; do
   #     rewrites the entire table under lock. (Plain constant defaultValue is a
   #     fast metadata-only default on PostgreSQL 11+, so it is not flagged.)
   if awk 'BEGIN{RS=");"} /AddColumn[<(]/ && /table: *"('"$HOT_TABLES"')"/ && /defaultValueSql:/ {hit=1} END{exit !hit}' "$f"; then
-    echo "::error file=$f::Adds a column with a SQL default (defaultValueSql) on a hot table; a volatile default rewrites the whole table under lock. Review and apply out-of-band if needed — see docs/DEVELOPMENT.md."
+    echo "::error file=$f::Adds a column with a SQL default (defaultValueSql) on a hot table; a volatile default rewrites the whole table under lock. Redesign the model change and regenerate the migration — see docs/DEVELOPMENT.md."
     violations=$((violations + 1))
   fi
 done

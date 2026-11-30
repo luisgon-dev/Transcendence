@@ -12,6 +12,7 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
 {
     private HistoricalAnalyticsOptions Settings => options.Value;
     private long MaximumBytes => Math.Clamp(Settings.ColumnarMaxChunkMegabytes, 1, 2048) * 1024L * 1024L;
+    private long MaximumSpillBytes => Math.Clamp(Settings.ColumnarTempMegabytes, 128, 4096) * 1024L * 1024L;
     public override bool Enabled => Settings.ColumnarEnabled;
 
     internal override async Task<IHistoricalColumnarReader?> TryOpenAsync(HistoricalColumnarSource source, CancellationToken ct)
@@ -26,6 +27,7 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
             var manifest = await ColumnarStorage.ReadCurrentManifestAsync(source, MaximumBytes, timeout.Token);
             if (manifest is null) return null;
             local = new ColumnarScratch();
+            local.EnsureSpace(manifest.Files.Values.Sum(f => f.Bytes) + MaximumSpillBytes);
             await ColumnarStorage.StageAsync(source, manifest, local, MaximumBytes, timeout.Token);
             engine = new ColumnarDuckDb(local.SpillPath, Settings, timeout.Token);
             var reader = new ColumnarReader(source, manifest, local, engine, logger);
@@ -80,9 +82,11 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
                 {
                     roster ??= await HistoricalArchiveReplay.ReadRosterAsync(source.Directory, source.Manifest, token);
                     using var local = new ColumnarScratch();
+                    var remainingBytes = MaximumBytes - progress.Files.Values.Sum(f => f.Bytes);
+                    local.EnsureSpace(remainingBytes + MaximumSpillBytes);
                     using var engine = new ColumnarDuckDb(local.SpillPath, Settings, token);
                     var rows = await engine.BuildStageAsync(source, roster, local.DirectoryPath, stage,
-                        MaximumBytes - progress.Files.Values.Sum(f => f.Bytes), token);
+                        remainingBytes, token);
                     return await ColumnarStorage.CommitStageAsync(source, progress, local, rows, MaximumBytes, token);
                 }, ct);
             }

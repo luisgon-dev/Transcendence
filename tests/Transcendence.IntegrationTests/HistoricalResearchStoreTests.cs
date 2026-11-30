@@ -35,7 +35,7 @@ public sealed class HistoricalResearchStoreTests(PostgresIntegrationFixture fixt
         await container.StartAsync();
 
         using var http = new HttpClient();
-        ResearchClickHouse Client(string user, string password) => new(http, Options.Create(new ResearchClickHouseOptions
+        ResearchClickHouse Client(string user, string password, HttpClient? transport = null) => new(transport ?? http, Options.Create(new ResearchClickHouseOptions
         {
             Endpoint = $"http://{container.Hostname}:{container.GetMappedPublicPort(8123)}", User = user, Password = password,
             ShardsPerRun = 50
@@ -71,6 +71,30 @@ public sealed class HistoricalResearchStoreTests(PostgresIntegrationFixture fixt
             actual.Should().BeEquivalentTo(expected, opts => opts.WithStrictOrdering());
         }
 
+        var corrected = live.First(r => r.Dimension == HistoricalResearchDimension.Item && r.Wins < r.Games);
+        var before = await canonical.GetChampionAsync(champion, "ALL", "ALL", "ALL", 3, patches[^1], null, corrected.DimensionId, default);
+        using var interrupt = new HttpClient(new BeforeResearchRead(async ct =>
+        {
+            await using var concurrent = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>().UseNpgsql(fixture.ConnectionString).Options);
+            await using var correction = await concurrent.Database.BeginTransactionAsync(ct);
+            var row = await concurrent.Set<HistoricalResearchStat>().FindAsync([corrected.SchemaVersion, corrected.Patch,
+                corrected.PlatformRegion, corrected.Role, champion, corrected.RankTier, corrected.RankProvenance, corrected.Dimension, corrected.DimensionId], ct);
+            row!.Wins++;
+            var revision = await concurrent.Set<HistoricalResearchPublication>().SingleAsync(p => p.ChampionId == champion, ct);
+            revision.Revision = Guid.NewGuid();
+            revision.CheckedAtUtc = DateTime.UtcNow.AddMinutes(-2);
+            await concurrent.SaveChangesAsync(ct);
+            await correction.CommitAsync(ct);
+            await writer.ExecuteAsync("ALTER TABLE research.slices_v1 DROP PARTITION 1000103", ct);
+        }));
+        var racedReader = new ResearchDimensionReader(db, Client("research_reader", readerPassword, interrupt), NullLogger<ResearchDimensionReader>.Instance);
+        var raced = await new HistoricalResearchService(db, options, racedReader)
+            .GetChampionAsync(champion, "ALL", "ALL", "ALL", 3, patches[^1], null, corrected.DimensionId, default);
+        raced.Should().BeEquivalentTo(before, opts => opts.WithStrictOrdering());
+        var after = await canonical.GetChampionAsync(champion, "ALL", "ALL", "ALL", 3, patches[^1], null, corrected.DimensionId, default);
+        long ItemWins(HistoricalResearchResponse view) => view.Items.Single(i => i.Id == corrected.DimensionId).Points.Sum(p => p.Wins);
+        ItemWins(after).Should().Be(ItemWins(before) + 1);
+
         await Assert.ThrowsAsync<HttpRequestException>(() => reader.ExecuteAsync("ALTER TABLE research.slices_v1 DROP PARTITION 1000103", default));
         var marker = await db.Set<HistoricalResearchPublication>().SingleAsync(p => p.ChampionId == champion);
         marker.Revision = Guid.NewGuid();
@@ -87,4 +111,13 @@ public sealed class HistoricalResearchStoreTests(PostgresIntegrationFixture fixt
         await publisher.RunAsync(default);
         (await dimensions.TryReadAsync(champion, patches, "ALL", "ALL", null, default)).Should().NotBeNull();
     }
+    private sealed class BeforeResearchRead(Func<CancellationToken, Task> correct) : DelegatingHandler(new HttpClientHandler())
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            await correct(ct);
+            return await base.SendAsync(request, ct);
+        }
+    }
+
 }

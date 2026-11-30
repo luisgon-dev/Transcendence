@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿using System.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -48,6 +49,17 @@ public sealed class HistoricalResearchService(TranscendenceContext db, IOptions<
     }
 
     public async Task<HistoricalResearchResponse> GetChampionAsync(int championId, string role, string region, string rankTier,
+        int window, string? endingPatch, int? opponentChampionId, int? itemId, CancellationToken ct)
+    {
+        await using var snapshot = db.Database.IsNpgsql() && db.Database.CurrentTransaction == null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
+            : null;
+        var response = await ReadChampionAsync(championId, role, region, rankTier, window, endingPatch, opponentChampionId, itemId, ct);
+        if (snapshot != null) await snapshot.CommitAsync(ct);
+        return response;
+    }
+
+    private async Task<HistoricalResearchResponse> ReadChampionAsync(int championId, string role, string region, string rankTier,
         int window, string? endingPatch, int? opponentChampionId, int? itemId, CancellationToken ct)
     {
         var patchesQuery = db.Patches.AsNoTracking().AsQueryable();

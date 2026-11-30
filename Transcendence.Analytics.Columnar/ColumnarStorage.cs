@@ -14,11 +14,19 @@ internal sealed record ColumnarManifest(int Version, string RelativePath, string
 
 internal sealed class ColumnarScratch : IDisposable
 {
+    private static int reclaimed;
     public string DirectoryPath { get; }
     public string SpillPath => Path.Combine(DirectoryPath, "spill");
 
+    public void EnsureSpace(long bytes)
+    {
+        var root = Path.GetPathRoot(DirectoryPath) ?? throw new IOException("Columnar scratch volume is unavailable.");
+        if (new DriveInfo(root).AvailableFreeSpace < bytes) throw new IOException("Columnar scratch volume lacks its bounded working-space allowance.");
+    }
+
     public ColumnarScratch()
     {
+        if (Interlocked.Exchange(ref reclaimed, 1) == 0) ReclaimStaleScratch();
         DirectoryPath = Path.Combine(Path.GetTempPath(), "trn-columnar-" + Guid.NewGuid().ToString("N"));
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(DirectoryPath);
         else Directory.CreateDirectory(DirectoryPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -29,11 +37,25 @@ internal sealed class ColumnarScratch : IDisposable
     {
         try
         {
-            var root = Path.GetFullPath(Path.GetTempPath());
-            var path = Path.GetFullPath(DirectoryPath);
-            if (Path.GetDirectoryName(path) == Path.GetFullPath(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) &&
-                Path.GetFileName(path).StartsWith("trn-columnar-", StringComparison.Ordinal) && new DirectoryInfo(path).LinkTarget is null && Directory.Exists(path))
-                Directory.Delete(path, recursive: true);
+            if (IsOwnedScratch(DirectoryPath) && Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath, recursive: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static bool IsOwnedScratch(string path)
+    {
+        var relative = Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(path));
+        const string prefix = "trn-columnar-";
+        return relative.StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParseExact(relative[prefix.Length..], "N", out _) &&
+            new DirectoryInfo(path).LinkTarget is null;
+    }
+
+    private static void ReclaimStaleScratch()
+    {
+        try
+        {
+            foreach (var path in Directory.EnumerateDirectories(Path.GetTempPath(), "trn-columnar-*").Take(16))
+                if (IsOwnedScratch(path) && Directory.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-1)) Directory.Delete(path, recursive: true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
@@ -66,7 +88,7 @@ internal static class ColumnarStorage
         var output = new Dictionary<string, ColumnarRawFile>(StringComparer.Ordinal);
         foreach (var table in RequiredTables.Concat(OptionalTables.Where(source.Manifest.Rows.ContainsKey)))
         {
-            if (!source.Manifest.Rows.TryGetValue(table, out var descriptor))
+            if (!source.Manifest.Rows.TryGetValue(table, out var descriptor) || descriptor is null)
                 throw new InvalidDataException($"Archive lacks required {table} source.");
             var path = Path.Combine(source.Directory, table + ".csv.gz");
             var info = RegularFile(path);
@@ -95,7 +117,7 @@ internal static class ColumnarStorage
         long bytes = 0;
         foreach (var table in ColumnarDuckDb.Tables)
         {
-            if (!manifest.Files.TryGetValue(table.Name, out var file) || file.Rows < 0 ||
+            if (!manifest.Files.TryGetValue(table.Name, out var file) || file is null || file.Rows < 0 ||
                 file.Rows > (long)source.Manifest.FrozenMatches * table.MaximumRowsPerMatch || file.Bytes <= 0 ||
                 file.Bytes > maximumBytes - bytes || !IsSha256(file.Sha256))
                 throw new InvalidDataException("Columnar manifest exceeds file or row bounds.");
@@ -136,6 +158,7 @@ internal static class ColumnarStorage
         ReclaimAbandoned(parent, key);
         if (Directory.Exists(directory))
         {
+            RemoveStageTemporaries(directory);
             try
             {
                 var existing = await ReadJsonAsync<ColumnarManifest>(Path.Combine(directory, PartialName), ct)
@@ -192,6 +215,7 @@ internal static class ColumnarStorage
         var parent = Root(source.ArchiveRoot);
         var directory = PartialDirectory(source);
         ValidatePartialIdentity(source, progress, Fingerprints(source));
+        RemoveStageTemporaries(directory);
         await VerifyPartialFilesAsync(directory, source, progress, maximumBytes, requireComplete: true, ct);
         var sourceManifestPath = Path.Combine(source.Directory, ManifestName);
         if (RegularFile(sourceManifestPath).Length > MaxMetadataBytes || HashText(await File.ReadAllTextAsync(sourceManifestPath, ct)) != source.ManifestSha256)
@@ -242,7 +266,7 @@ internal static class ColumnarStorage
         {
             var expected = progress.Files[table.Name];
             var path = Path.Combine(directory, table.FileName);
-            if (expected.Rows < 0 || expected.Rows > (long)source.Manifest.FrozenMatches * table.MaximumRowsPerMatch || expected.Bytes <= 0 ||
+            if (expected is null || expected.Rows < 0 || expected.Rows > (long)source.Manifest.FrozenMatches * table.MaximumRowsPerMatch || expected.Bytes <= 0 ||
                 expected.Bytes > remaining || !IsSha256(expected.Sha256) || RegularFile(path).Length != expected.Bytes ||
                 await HashFileAsync(path, ct) != expected.Sha256)
                 throw new InvalidDataException("Columnar partial checkpoint failed checksum/row validation.");
@@ -255,6 +279,16 @@ internal static class ColumnarStorage
         foreach (var pattern in new[] { ".stage-" + key + "-*", ".invalid-" + key + "-*" })
             foreach (var directory in Directory.EnumerateDirectories(parent, pattern).Take(4))
                 if (Directory.GetLastWriteTimeUtc(directory) < DateTime.UtcNow.AddHours(-1)) TryDeleteGeneration(parent, directory);
+    }
+
+    private static bool IsStageTemporary(string file) => ColumnarDuckDb.Tables.Select(t => t.FileName).Append(ManifestName).Append(PartialName)
+        .Any(name => file.StartsWith(name + ".tmp-", StringComparison.Ordinal) && Guid.TryParseExact(file[(name.Length + 5)..], "N", out _));
+
+    private static void RemoveStageTemporaries(string directory)
+    {
+        var temporary = Directory.EnumerateFiles(directory).Where(path => IsStageTemporary(Path.GetFileName(path))).Take(33).ToArray();
+        foreach (var file in temporary.Take(32)) File.Delete(file);
+        if (temporary.Length > 32) throw new IOException("Historical columnar staging requires another bounded temporary cleanup pass.");
     }
 
     internal static async Task MarkInvalidAsync(HistoricalColumnarSource source, CancellationToken ct)
@@ -322,8 +356,7 @@ internal static class ColumnarStorage
                     Path.GetFileName(path).StartsWith(".invalid-", StringComparison.Ordinal))) return;
             foreach (var file in ColumnarDuckDb.Tables.Select(t => t.FileName).Append(ManifestName).Append(InvalidName).Append(PartialName))
                 File.Delete(Path.Combine(path, file));
-            foreach (var file in Directory.EnumerateFiles(path).Take(32))
-                if (Path.GetFileName(file).Contains(".tmp-", StringComparison.Ordinal)) File.Delete(file);
+            foreach (var file in Directory.EnumerateFiles(path).Where(file => IsStageTemporary(Path.GetFileName(file))).Take(32)) File.Delete(file);
             if (!Directory.EnumerateFileSystemEntries(path).Any()) Directory.Delete(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

@@ -163,7 +163,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
         var manifest = JsonSerializer.Deserialize<ArchiveManifest>(manifestText, MatchArchiveFiles.Json)
             ?? throw new InvalidDataException("Archive manifest is missing.");
         if (manifest.Patch != candidate.Patch || manifest.FrozenMatches is < 1 || manifest.FrozenMatches > MaxChunk ||
-            (candidate.FrozenMatches > 0 && manifest.FrozenMatches != candidate.FrozenMatches) || manifest.Rows is null)
+            (candidate.FrozenMatches > 0 && manifest.FrozenMatches != candidate.FrozenMatches) || manifest.Rows is null || manifest.Rows.Values.Any(row => row is null))
             throw new InvalidDataException("Archive manifest patch/count is invalid or outside configured replay budget.");
         if (candidate.ManifestJson != "")
         {
@@ -605,7 +605,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
 
     private static async Task ReadTableAsync(string directory, ArchiveManifest manifest, string table, long maxRows, Action<CsvRow> consume, CancellationToken ct)
     {
-            if (!manifest.Rows.TryGetValue(table, out var descriptor) || descriptor.Count < 0 || descriptor.Count > maxRows)
+        if (!manifest.Rows.TryGetValue(table, out var descriptor) || descriptor is null || descriptor.Count < 0 || descriptor.Count > maxRows)
                 throw new InvalidDataException($"Missing or oversized archive table {table}.");
             if (table == "Matches" && descriptor.Count != manifest.FrozenMatches) throw new InvalidDataException("Archive root row count differs from frozen count.");
             var file = Path.Combine(directory, table + ".csv.gz");

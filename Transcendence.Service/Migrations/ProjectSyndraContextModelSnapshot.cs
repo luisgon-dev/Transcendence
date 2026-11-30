@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261129203607_LiveAnalyticsRetentionIndex";
+    public override string LastMigrationId => "20261130021643_AnalyticsThroughputCheckpoints";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1471,6 +1471,54 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.ToTable("BuildLabProcessedMatches");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.BuildLabScanCursor", b =>
+            {
+                b.Property<string>("Patch")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("Mode")
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<string>("BacklogScope")
+                    .HasColumnType("text");
+
+                b.Property<long?>("LastBacklog")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTime?>("LastBacklogSampledAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("LastBatchDurationMs")
+                    .HasColumnType("bigint");
+
+                b.Property<long?>("LastBatchWalBytes")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTime?>("LastCompletedSweepAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("LastMatchDate")
+                    .HasColumnType("bigint");
+
+                b.Property<Guid?>("LastMatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime?>("LastTimelineSuccessAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int?>("SuggestedBatchSize")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime?>("SweepThroughUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Patch", "Mode");
+
+                b.ToTable("BuildLabScanCursors");
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.BuildResourcePopulationStat", b =>
             {
                 b.Property<Guid>("Id")
@@ -2334,6 +2382,9 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("MaterializedAtUtc")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<DateTime?>("SourceFetchedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<int>("SourceTimelineSchemaVersion")
                     .HasColumnType("integer");
 
@@ -2351,6 +2402,28 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.ToTable("CoachingMatchMaterializations");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.CoachingPriorityWork", b =>
+            {
+                b.Property<Guid>("MatchId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("Generation")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime>("NotBeforeUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime>("RequestedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("MatchId");
+
+                b.HasIndex("NotBeforeUtc", "RequestedAtUtc", "MatchId");
+
+                b.ToTable("CoachingPriorityWork");
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.CoachingScanCursor", b =>
             {
                 b.Property<string>("Scope")
@@ -2365,6 +2438,15 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.Property<Guid?>("LastMatchId")
                     .HasColumnType("uuid");
+
+                b.Property<DateTime?>("LastSourceAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("LastVisitedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("ScanUpperBoundUtc")
+                    .HasColumnType("timestamp with time zone");
 
                 b.HasKey("Scope");
 
@@ -2507,6 +2589,9 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
 
+                b.Property<bool>("PreferUnattemptedChunkNext")
+                    .HasColumnType("boolean");
+
                 b.Property<DateTime>("ResumeAtUtc")
                     .HasColumnType("timestamp with time zone");
 
@@ -2538,6 +2623,9 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.Property<int>("ImportedMatches")
                     .HasColumnType("integer");
 
+                b.Property<DateTime?>("LastAttemptAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<string>("LastError")
                     .HasMaxLength(512)
                     .HasColumnType("character varying(512)");
@@ -2561,6 +2649,8 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.HasIndex("SchemaVersion", "ImportedAtUtc", "RetryAfterUtc");
+
+                b.HasIndex("SchemaVersion", "LastAttemptAtUtc", "ArchiveChunkId");
 
                 b.ToTable("ArchiveImports", "historical");
             });
@@ -2760,14 +2850,72 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(schemaVersion);
 
+                b.Property<string>("ActivePatch")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<bool>("FetchedOverlapComplete")
+                    .HasColumnType("boolean");
+
+                b.Property<Guid?>("FrozenLastMatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<long?>("LastActiveMatchDate")
+                    .HasColumnType("bigint");
+
+                b.Property<Guid?>("LastActiveMatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime?>("LastActiveSweepAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<DateTime?>("LastCompletedSweepAtUtc")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("LastFetchedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LastFetchedMatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime?>("LastFetchedOverlapAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LastFetchedOverlapMatchId")
+                    .HasColumnType("uuid");
 
                 b.Property<long?>("LastMatchDate")
                     .HasColumnType("bigint");
 
                 b.Property<Guid?>("LastMatchId")
                     .HasColumnType("uuid");
+
+                b.Property<Guid?>("LastTimelineMatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime?>("LastTimelineOverlapAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LastTimelineOverlapMatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime?>("LastTimelineSuccessAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("NextBackfillStream")
+                    .HasColumnType("integer");
+
+                b.Property<int>("NextIncrementalStream")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime?>("NextOverlapAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("OverlapThroughUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("TimelineOverlapComplete")
+                    .HasColumnType("boolean");
 
                 b.HasKey("SchemaVersion");
 
@@ -2984,6 +3132,20 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.HasIndex("QueueId");
 
                 b.HasIndex("QueueType");
+
+                b.HasIndex("FetchedAt", "Id")
+                    .HasDatabaseName("IX_Matches_AnalyticsFetched")
+                    .HasFilter("\"Status\" = 1 AND \"FetchedAt\" IS NOT NULL")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                b.HasIndex("MatchDate", "Id")
+                    .HasDatabaseName("IX_Matches_AnalyticsScan")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                b.HasIndex("Patch", "MatchDate", "Id")
+                    .HasDatabaseName("IX_Matches_BuildLabDiscovery")
+                    .HasFilter("\"Patch\" IS NOT NULL AND \"Status\" = 1 AND \"Duration\" >= 300 AND (\"QueueId\" = 420 OR (\"QueueId\" = 0 AND \"QueueType\" = '420'))")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                 b.HasIndex("PlatformRegion", "Status", "Patch");
 
@@ -3422,6 +3584,11 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.HasIndex("LastAttemptAtUtc");
 
                 b.HasIndex("Status");
+
+                b.HasIndex("LastSuccessAtUtc", "MatchId")
+                    .HasDatabaseName("IX_MatchTimelineFetchStates_AnalyticsSuccess")
+                    .HasFilter("\"Status\" = 1 AND \"LastSuccessAtUtc\" IS NOT NULL")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                 b.ToTable("MatchTimelineFetchStates");
             });

@@ -10,12 +10,17 @@ changing query or index policy. Never label a stored observation as a fresh prob
 | Dispatch observer | Successful scan within 120 seconds | `operation_scan_last_success_seconds`; alert independently of queue depth |
 | Image delivery | All four representative optimized assets available after startup | `/api/readiness`, `transcendence_image_probe_ready`; rollout waits, two-minute failure/staleness alerts |
 | Analytics snapshots | Promoted matchup generation within two hours during normal ingestion | Existing `transcendence_analytics_matchup_last_success_unixtime_seconds` and generation-failure alerts; keep the previous complete generation on failure |
+| Incremental competitive analysis | Newly committed eligible raw/timeline sources projected within five minutes during normal foreground and storage conditions | Independent incremental mode success/progress, source frontier sweep completion, oldest ready player priority age; deferred work remains visible and resumes from durable checkpoints |
+| Historical catch-up | Old raw and verified archived sources make progress independently of fresh events | Mode-specific committed matches and archive partial/completed status; monitor pressure deferrals and compare progress between observation windows |
+| Build Lab catch-up | Target 4,501 net matches/hour for the measured 756,078-match seven-day backlog, subject to established API performance budgets | Mode-specific committed match rate, exact sampled backlog + sample timestamp, active-patch coverage; validate sustained live net throughput before claiming the target met |
 | Patch coverage | Selected-patch sample status reaches its configured sufficient threshold within 24 hours of regional rollout | Dataset/sample endpoints report games, target coverage and patch phase; report regions still on the previous patch rather than combining them silently |
 | Recent profile import | 95% of accepted requests reach a terminal outcome within two minutes outside a Riot rate-limit incident | Owned operation status timestamps and phase/result fields; partial/failed outcomes remain explicit |
 | Exhaustive history | Eventual terminal outcome; separate from recent-profile success | Child operation and season coverage delta; no fixed completion SLA while Riot throttles historical work |
 | Raw storage lifecycle | No frozen archive chunk pending for more than 24 hours; zero unverified prunes | `match_archive_pending`, `match_archive_pending_age_seconds`, `match_archive_failures_total`; investigate pressure, NAS availability and compact-fact coverage before increasing batch sizes |
 
 ## Provenance and equivalence
+
+See [analytics throughput](ANALYTICS-THROUGHPUT.md) for backlog measurements, operational controls and acceptance boundaries.
 
 The new historical, draft and coaching datasets retain observation provenance separately from the legacy current-rank analytics. A rank-specific historical cohort requires a genuine pre-match observation within 72 hours. Stale prior observations, observations after the match, and unknown rank remain available only in all-rank counts with explicit coverage breakdowns. No historical rank is inferred from a player's current ladder position. See [historical analytics](HISTORICAL-ANALYTICS.md) for eligibility and archive coverage.
 

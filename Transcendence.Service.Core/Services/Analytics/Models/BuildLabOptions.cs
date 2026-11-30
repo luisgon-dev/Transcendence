@@ -12,6 +12,17 @@ public sealed class BuildLabOptions
 
     /// <summary>Matches counted per transaction.</summary>
     public int MatchBatchSize { get; set; } = 25;
+    public int BackfillMatchBatchSize { get; set; } = 100;
+    public int BackfillInitialMatchBatchSize { get; set; } = 25;
+    public int MinimumAdaptiveBatchSize { get; set; } = 10;
+    public int TargetBatchSeconds { get; set; } = 15;
+    public int DiscoveryPageSize { get; set; } = 500;
+    public int MaxDiscoveryPagesPerRun { get; set; } = 24;
+    public int IncrementalLookbackHours { get; set; } = 24;
+    public int IncrementalOverlapMinutes { get; set; } = 30;
+    public int IncrementalOverlapPagesPerRun { get; set; } = 4;
+    public int BackfillSweepCooldownSeconds { get; set; } = 300;
+    public int BacklogSampleIntervalSeconds { get; set; } = 3600;
 
     /// <summary>
     /// Matches counted per job run. Bounds a run so the one-time backfill of a fresh patch proceeds over
@@ -32,5 +43,5 @@ public sealed class BuildLabOptions
     /// <summary>Yield between transactions to keep foreground reads responsive.</summary>
     public int BatchDelayMilliseconds { get; set; } = 500;
     /// <summary>Cluster WAL growth budget per run; includes other writers and deliberately fails closed.</summary>
-    public int MaxWalMegabytesPerRun { get; set; } = 32;
+    public int MaxWalMegabytesPerRun { get; set; } = 128;
 }

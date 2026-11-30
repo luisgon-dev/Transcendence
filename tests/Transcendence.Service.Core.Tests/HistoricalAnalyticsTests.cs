@@ -137,12 +137,13 @@ public sealed class HistoricalAnalyticsTests(ITestOutputHelper output)
             var participantId = Guid.NewGuid();
             var manifest = new ArchiveManifest("16.19", 1, []);
             async Task Table(string name, string csv) => manifest.Rows[name] = await MatchArchiveFiles.ExportAsync(new StringReader(csv), Path.Combine(root, name + ".csv.gz"), CancellationToken.None);
-            await Table("Matches", $"Id,Status,QueueId,QueueType,Duration,Patch,PlatformRegion,MatchDate,FetchedAt,MatchId\n{matchId},1,420,420,1800,16.19,NA1,1750000000000,2026-09-01 12:00:00+00,NA1_12345\n");
+            await Table("Matches", $"Id,Status,QueueId,QueueType,Duration,Patch,PlatformRegion,MatchDate,FetchedAt,MatchId\n{matchId},1,420,420,1800,16.19,NA1,1750000000000,2026-09-01 12:00:00.1234567+00,NA1_12345\n");
             await Table("MatchParticipants", $"Id,MatchId,SummonerId,ParticipantId,TeamId,ChampionId,TeamPosition,Win,PhysicalDamageDealtToChampions,MagicDamageDealtToChampions,TrueDamageDealtToChampions,GoldEarned,TotalMinionsKilled,NeutralMinionsKilled,VisionScore,Kills,Deaths,Assists,TotalDamageDealtToChampions\n{participantId},{matchId},{Guid.NewGuid()},1,100,103,MIDDLE,t,100,300,40,10000,110,20,13,4,2,5,440\n");
             await Table("MatchParticipantItems", $"MatchParticipantId,ItemId\n{participantId},3001\n");
             await Table("MatchParticipantTimelineSnapshots", $"MatchId,ParticipantId,MinuteMark,Gold,Xp,Cs,FrameTimestampMs,QualityFlags\n{matchId},1,15,5000,7000,90,900000,EXACT\n");
             var loaded = await HistoricalArchiveReplay.ReadChunkAsync(root, manifest, CancellationToken.None);
             loaded.Matches.Should().ContainSingle(m => m.Id == matchId && m.FetchedAtUtc.HasValue);
+            loaded.Matches.Single().FetchedAtUtc.Should().Be(new DateTime(2026, 9, 1, 12, 0, 0, DateTimeKind.Utc).AddTicks(1234560));
             loaded.Participants.Should().ContainSingle(p => p.Id == participantId && p.Cs == 130 && p.Win);
             loaded.Items.Should().ContainSingle(p => p.ItemId == 3001);
             loaded.Anchors.Should().ContainSingle(p => p.FrameTimestampMs == 900000);

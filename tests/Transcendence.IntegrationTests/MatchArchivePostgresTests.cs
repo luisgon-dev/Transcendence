@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.IO.Compression;
 using System.Data;
 using System.Data.Common;
+using System.Text;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -16,6 +17,7 @@ using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.Analytics.Historical;
+using Transcendence.Service.Core.Services.Analytics;
 
 namespace Transcendence.IntegrationTests;
 
@@ -133,8 +135,7 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         (await db.MatchArchiveEntries.CountAsync()).Should().BeGreaterThan(0);
         (await db.Matches.IgnoreQueryFilters().AnyAsync(m => m.Id == second.Id)).Should().BeTrue("archive must wait for committed historical facts");
         db.ChangeTracker.Clear();
-        (await materializer.MaterializeRawBatchAsync(10, true, CancellationToken.None)).Should().Be(1);
-        (await materializer.MaterializeRawBatchAsync(10, true, CancellationToken.None)).Should().Be(1);
+        (await materializer.MaterializeRawBatchAsync(10, true, CancellationToken.None)).Should().Be(2);
         await retention.RunAsync(CancellationToken.None);
         (await db.Matches.IgnoreQueryFilters().AnyAsync(m => m.Id == match.Id || m.Id == second.Id)).Should().BeFalse();
         (await db.Set<HistoricalParticipantFact>().CountAsync(f => f.MatchId == match.Id || f.MatchId == second.Id)).Should().Be(4);
@@ -173,9 +174,274 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(3);
     }
 
-    private async Task<Match> SeedCompetitiveAsync(DateTime start, int champion, int opponent)
+    [Fact]
+    public async Task HistoricalArchive_ResumesLargeVerifiedChunkAcrossIndependentRunsAndRotatesToUntouchedWork()
     {
-        var match = new Match { Id = Guid.NewGuid(), MatchId = "NA1_" + Guid.NewGuid().ToString("N"), Patch = "archive-old",
+        var options = Options.Create(new HistoricalAnalyticsOptions
+        {
+            MaxArchiveMatchesPerRun = 25, ArchiveMatchBatchSize = 25, ArchiveBatchDelayMilliseconds = 0,
+            MaxArchiveRunSeconds = 180, MaxArchiveWalMegabytesPerRun = 1024, MaxArchiveChunksPerRun = 1,
+            MaxMatchesPerRun = 1, MaxIncrementalMatchesPerRun = 1
+        });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(), NullLogger<HistoricalArchiveReplay>.Instance);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        var large = await SeedArchiveChunkAsync("large", 492, DateTime.UtcNow.AddDays(-3));
+        await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        var first = await ImportAsync(large);
+        first.EligibleMatches.Should().Be(492);
+        first.LastError.Should().BeNull();
+        first.ImportedMatches.Should().Be(25);
+        first.CoachingImportedMatches.Should().Be(25);
+        first.ImportedAtUtc.Should().BeNull();
+        first.ManifestSha256.Should().HaveLength(64);
+
+        var untouched = await SeedArchiveChunkAsync("untouched", 25, DateTime.UtcNow.AddDays(-4));
+        await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        (await ImportAsync(large)).ImportedMatches.Should().Be(50);
+        (await db.Set<HistoricalArchiveImport>().AnyAsync(i => i.ArchiveChunkId == untouched.Id)).Should().BeFalse();
+        await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        (await ImportAsync(untouched)).ImportedAtUtc.Should().NotBeNull();
+        (await ImportAsync(large)).ImportedMatches.Should().Be(50);
+
+        var file = Path.Combine(settings.Directory, large.RelativePath, "MatchParticipantTimelineSnapshots.csv.gz");
+        var original = await File.ReadAllBytesAsync(file);
+        await File.AppendAllTextAsync(file, "unverified trailing data");
+        await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        var failed = await ImportAsync(large);
+        failed.ImportedMatches.Should().Be(50);
+        failed.CoachingImportedMatches.Should().Be(50);
+        failed.LastError.Should().NotBeNullOrWhiteSpace();
+        failed.RetryAfterUtc.Should().NotBeNull();
+        (await db.Set<HistoricalMatchManifest>().CountAsync()).Should().Be(75);
+        await File.WriteAllBytesAsync(file, original);
+        await db.Set<HistoricalArchiveImport>().Where(i => i.ArchiveChunkId == large.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(i => i.RetryAfterUtc, (DateTime?)null));
+        db.ChangeTracker.Clear();
+
+        using var interruption = new CancellationTokenSource();
+        async Task<bool> StopAfterFirstBatch()
+        {
+            if ((await ImportAsync(large)).ImportedMatches >= 75) interruption.Cancel();
+            interruption.Token.ThrowIfCancellationRequested();
+            return true;
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => replay.ReplayNextAsync(materializer, 100, StopAfterFirstBatch, interruption.Token));
+        var interrupted = await ImportAsync(large);
+        interrupted.ImportedMatches.Should().Be(75);
+        interrupted.CoachingImportedMatches.Should().Be(75);
+        (await db.Set<HistoricalMatchManifest>().CountAsync()).Should().Be(100);
+
+        options.Value.MaxArchiveMatchesPerRun = 175;
+        for (var run = 0; run < 3; run++) await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        var completed = await ImportAsync(large);
+        completed.ImportedMatches.Should().Be(492);
+        completed.CoachingImportedMatches.Should().Be(492);
+        completed.ImportedAtUtc.Should().NotBeNull();
+        completed.CoachingImportedAtUtc.Should().NotBeNull();
+        completed.LastError.Should().BeNull();
+        await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().CountAsync()).Should().Be(517);
+        (await db.Set<HistoricalParticipantFact>().CountAsync()).Should().Be(5170);
+        (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(5170);
+        (await db.Set<HistoricalCoverageStat>().SumAsync(s => s.Games)).Should().Be(5170);
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(517);
+    }
+
+    [Fact]
+    public async Task HistoricalIncremental_EventFrontiersAndFixedOverlapAreFairWithTiedTimestampsAndLateCommits()
+    {
+        var options = Options.Create(new HistoricalAnalyticsOptions
+        {
+            MatchBatchSize = 1, MaxIncrementalMatchesPerRun = 1, DiscoveryPageSize = 2, MaxDiscoveryPagesPerRun = 12,
+            BatchDelayMilliseconds = 0, MaxIncrementalWalMegabytesPerRun = 512,
+            IncrementalLookbackHours = 72, IncrementalOverlapMinutes = 60, IncrementalOverlapCadenceMinutes = 10
+        });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(), NullLogger<HistoricalArchiveReplay>.Instance);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        var now = DateTime.UtcNow;
+        var fetchedAt = now.AddMinutes(-20);
+        var first = await SeedCompetitiveAsync(now.AddDays(-30), 103, 112);
+        var tied = await SeedCompetitiveAsync(now.AddDays(-29), 103, 112);
+        var oldTimeline = await SeedCompetitiveAsync(now.AddDays(-28), 103, 112);
+        await db.Matches.Where(m => m.Id == first.Id || m.Id == tied.Id).ExecuteUpdateAsync(update => update.SetProperty(m => m.FetchedAt, fetchedAt));
+        db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState { MatchId = oldTimeline.Id, Match = oldTimeline,
+            Status = MatchTimelineFetchStatus.Success, SchemaVersion = 2, LastSuccessAtUtc = fetchedAt });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await materializer.RunAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+        var afterFrontier = await db.Set<HistoricalRawScanCursor>().AsNoTracking().SingleAsync();
+        afterFrontier.LastFetchedAtUtc.Should().BeCloseTo(fetchedAt, TimeSpan.FromMilliseconds(1));
+        afterFrontier.NextIncrementalStream.Should().Be(1);
+        var tiedIds = new[] { first.Id, tied.Id };
+        var firstProcessed = await db.Set<HistoricalMatchManifest>().Select(m => m.MatchId).SingleAsync();
+        tiedIds.Should().Contain(firstProcessed);
+
+        var delayed = await SeedCompetitiveAsync(now.AddDays(-27), 103, 112);
+        await db.Matches.Where(m => m.Id == delayed.Id).ExecuteUpdateAsync(update => update.SetProperty(m => m.FetchedAt, fetchedAt.AddMinutes(-5)));
+        var newer = await SeedCompetitiveAsync(now.AddDays(-26), 103, 112);
+        await db.Matches.Where(m => m.Id == newer.Id).ExecuteUpdateAsync(update => update.SetProperty(m => m.FetchedAt, fetchedAt.AddMinutes(5)));
+        db.ChangeTracker.Clear();
+        await materializer.RunAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == oldTimeline.Id)).Should().BeTrue();
+        await materializer.RunAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == delayed.Id)).Should().BeTrue();
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == newer.Id)).Should().BeFalse("overlap receives a bounded share before the frontier drains");
+        (await db.Set<HistoricalRawScanCursor>().AsNoTracking().SingleAsync()).OverlapThroughUtc.Should().Be(afterFrontier.OverlapThroughUtc);
+        for (var run = 0; run < 5; run++) await materializer.RunAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().Select(m => m.MatchId).ToListAsync()).Should().BeEquivalentTo(new[] { first.Id, tied.Id, oldTimeline.Id, delayed.Id, newer.Id });
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(5);
+    }
+
+    [Fact]
+    public async Task HistoricalProjectionModes_KeepIndependentBudgetsAndDoNotAdvanceUnderPressure()
+    {
+        var options = Options.Create(new HistoricalAnalyticsOptions
+        {
+            MatchBatchSize = 1, MaxMatchesPerRun = 1, VerifyMatchesPerRun = 0, BatchDelayMilliseconds = 0,
+            MaxArchiveMatchesPerRun = 2, ArchiveMatchBatchSize = 1, ArchiveBatchDelayMilliseconds = 0,
+            MaxArchiveWalMegabytesPerRun = 512
+        });
+        var archiveChunk = await SeedArchiveChunkAsync("independent", 3, DateTime.UtcNow.AddDays(-3));
+        var raw1 = await SeedCompetitiveAsync(DateTime.UtcNow.AddDays(-60), 103, 112);
+        var raw2 = await SeedCompetitiveAsync(DateTime.UtcNow.AddDays(-59), 103, 112);
+        var gate = new HistoricalPressureTestGate { Allowed = false };
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(), NullLogger<HistoricalArchiveReplay>.Instance);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance, pressure: gate);
+        await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        (await db.Set<HistoricalArchiveImport>().AnyAsync()).Should().BeFalse();
+        (await db.Set<HistoricalRawScanCursor>().AnyAsync()).Should().BeFalse();
+        gate.Allowed = true;
+        await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == raw1.Id)).Should().BeTrue();
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == raw2.Id)).Should().BeFalse();
+        (await db.Set<HistoricalArchiveImport>().AnyAsync()).Should().BeFalse();
+        await materializer.RunAsync(AnalyticsProjectionMode.Archive, CancellationToken.None);
+        var archived = await ImportAsync(archiveChunk);
+        archived.LastError.Should().BeNull();
+        archived.ImportedMatches.Should().Be(2);
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == raw2.Id)).Should().BeFalse();
+        await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == raw2.Id)).Should().BeTrue();
+        (await ImportAsync(archiveChunk)).ImportedMatches.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task HistoricalBackfill_AlternatesCurrentFrozenAndGlobalEvenWithSingleMatchBudget_AndResetsOnRollover()
+    {
+        var options = Options.Create(new HistoricalAnalyticsOptions
+        {
+            MatchBatchSize = 1, MaxMatchesPerRun = 1, DiscoveryPageSize = 2, MaxDiscoveryPagesPerRun = 12,
+            VerifyMatchesPerRun = 0, BatchDelayMilliseconds = 0, MaxWalMegabytesPerRun = 512
+        });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(), NullLogger<HistoricalArchiveReplay>.Instance);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        var now = DateTime.UtcNow;
+        var oldest = await SeedCompetitiveAsync(now.AddDays(-100), 103, 112);
+        var frozen = await SeedCompetitiveAsync(now.AddDays(-90), 103, 112);
+        var current = await SeedCompetitiveAsync(now.AddDays(-60), 103, 112, "archive-current");
+        var currentLater = await SeedCompetitiveAsync(now.AddDays(-59), 103, 112, "archive-current");
+        var chunk = new MatchArchiveChunk { Id = Guid.NewGuid(), Patch = frozen.Patch!, RelativePath = "archive-old/frozen", FrozenMatches = 1,
+            CreatedAtUtc = now };
+        db.MatchArchiveChunks.Add(chunk);
+        db.MatchArchiveEntries.Add(new MatchArchiveEntry { ChunkId = chunk.Id, Chunk = chunk, MatchId = frozen.Id });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().Select(m => m.MatchId).ToListAsync()).Should().Equal(current.Id);
+        var checkpoint = await db.Set<HistoricalRawScanCursor>().AsNoTracking().SingleAsync();
+        checkpoint.ActivePatch.Should().Be("archive-current");
+        checkpoint.LastActiveMatchId.Should().Be(current.Id);
+        checkpoint.NextBackfillStream.Should().Be(1);
+
+        await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().Select(m => m.MatchId).ToListAsync()).Should().BeEquivalentTo(new[] { current.Id, frozen.Id });
+        await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().Select(m => m.MatchId).ToListAsync()).Should().BeEquivalentTo(new[] { current.Id, frozen.Id, oldest.Id });
+        (await db.Set<HistoricalRawScanCursor>().AsNoTracking().SingleAsync()).NextBackfillStream.Should().Be(0);
+
+        await db.Patches.ExecuteUpdateAsync(update => update.SetProperty(p => p.IsActive, false));
+        db.Patches.Add(new Patch { Version = "archive-next", IsActive = true, ReleaseDate = now.AddDays(1) });
+        await db.SaveChangesAsync();
+        var rollover = await SeedCompetitiveAsync(now.AddDays(-120), 103, 112, "archive-next");
+        db.ChangeTracker.Clear();
+        await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        checkpoint = await db.Set<HistoricalRawScanCursor>().AsNoTracking().SingleAsync();
+        checkpoint.ActivePatch.Should().Be("archive-next");
+        checkpoint.LastActiveMatchId.Should().Be(rollover.Id);
+        (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == currentLater.Id)).Should().BeFalse();
+        for (var run = 0; run < 4; run++) await materializer.RunAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+        (await db.Set<HistoricalMatchManifest>().Select(m => m.MatchId).ToListAsync()).Should()
+            .BeEquivalentTo(new[] { current.Id, frozen.Id, oldest.Id, rollover.Id, currentLater.Id });
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(5);
+    }
+
+    private sealed class HistoricalPressureTestGate : IAnalyticsPressureGate
+    {
+        public bool Allowed { get; set; }
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) => ValueTask.FromResult(Allowed);
+    }
+
+    private Task<HistoricalArchiveImport> ImportAsync(MatchArchiveChunk chunk) => db.Set<HistoricalArchiveImport>().AsNoTracking()
+        .SingleAsync(i => i.ArchiveChunkId == chunk.Id);
+
+    private async Task<MatchArchiveChunk> SeedArchiveChunkAsync(string label, int count, DateTime createdAt)
+    {
+        const string patch = "archive-old";
+        var relative = $"{patch}/{label}";
+        var path = Path.Combine(settings.Directory, relative);
+        Directory.CreateDirectory(path);
+        var manifest = new ArchiveManifest(patch, count, []);
+        var matches = new StringBuilder("Id,Status,QueueId,QueueType,Duration,Patch,PlatformRegion,MatchDate,FetchedAt,MatchId\n");
+        var participants = new StringBuilder("Id,MatchId,SummonerId,ParticipantId,TeamId,ChampionId,TeamPosition,Win,PhysicalDamageDealtToChampions,MagicDamageDealtToChampions,TrueDamageDealtToChampions,GoldEarned,TotalMinionsKilled,NeutralMinionsKilled,VisionScore,Kills,Deaths,Assists,TotalDamageDealtToChampions\n");
+        var items = new StringBuilder("MatchParticipantId,ItemId\n");
+        var snapshots = new StringBuilder("MatchId,ParticipantId,MinuteMark,Gold,Xp,Cs,FrameTimestampMs,QualityFlags,Level\n");
+        var timelines = new StringBuilder("MatchId,Status,LastSuccessAtUtc\n");
+        var purchases = new StringBuilder("MatchId,ParticipantId,ItemId,TimestampMs,Category\n");
+        int[] champions = [266, 64, 103, 22, 40, 114, 120, 112, 51, 16];
+        string[] roles = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
+        var initial = DateTime.UtcNow.AddDays(-90);
+        initial = new DateTime(initial.Ticks - initial.Ticks % 10 + 7, DateTimeKind.Utc);
+        for (var game = 0; game < count; game++)
+        {
+            var matchId = Guid.NewGuid();
+            var start = initial.AddMinutes(game);
+            matches.AppendLine($"{matchId},1,420,420,1800,{patch},NA1,{new DateTimeOffset(start).ToUnixTimeMilliseconds()},{start.AddMinutes(31):O},NA1_{matchId:N}");
+            timelines.AppendLine($"{matchId},1,{start.AddMinutes(32):O}");
+            for (var player = 0; player < 10; player++)
+            {
+                var participantId = Guid.NewGuid();
+                var team = player < 5 ? 100 : 200;
+                var slot = player + 1;
+                participants.AppendLine($"{participantId},{matchId},{Guid.NewGuid()},{slot},{team},{champions[player]},{roles[player % 5]},{(team == 100 ? "t" : "f")},1000,3000,400,12000,110,20,13,4,2,5,4400");
+                items.AppendLine($"{participantId},3001");
+                purchases.AppendLine($"{matchId},{slot},3001,840000,Legendary");
+                for (var minute = 0; minute <= 30; minute++)
+                    snapshots.AppendLine($"{matchId},{slot},{minute},{minute * 300 + (team == 100 ? 100 : 0)},{minute * 400},{minute * 6},{minute * 60000},EXACT,{Math.Min(18, 1 + minute / 2)}");
+            }
+        }
+        foreach (var (table, csv) in new[]
+                 {
+                     ("Matches", matches), ("MatchParticipants", participants), ("MatchParticipantItems", items),
+                     ("MatchParticipantTimelineSnapshots", snapshots), ("MatchTimelineFetchStates", timelines), ("MatchParticipantItemPurchases", purchases)
+                 })
+            manifest.Rows[table] = await MatchArchiveFiles.ExportAsync(new StringReader(csv.ToString()), Path.Combine(path, table + ".csv.gz"), CancellationToken.None);
+        var manifestJson = JsonSerializer.Serialize(manifest, MatchArchiveFiles.Json);
+        await MatchArchiveFiles.WriteAtomicAsync(Path.Combine(path, "_manifest.json"), manifestJson, CancellationToken.None);
+        await MatchArchiveFiles.WriteAtomicAsync(Path.Combine(path, "_DONE"), "", CancellationToken.None);
+        var chunk = new MatchArchiveChunk { Id = Guid.NewGuid(), Patch = patch, RelativePath = relative,
+            FrozenMatches = count, PrunedMatches = count, CreatedAtUtc = createdAt, VerifiedAtUtc = createdAt,
+            CompletedAtUtc = createdAt, ManifestJson = manifestJson };
+        db.MatchArchiveChunks.Add(chunk);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        return chunk;
+    }
+
+    private async Task<Match> SeedCompetitiveAsync(DateTime start, int champion, int opponent, string patch = "archive-old")
+    {
+        var match = new Match { Id = Guid.NewGuid(), MatchId = "NA1_" + Guid.NewGuid().ToString("N"), Patch = patch,
             Status = FetchStatus.Success, QueueId = 420, QueueType = "420", QueueFamily = "RANKED_SOLO_DUO", PlatformRegion = "NA1", Duration = 1800,
             MatchDate = new DateTimeOffset(start).ToUnixTimeMilliseconds(), FetchedAt = start.AddHours(1) };
         db.Add(match);

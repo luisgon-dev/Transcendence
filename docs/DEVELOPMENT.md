@@ -2,7 +2,7 @@
 
 ## Competitive intelligence configuration
 
-The new pipeline runs on the existing analytics-batch queue. `Jobs:Schedule:RefreshCoachingFactsCron` and `Jobs:Schedule:RefreshHistoricalAnalyticsCron` stagger incremental refreshes every five minutes; their corresponding `EnableRefresh*` controls allow explicit operational deferral. `Analytics:Coaching` and `Analytics:Historical` bind independent batching, command-timeout, WAL and elapsed-time budgets from `config/backend.shared.json`.
+Competitive intelligence uses isolated incremental, backfill, archive-replay, and Build Lab queues. Existing heavyweight aggregation remains on `analytics-batch`. See [analytics throughput](ANALYTICS-THROUGHPUT.md) for schedules, limits, online indexes, pressure feedback, rollout and acceptance measurements.
 
 `COACHING_TIMELINE_ENABLED` maps to `Jobs:TimelineIngestion:CaptureCoachingTimeline`; `ANALYTICS_COVERAGE_SAMPLING_ENABLED` maps to `Jobs:ChampionAnalyticsIngestion:CoverageAwareSamplingEnabled`. Both default to true in Compose. `MATCH_ARCHIVE_REQUIRE_HISTORICAL_FACTS` and `MATCH_ARCHIVE_REQUIRE_COACHING_FACTS` default to true in Compose and retain verified raw sources until the associated compact facts are committed. Do not disable them to bypass missing-data or integrity failures.
 
@@ -670,6 +670,7 @@ Host-level concurrency is configurable without rebuilding:
 - `Jobs:Hangfire:Workers:Main` (default `8`)
 - `Jobs:Hangfire:Workers:Analytics` (default `1`)
 - `Jobs:Hangfire:Workers:Batch` (default `1`)
+- `Jobs:Hangfire:Workers:Incremental`, `Backfill`, `ArchiveReplay`, and `BuildLab` (each defaults to `1`, bounded to `1–4`)
 - `Jobs:Hangfire:Workers:Timeline` (default `2`)
 - `Jobs:Hangfire:Workers:Discovery` (default `2`)
 - `Jobs:Hangfire:Workers:History` (default `1`)
@@ -768,17 +769,7 @@ ingestion capture and stamp v2 at all — so the flip is the start of the backfi
 it. Enable it only with disk headroom confirmed, and read "Enabling Build Lab on an existing corpus"
 below first: the flip costs a multi-day, rate-gated re-ingestion of the retained corpus.
 
-`refresh-build-lab-stats` (`RefreshBuildLabStatsJob`, `analytics-batch` lane) counts newly eligible
-matches every 15 minutes (`Jobs:Schedule:RefreshBuildLabStatsCron`, default `*/15 * * * *`;
-`Jobs:Schedule:EnableRefreshBuildLabStats`, default `true`). It is registered regardless of the feature
-flag and no-ops while `Analytics:BuildLab:Enabled` is false. A PostgreSQL session advisory lock
-(`transcendence:build-lab-refresh`) keeps a manual trigger from overlapping the recurring run. Each
-batch commits its counts and its `BuildLabProcessedMatches` ledger rows in one transaction, so a crash
-or redeploy mid-run loses nothing and double counts nothing; the next run resumes where it stopped.
-Each upsert statement contains at most 500 option rows, while all chunks still commit atomically
-with the match ledger and coverage. Overlapping triggers skip through the session advisory lock
-instead of blocking on a second Hangfire mutex. Retention uses coverage/the indexed match ledger
-to discover old patches without scanning every option row.
+`refresh-build-lab-stats` and `refresh-build-lab-backfill` (`RefreshBuildLabStatsJob`, `analytics-build-lab` lane) stagger incremental and historical ticks every two minutes. Each mode is independently coalesced; jobs no-op while `Analytics:BuildLab:Enabled` is false. A PostgreSQL session advisory lock (`transcendence:build-lab-refresh`) protects overlapping triggers. The claim ledger, staged aggregate merge, coverage and scan checkpoint commit atomically; a failed batch preserves its previous cursor and contributes nothing. Retention uses coverage/the indexed match ledger to discover old patches without scanning every option row. The expensive exact backlog count is sampled with its timestamp rather than scanned on every tick.
 
 `Analytics:BuildLab` (`BuildLabOptions`, defaults in `config/backend.shared.json`):
 
@@ -792,7 +783,7 @@ to discover old patches without scanning every option row.
 | `CommandTimeoutSeconds` | `60` | Command timeout for the refresh's queries |
 | `MaxRunSeconds` | `120` | Elapsed budget checked between committed batches |
 | `BatchDelayMilliseconds` | `500` | Pause between committed batches |
-| `MaxWalMegabytesPerRun` | `32` | Cluster-wide WAL budget checked between committed batches |
+| `MaxWalMegabytesPerRun` | `128` | Cluster-wide WAL budget checked between committed batches; pressure gate and dynamic batch sizing also apply |
 
 Environment variables Compose supplies:
 
@@ -1187,14 +1178,14 @@ have no automatic purge; choose a retention policy as separate operational harde
 ## Running within a shared HDD budget
 
 Production Compose defaults to worker pools main=8, analytics-warm=1, analytics-batch=1,
- timeline=2, discovery=2, history=1. Override the `WORKER_*_CONCURRENCY` variables in `.env`
+incremental=1, backfill=1, archive-replay=1, Build Lab=1, timeline=2, discovery=2, history=1. Override the `WORKER_*_CONCURRENCY` variables in `.env`
 only after measuring full page response time, I/O pressure, WAL rate, and freshness.
 Discovery stops producing at 300 queued jobs (starts reducing at 100); timeline backfill stops
 at 250 (reduces at 100). Existing queued work drains normally. Interactive refresh queues retain
 priority in the main pool; reduced historical/discovery throughput is deliberate.
 
-Build Lab defaults to 25 matches per transaction, 500 matches/120 seconds/32 MiB of **cluster-wide**
-WAL per run, with 500 ms pacing and a 60-second statement timeout. Time/WAL checks happen between
+Build Lab defaults to 25 matches per incremental transaction, adaptive backfill (25 initial, 100 ceiling), and 500 matches/120 seconds/128 MiB of **cluster-wide**
+WAL per run, with 500 ms pacing and a 60-second statement timeout. Time/WAL and pressure checks happen between
 atomic batches; an in-flight batch can finish beyond the run budget. Expired stats and ledger cleanup
 removes at most 500 rows from each table per run, retaining coverage until the ledger is drained.
 The `BUILD_LAB_*` Compose variables in `.env.example` expose these settings without disabling

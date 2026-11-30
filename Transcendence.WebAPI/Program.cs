@@ -217,6 +217,9 @@ builder.Services.AddStackExchangeRedisCache(options =>
 // unreachable (CI/OpenAPI-export has no Redis; prod startup shouldn't hard-fail on a Redis
 // blip). No-op when Redis isn't configured.
 var dataProtectionRedis = builder.Configuration.GetConnectionString("Redis");
+builder.Services.AddSingleton<ForegroundLatencyTracker>();
+if (!isOpenApiExport && !isAdminGrant && !string.IsNullOrWhiteSpace(dataProtectionRedis))
+    builder.Services.AddHostedService<ForegroundLatencyPublisher>();
 builder.Services.AddDataProtection().SetApplicationName("Transcendence");
 if (!string.IsNullOrWhiteSpace(dataProtectionRedis))
 {
@@ -395,6 +398,7 @@ app.UseRateLimiter();
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.Use((context, next) => app.Services.GetRequiredService<ForegroundLatencyTracker>().MeasureAsync(context, next));
 
 app.MapControllers();
 app.MapPrometheusScrapingEndpoint(); // Prometheus scrape at /metrics (internal network only)

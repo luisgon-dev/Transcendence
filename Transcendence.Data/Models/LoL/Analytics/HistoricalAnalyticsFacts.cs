@@ -81,6 +81,7 @@ public sealed class HistoricalArchiveImport
     public int CoachingImportedMatches { get; set; }
     public DateTime? ImportedAtUtc { get; set; }
     public DateTime? CoachingImportedAtUtc { get; set; }
+    public DateTime? LastAttemptAtUtc { get; set; }
     public DateTime? RetryAfterUtc { get; set; }
     public string? LastError { get; set; }
 }
@@ -90,6 +91,7 @@ public sealed class HistoricalArchiveDiscoveryCursor
     public int SchemaVersion { get; set; } = HistoricalParticipantFact.CurrentSchemaVersion;
     public string LastRelativePath { get; set; } = "";
     public DateTime ResumeAtUtc { get; set; }
+    public bool PreferUnattemptedChunkNext { get; set; }
 }
 
 public sealed class HistoricalRawScanCursor
@@ -98,6 +100,25 @@ public sealed class HistoricalRawScanCursor
     public long? LastMatchDate { get; set; }
     public Guid? LastMatchId { get; set; }
     public DateTime? LastCompletedSweepAtUtc { get; set; }
+    public Guid? FrozenLastMatchId { get; set; }
+    public string? ActivePatch { get; set; }
+    public long? LastActiveMatchDate { get; set; }
+    public Guid? LastActiveMatchId { get; set; }
+    public DateTime? LastActiveSweepAtUtc { get; set; }
+    public int NextBackfillStream { get; set; }
+    public DateTime? LastFetchedAtUtc { get; set; }
+    public Guid? LastFetchedMatchId { get; set; }
+    public DateTime? LastTimelineSuccessAtUtc { get; set; }
+    public Guid? LastTimelineMatchId { get; set; }
+    public int NextIncrementalStream { get; set; }
+    public DateTime? OverlapThroughUtc { get; set; }
+    public DateTime? NextOverlapAtUtc { get; set; }
+    public DateTime? LastFetchedOverlapAtUtc { get; set; }
+    public Guid? LastFetchedOverlapMatchId { get; set; }
+    public bool FetchedOverlapComplete { get; set; }
+    public DateTime? LastTimelineOverlapAtUtc { get; set; }
+    public Guid? LastTimelineOverlapMatchId { get; set; }
+    public bool TimelineOverlapComplete { get; set; }
 }
 
 public enum HistoricalResearchDimension { Champion, Matchup, Item }
@@ -176,6 +197,7 @@ public sealed class HistoricalAnalyticsModelConfiguration
             entity.HasIndex(x => new { x.SchemaVersion, x.RelativePath }).IsUnique();
             entity.Property(x => x.LastError).HasMaxLength(512);
             entity.HasIndex(x => new { x.SchemaVersion, x.ImportedAtUtc, x.RetryAfterUtc });
+            entity.HasIndex(x => new { x.SchemaVersion, x.LastAttemptAtUtc, x.ArchiveChunkId });
         });
         modelBuilder.Entity<HistoricalArchiveDiscoveryCursor>(entity =>
         {
@@ -187,6 +209,7 @@ public sealed class HistoricalAnalyticsModelConfiguration
         {
             entity.ToTable("RawScanCursor", "historical");
             entity.HasKey(x => x.SchemaVersion);
+            entity.Property(x => x.ActivePatch).HasMaxLength(32);
         });
         modelBuilder.Entity<HistoricalResearchStat>(entity =>
         {

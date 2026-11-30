@@ -30,8 +30,11 @@ public sealed class CoachingTelemetry : IDisposable
     public void Record(string result, long count = 1) => runs.Add(count, new KeyValuePair<string, object?>("result", result));
     public void Success(CoachingRefreshResult result, DateTime? oldestDirty)
     {
-        facts.Add(result.FactRows); scopes.Add(result.Benchmarks); Record("success");
-        Interlocked.Exchange(ref lastSuccessUnixSeconds, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        facts.Add(result.FactRows); scopes.Add(result.Benchmarks);
+        var completedOrMadeProgress = !result.PressureDeferred || result.CommittedMatches > 0 || result.Benchmarks > 0;
+        Record(completedOrMadeProgress ? "success" : "skipped");
+        if (completedOrMadeProgress)
+            Interlocked.Exchange(ref lastSuccessUnixSeconds, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         Interlocked.Exchange(ref oldestDirtyUnixSeconds, oldestDirty.HasValue ? new DateTimeOffset(oldestDirty.Value).ToUnixTimeSeconds() : 0);
     }
     public void Dispose() => meter.Dispose();

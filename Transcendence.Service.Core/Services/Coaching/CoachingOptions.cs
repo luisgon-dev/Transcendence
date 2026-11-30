@@ -13,4 +13,13 @@ public sealed class CoachingOptions
     public int CommandTimeoutSeconds { get; set; } = 30;
     public int BatchDelayMilliseconds { get; set; } = 100;
     public int MaxWalMegabytesPerRun { get; set; } = 64;
+    public int IncrementalMaxMatchesPerRun { get; set; } = 200;
+    public int IncrementalMaxDiscoveryPagesPerRun { get; set; } = 12;
+    public int IncrementalMaxRunSeconds { get; set; } = 45;
+    public int IncrementalMaxBenchmarkScopesPerRun { get; set; } = 12;
+    public int IncrementalPriorityMatchesPerRun { get; set; } = 80;
+    public int IncrementalInitialLookbackHours { get; set; } = 6;
+    public int IncrementalVisibilityLagSeconds { get; set; } = 15;
+    public int IncrementalOverlapMinutes { get; set; } = 60;
+    public int IncrementalOverlapIntervalMinutes { get; set; } = 10;
 }

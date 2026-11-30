@@ -37,6 +37,22 @@
     }
   },
   "Analytics": {
+    "Pressure": {
+      "Enabled": true,
+      "SampleIntervalSeconds": 10,
+      "ApiSampleMaxAgeSeconds": 60,
+      "MinimumApiSamples": 8,
+      "ApiP95SoftMilliseconds": 1000,
+      "ApiP95HardMilliseconds": 2500,
+      "ActiveQueriesSoftLimit": 12,
+      "ActiveQueriesHardLimit": 24,
+      "IoWaitersSoftLimit": 4,
+      "IoWaitersHardLimit": 8,
+      "LockWaitersSoftLimit": 2,
+      "LockWaitersHardLimit": 4,
+      "HostIoPressureSoftPercent": 35,
+      "HostIoPressureHardPercent": 60
+    },
     "Compute": {
       "MinimumGamesRequired": 100,
       "MaturingPatchMinimumGamesRequired": 70,
@@ -59,6 +75,7 @@
     },
     "Coaching": {
       "Enabled": true,
+      "IncrementalInitialLookbackHours": 1,
       "MaxMatchesPerRun": 500,
       "BatchSize": 40,
       "MaxDiscoveryPagesPerRun": 24,
@@ -73,6 +90,7 @@
     "Historical": {
       "Enabled": true,
       "ReplayVerifiedArchives": true,
+      "IncrementalLookbackHours": 1,
       "MatchBatchSize": 25,
       "MaxMatchesPerRun": 500,
       "MaxRunSeconds": 120,
@@ -80,6 +98,7 @@
     },
     "BuildLab": {
       "Enabled": false,
+      "IncrementalLookbackHours": 1,
       "MatchBatchSize": 25,
       "MaxMatchesPerRun": 500,
       "PriorPatchesToRefresh": 2,
@@ -87,7 +106,7 @@
       "CommandTimeoutSeconds": 60,
       "MaxRunSeconds": 120,
       "BatchDelayMilliseconds": 500,
-      "MaxWalMegabytesPerRun": 32
+      "MaxWalMegabytesPerRun": 128
     }
   }
 }

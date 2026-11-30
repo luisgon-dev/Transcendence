@@ -21,6 +21,7 @@ public sealed class BuildLabTelemetry : IDisposable
     // growing between runs instead of freezing at the value the last run wrote.
     private long lastSuccessUnixSeconds;
     private long backlogMatches;
+    private long backlogSampleUnixSeconds;
 
     public BuildLabTelemetry()
     {
@@ -42,7 +43,12 @@ public sealed class BuildLabTelemetry : IDisposable
         meter.CreateObservableGauge(
             "transcendence_buildlab_backlog_matches",
             () => Interlocked.Read(ref backlogMatches),
-            description: "Eligible matches still to be counted, as of the last refresh run.");
+            description: "Eligible matches still to be counted, as of the latest successful backlog sample.");
+        meter.CreateObservableGauge(
+            "transcendence_buildlab_backlog_sample_unixtime",
+            () => Interlocked.Read(ref backlogSampleUnixSeconds),
+            unit: "s",
+            description: "Unix timestamp of the latest exact backlog sample; 0 before the first sample.");
 
         foreach (var result in Results)
             refreshRuns.Add(0, new KeyValuePair<string, object?>("result", result));
@@ -54,10 +60,13 @@ public sealed class BuildLabTelemetry : IDisposable
 
     public void RecordMatchesCounted(int count) => matchesCounted.Add(count);
 
-    public void RecordSuccess(long backlog)
+    public void RecordResult(long backlog, DateTime? backlogSampledAtUtc, bool completedOrMadeProgress)
     {
-        Interlocked.Exchange(ref lastSuccessUnixSeconds, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (completedOrMadeProgress)
+            Interlocked.Exchange(ref lastSuccessUnixSeconds, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (backlogSampledAtUtc is not { } sampledAt) return;
         Interlocked.Exchange(ref backlogMatches, backlog);
+        Interlocked.Exchange(ref backlogSampleUnixSeconds, new DateTimeOffset(sampledAt).ToUnixTimeSeconds());
     }
 
     public void Dispose() => meter.Dispose();

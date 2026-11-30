@@ -7,7 +7,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "30s",
   "time": {
     "from": "now-24h",
@@ -22,7 +22,7 @@
   "panels": [
     {
       "id": 1,
-      "title": "Coaching Refresh Age",
+      "title": "Coaching Incremental Age",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -51,7 +51,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - max_over_time(transcendence_coaching_last_success_unixtime_seconds{job=\"transcendence-worker\"}[24h]) and max_over_time(transcendence_coaching_last_success_unixtime_seconds{job=\"transcendence-worker\"}[24h]) > 0",
+          "expr": "time() - max_over_time(transcendence_analytics_projection_last_success_seconds{job=\"transcendence-worker\",projection=\"coaching\",mode=\"incremental\"}[24h]) and max_over_time(transcendence_analytics_projection_last_success_seconds{job=\"transcendence-worker\",projection=\"coaching\",mode=\"incremental\"}[24h]) > 0",
           "legendFormat": "coaching",
           "datasource": {
             "type": "prometheus",
@@ -62,7 +62,7 @@
     },
     {
       "id": 2,
-      "title": "Historical Refresh Age",
+      "title": "Historical Incremental Age",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -91,7 +91,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - max_over_time(historical_analytics_last_success_seconds{job=\"transcendence-worker\"}[24h]) and max_over_time(historical_analytics_last_success_seconds{job=\"transcendence-worker\"}[24h]) > 0",
+          "expr": "time() - max_over_time(historical_analytics_mode_last_success_seconds{job=\"transcendence-worker\",mode=\"incremental\"}[24h]) and max_over_time(historical_analytics_mode_last_success_seconds{job=\"transcendence-worker\",mode=\"incremental\"}[24h]) > 0",
           "legendFormat": "historical",
           "datasource": {
             "type": "prometheus",
@@ -330,6 +330,252 @@
           "refId": "B",
           "expr": "sum(increase(historical_analytics_failures_total{job=\"transcendence-worker\"}[15m]))",
           "legendFormat": "historical",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Committed Matches by Mode / Hour",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (projection,mode) (increase(transcendence_analytics_projection_committed_matches_total{job=\"transcendence-worker\"}[1h]))",
+          "legendFormat": "{{projection}} {{mode}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (mode) (increase(historical_analytics_mode_matches_total{job=\"transcendence-worker\"}[1h]))",
+          "legendFormat": "historical {{mode}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Pressure Deferrals / 15 Minutes",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (mode,reason) (increase(transcendence_analytics_pressure_deferred_total{job=\"transcendence-worker\"}[15m]))",
+          "legendFormat": "{{mode}} {{reason}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Coaching Priority and Frontier Ages",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - transcendence_coaching_oldest_ready_priority_seconds{job=\"transcendence-worker\"} and transcendence_coaching_oldest_ready_priority_seconds{job=\"transcendence-worker\"} > 0",
+          "legendFormat": "oldest ready priority",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "time() - transcendence_coaching_oldest_frontier_sweep_seconds{job=\"transcendence-worker\"} and transcendence_coaching_oldest_frontier_sweep_seconds{job=\"transcendence-worker\"} > 0",
+          "legendFormat": "oldest frontier sweep",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Build Lab Exact Backlog Sample Age",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - transcendence_buildlab_backlog_sample_unixtime_seconds{job=\"transcendence-worker\"} and transcendence_buildlab_backlog_sample_unixtime_seconds{job=\"transcendence-worker\"} > 0",
+          "legendFormat": "backlog sample age",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Successful LoL API p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 38
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95,sum by(le)(rate(http_server_request_duration_seconds_bucket{job=\"transcendence-webapi\",http_route=~\"api/lol/.*\",http_response_status_code=~\"2..\"}[15m])))",
+          "legendFormat": "15 min p95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Build Lab Sampled Backlog",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 38
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transcendence_buildlab_backlog_matches{job=\"transcendence-worker\"} and on(job,instance) transcendence_buildlab_backlog_sample_unixtime_seconds{job=\"transcendence-worker\"} > 0",
+          "legendFormat": "exact as of sample",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

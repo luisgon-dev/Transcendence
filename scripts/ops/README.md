@@ -120,7 +120,7 @@ that turns on the detailed timeline capture it reads.
 Is it keeping up?
 
 ```bash
-docker logs transcendence-service 2>&1 | grep 'Build Lab refresh' | tail -5   # counted / backlog per run
+docker logs transcendence-service 2>&1 | grep -E 'Build Lab (Incremental|Backfill) refresh' | tail -5
 ```
 
 ```sql
@@ -129,18 +129,9 @@ FROM "BuildLabProcessedMatches" GROUP BY 1 ORDER BY 1 DESC;
 SELECT "Patch", count(*) AS stat_rows FROM "BuildLabOptionStats" GROUP BY 1 ORDER BY 1 DESC;
 ```
 
-The worker's `transcendence_buildlab_backlog_matches` gauge is the number of eligible matches still to
-count; it should fall every run and sit near zero between patches. `trn-buildlab-refresh-stale` pages
-when no run has completed for two hours.
+The worker's `transcendence_buildlab_backlog_matches` gauge is the last exact sample of eligible uncounted matches; interpret it alongside `transcendence_buildlab_backlog_sample_unixtime_seconds`. A missing/stale sample is not zero backlog. Compare the hourly sample and committed match counter against ingestion rate. `trn-buildlab-refresh-stale` also monitors whether the refresh runs.
 
-Only the four newest patches are kept (`PatchesToRetain`); older stats and then ledger rows are drained
-in bounded cleanup batches across runs. To recount a patch from scratch — after changing how decisions are counted, say — delete its
-ledger and stats rows and let the job refill them:
-
-```sql
-DELETE FROM "BuildLabOptionStats" WHERE "Patch" = '16.19';
-DELETE FROM "BuildLabProcessedMatches" WHERE "Patch" = '16.19';
-```
+Only the configured newest patches are kept; older stats, ledger, coverage and cursors are drained in bounded cleanup. A recount requires a reviewed maintenance plan that preserves the existing published counts and resets the corresponding checkpoints atomically; do not delete live stats or ledger independently.
 
 ## `install-matchup-performance-db.sql` — online matchup source preparation
 

@@ -34,6 +34,10 @@ public static class HangfireQueues
 
     /// <summary>Heavy analytics materialization, isolated from serving-cache warming.</summary>
     public const string AnalyticsBatch = "analytics-batch";
+    public const string AnalyticsIncremental = "analytics-incremental";
+    public const string AnalyticsBackfill = "analytics-backfill";
+    public const string AnalyticsArchiveReplay = "analytics-archive-replay";
+    public const string AnalyticsBuildLab = "analytics-build-lab";
     public const string Maintenance = "storage-maintenance";
 
     /// <summary>
@@ -64,6 +68,7 @@ public static class HangfireQueues
 
     /// <summary>Every queue some worker pool serves. A queue outside this set is never drained.</summary>
     public static readonly IReadOnlySet<string> Served = new HashSet<string>(
-        [.. MainServer, AnalyticsWarm, AnalyticsBatch, Maintenance, TimelineIngest, Discovery, HistoryBackfill, ApexCrawl],
+        [.. MainServer, AnalyticsWarm, AnalyticsBatch, AnalyticsIncremental, AnalyticsBackfill,
+            AnalyticsArchiveReplay, AnalyticsBuildLab, Maintenance, TimelineIngest, Discovery, HistoryBackfill, ApexCrawl],
         StringComparer.Ordinal);
 }

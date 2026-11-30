@@ -38,6 +38,12 @@ public static class CoachingModelConfiguration
             entity.ToTable("CoachingTimelinePayloads");
             entity.HasKey(x => x.MatchId);
         });
+        modelBuilder.Entity<CoachingPriorityWork>(entity =>
+        {
+            entity.ToTable("CoachingPriorityWork");
+            entity.HasKey(x => x.MatchId);
+            entity.HasIndex(x => new { x.NotBeforeUtc, x.RequestedAtUtc, x.MatchId });
+        });
         modelBuilder.Entity<CoachingBenchmarkWork>(entity =>
         {
             entity.ToTable("CoachingBenchmarkWork");

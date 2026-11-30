@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration.Json;
 using Transcendence.Data;
 using Transcendence.Data.Extensions;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Cache;
 using Transcendence.Service.Core.Services.Database;
 using Transcendence.Service.Core.Services.Diagnostics;
@@ -93,6 +94,23 @@ builder.Services.AddHangfireServer(options =>
     options.WorkerCount = batchWorkerCount;
 });
 
+foreach (var (queue, setting) in new[]
+         {
+             (HangfireQueues.AnalyticsIncremental, "Incremental"),
+             (HangfireQueues.AnalyticsBackfill, "Backfill"),
+             (HangfireQueues.AnalyticsArchiveReplay, "ArchiveReplay"),
+             (HangfireQueues.AnalyticsBuildLab, "BuildLab")
+         })
+{
+    var workerCount = Math.Clamp(builder.Configuration.GetValue($"Jobs:Hangfire:Workers:{setting}", 1), 1, 4);
+    builder.Services.AddHangfireServer(options =>
+    {
+        options.ServerName = queue;
+        options.Queues = [queue];
+        options.WorkerCount = workerCount;
+    });
+}
+
 // One bounded archive actor, independent of user refreshes and facts materialization.
 builder.Services.AddHangfireServer(options =>
 {
@@ -173,6 +191,10 @@ builder.Services.AddHybridCache(options =>
 builder.Services.FillCacheEntriesToCompletion();
 
 builder.Services.Configure<WorkerJobScheduleOptions>(builder.Configuration.GetSection("Jobs:Schedule"));
+builder.Services.Configure<AnalyticsPressureOptions>(builder.Configuration.GetSection("Analytics:Pressure"));
+builder.Services.AddSingleton<AnalyticsPressureTelemetry>();
+builder.Services.AddSingleton<AnalyticsProjectionTelemetry>();
+builder.Services.AddScoped<IAnalyticsPressureGate, AnalyticsPressureGate>();
 builder.Services.Configure<WorkerSchedulingProfileOptions>(builder.Configuration.GetSection("Jobs:SchedulingProfiles"));
 builder.Services.Configure<LiveGamePollingJobOptions>(builder.Configuration.GetSection("Jobs:LiveGamePolling"));
 builder.Services.Configure<RetryFailedMatchesJobOptions>(builder.Configuration.GetSection("Jobs:RetryFailedMatches"));
@@ -249,6 +271,8 @@ if (builder.Configuration.GetValue("Telemetry:Enabled", true))
             .AddMeter(Transcendence.Service.Core.Services.Diagnostics.BuildLabTelemetry.MeterName)
             .AddMeter(Transcendence.Service.Core.Services.Coaching.CoachingTelemetry.MeterName)
             .AddMeter(Transcendence.Service.Core.Services.Analytics.Historical.HistoricalAnalyticsTelemetry.MeterName)
+            .AddMeter(AnalyticsPressureTelemetry.MeterName)
+            .AddMeter(AnalyticsProjectionTelemetry.MeterName)
             .AddMeter(Transcendence.Service.Core.Services.RiotApi.RiotRateGateTelemetry.MeterName)
             .AddMeter("Microsoft.Extensions.Caching.Hybrid")
             .AddRuntimeInstrumentation()

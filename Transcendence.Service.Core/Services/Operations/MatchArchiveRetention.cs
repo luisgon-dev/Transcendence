@@ -355,7 +355,7 @@ public sealed class MatchArchiveRetention(
 
         if (!Settings.RequireCoachingFacts) return false;
         if (await eligible.AnyAsync(x => !db.Set<CoachingMatchMaterialization>().Any(ledger =>
-            ledger.MatchId == x.Id && ledger.Version >= 1 && (x.FetchedAt == null || ledger.MaterializedAtUtc >= x.FetchedAt) &&
+            ledger.MatchId == x.Id && ledger.Version >= 1 && ledger.SourceFetchedAtUtc == x.FetchedAt &&
             db.Set<CoachingMatchFact>().Count(f => f.MatchId == x.Id) == db.MatchParticipants.IgnoreQueryFilters()
                 .Where(p => p.MatchId == x.Id).Select(p => p.SummonerId).Distinct().Count() &&
             !db.MatchParticipants.IgnoreQueryFilters().Any(p => p.MatchId == x.Id &&

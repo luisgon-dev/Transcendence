@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Repositories.Interfaces;
@@ -622,11 +623,15 @@ public class SummonerRefreshJobTests
             Times.Never);
     }
 
-    [Fact]
-    public async Task RefreshByRiotId_FetchesRankedAndAllModesThenBackfill_AndReleasesLocks()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefreshByRiotId_FetchesRankedAndAllModesThenBackfill_AndReleasesLocks(bool owned)
     {
         await using var harness = await SummonerRefreshJobHarness.CreateAsync();
         var summoner = harness.SeedSummoner("name", "tag", "puuid-refresh");
+        var existingRanked = BuildMatch("NA1_ranked_existing", QueueCatalog.RankedSoloDuoQueueId);
+        harness.Db.Matches.Add(existingRanked);
         await harness.Db.SaveChangesAsync();
 
         harness.SummonerService
@@ -639,7 +644,7 @@ public class SummonerRefreshJobTests
 
         var ids = new System.Collections.Generic.Queue<IReadOnlyList<string>>(
         [
-            ["NA1_ranked_1"],
+            ["NA1_ranked_1", existingRanked.MatchId],
             ["NA1_aram_1"],
             []
         ]);
@@ -673,7 +678,8 @@ public class SummonerRefreshJobTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMatch("NA1_aram_1", 450));
 
-        await harness.Job.RefreshByRiotId(Guid.NewGuid(), "name", "tag", PlatformRoute.NA1, "lock:main", "lock:priority");
+        await harness.Job.RefreshByRiotId(Guid.NewGuid(), "name", "tag", PlatformRoute.NA1, "lock:main", "lock:priority",
+            requestedByUserAccountId: owned ? Guid.NewGuid() : null);
 
         harness.RiotMatchIdsClient.Verify(
             x => x.GetMatchIdsByPuuidAsync(
@@ -703,6 +709,13 @@ public class SummonerRefreshJobTests
 
         harness.Db.Matches.Should().Contain(m => m.MatchId == "NA1_ranked_1");
         harness.Db.Matches.Should().Contain(m => m.MatchId == "NA1_aram_1");
+        var priorities = await harness.Db.Set<CoachingPriorityWork>().Select(x => x.MatchId).ToListAsync();
+        if (owned)
+        {
+            var newRanked = await harness.Db.Matches.SingleAsync(x => x.MatchId == "NA1_ranked_1");
+            priorities.Should().BeEquivalentTo(new[] { existingRanked.Id, newRanked.Id });
+        }
+        else priorities.Should().BeEmpty();
         harness.RefreshLockRepository.Verify(x => x.ReleaseAsync("lock:main", It.IsAny<CancellationToken>()), Times.Once);
         harness.RefreshLockRepository.Verify(x => x.ReleaseAsync("lock:priority", It.IsAny<CancellationToken>()),
             Times.Once);

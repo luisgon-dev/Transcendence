@@ -32,7 +32,11 @@ public sealed class AdminJobsFacade(
         WorkerRecurringJobPolicy.SummonerMaintenanceJobId,
         WorkerRecurringJobPolicy.MatchTimelineBackfillJobId,
         WorkerRecurringJobPolicy.RetryFailedMatchesJobId,
-        WorkerRecurringJobPolicy.ArchiveMatchesJobId
+        WorkerRecurringJobPolicy.ArchiveMatchesJobId,
+        WorkerRecurringJobPolicy.RefreshCoachingBackfillJobId,
+        WorkerRecurringJobPolicy.RefreshHistoricalBackfillJobId,
+        WorkerRecurringJobPolicy.ReplayHistoricalArchivesJobId,
+        WorkerRecurringJobPolicy.RefreshBuildLabBackfillJobId
     ];
 
     private static readonly string[] KnownPlatformRegions =

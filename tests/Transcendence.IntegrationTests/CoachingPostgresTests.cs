@@ -10,6 +10,9 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Data.Models.Service;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Coaching;
 using Transcendence.Service.Core.Services.Analytics.Historical;
 
@@ -18,6 +21,353 @@ namespace Transcendence.IntegrationTests;
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class CoachingPostgresTests(PostgresIntegrationFixture fixture)
 {
+    [Fact]
+    public async Task BackfillRotatesFrozenActivePatchAndHistoricalScopesEvenWithOneMatchBudget()
+    {
+        var name = "coaching_patch_" + Guid.NewGuid().ToString("N")[..20];
+        await using var admin = new NpgsqlConnection(fixture.ConnectionString);
+        await admin.OpenAsync();
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin)) await create.ExecuteNonQueryAsync();
+        try
+        {
+            var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = name, Pooling = false }.ConnectionString;
+            await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+                .UseNpgsql(connectionString, pg => pg.MigrationsAssembly("Transcendence.Service")).Options);
+            await db.Database.MigrateAsync();
+            var now = DateTime.UtcNow;
+            db.Patches.AddRange(new Patch { Version = "16.21", ReleaseDate = now.AddDays(-20), IsActive = false },
+                new Patch { Version = "16.22", ReleaseDate = now.AddDays(-3), IsActive = true });
+            for (var i = 0; i < 10; i++) db.Set<CoachingScanCursor>().Add(new CoachingScanCursor { Scope = $"PATCH:15.{i}" });
+            Match Seed(string key, int id, string patch, DateTime date)
+            {
+                var match = new Match { Id = Guid.Parse($"20000000-0000-0000-0000-{id:x12}"),
+                    MatchId = $"NA1_PATCH_{key}", Patch = patch, QueueId = 420, QueueType = "420",
+                    QueueFamily = "RANKED_SOLO_DUO", Status = FetchStatus.Success, PlatformRegion = "NA1",
+                    Duration = 1800, MatchDate = new DateTimeOffset(date).ToUnixTimeMilliseconds(), FetchedAt = now.AddDays(-1) };
+                db.Matches.Add(match);
+                AddParticipant(db, match, 1, 103, 100, true);
+                AddParticipant(db, match, 6, 112, 200, false);
+                return match;
+            }
+            var historical = new[] { Seed("history_1", 1, "16.21", now.AddDays(-16)),
+                Seed("history_2", 2, "16.21", now.AddDays(-15)) };
+            var frozen = new[] { Seed("frozen_1", 10, "16.21", now.AddDays(-12)),
+                Seed("frozen_2", 11, "16.21", now.AddDays(-11)) };
+            var active = new[] { Seed("active_1", 20, "16.22", now.AddDays(-2)),
+                Seed("active_2", 21, "16.22", now.AddDays(-1)) };
+            var chunk = new MatchArchiveChunk { Id = Guid.NewGuid(), Patch = "16.21", RelativePath = "coaching-priority",
+                FrozenMatches = frozen.Length, CreatedAtUtc = now };
+            db.MatchArchiveChunks.Add(chunk);
+            db.MatchArchiveEntries.AddRange(frozen.Select(match => new MatchArchiveEntry { MatchId = match.Id, Chunk = chunk, ChunkId = chunk.Id }));
+            await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            var worker = new CoachingFactMaterializer(db, Options.Create(new CoachingOptions { BatchSize = 8, DiscoveryPageSize = 10,
+                MaxMatchesPerRun = 1, MaxDiscoveryPagesPerRun = 12, MaxRunSeconds = 90, MaxWalMegabytesPerRun = 1024,
+                BatchDelayMilliseconds = 0 }), NullLogger<CoachingFactMaterializer>.Instance);
+            async Task RunOneAndExpect(Guid expected)
+            {
+                var before = await db.Set<CoachingMatchMaterialization>().AsNoTracking().Select(l => l.MatchId).ToArrayAsync();
+                var result = await worker.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+                result.CommittedMatches.Should().Be(1);
+                var current = await db.Set<CoachingMatchMaterialization>().AsNoTracking().Select(l => l.MatchId).ToArrayAsync();
+                current.Except(before).Should().Equal(expected);
+            }
+
+            await RunOneAndExpect(frozen[0].Id);
+            (await db.Set<CoachingScanCursor>().CountAsync(c => c.Scope.StartsWith("PATCH:15."))).Should().Be(2);
+            await RunOneAndExpect(active[0].Id);
+            (await db.Set<CoachingScanCursor>().CountAsync(c => c.Scope.StartsWith("PATCH:15."))).Should().Be(0);
+            await RunOneAndExpect(historical[0].Id);
+            await RunOneAndExpect(frozen[1].Id);
+            await RunOneAndExpect(active[1].Id);
+            await RunOneAndExpect(historical[1].Id);
+            (await db.Set<CoachingMatchMaterialization>().CountAsync()).Should().Be(6);
+            (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(12);
+            (await db.Set<CoachingScanCursor>().CountAsync(c => c.Scope == "PATCH:16.22" || c.Scope == "RAW" || c.Scope == "FROZEN")).Should().Be(3);
+            (await worker.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).CommittedMatches.Should().Be(0);
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP DATABASE \"{name}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public async Task IncrementalUsesDurablePriorityAndSourceWatermarksWithCancellationOverlapAndLateTimeline()
+    {
+        var name = "coaching_incremental_" + Guid.NewGuid().ToString("N")[..20];
+        await using var admin = new NpgsqlConnection(fixture.ConnectionString);
+        await admin.OpenAsync();
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin)) await create.ExecuteNonQueryAsync();
+        try
+        {
+            var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = name, Pooling = false }.ConnectionString;
+            await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+                .UseNpgsql(connectionString, pg => pg.MigrationsAssembly("Transcendence.Service")).Options);
+            await db.Database.MigrateAsync();
+            var time = DateTime.UtcNow.AddMinutes(-4);
+            var sourceAt = new DateTime(time.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+            var policy = new CoachingOptions { BatchSize = 24, DiscoveryPageSize = 40, MaxDiscoveryPagesPerRun = 20,
+                IncrementalMaxDiscoveryPagesPerRun = 20, IncrementalMaxMatchesPerRun = 1, IncrementalPriorityMatchesPerRun = 80,
+                IncrementalInitialLookbackHours = 1, IncrementalOverlapMinutes = 60, IncrementalVisibilityLagSeconds = 0,
+                MaxWalMegabytesPerRun = 1024, IncrementalMaxRunSeconds = 120, BatchDelayMilliseconds = 0 };
+            CoachingFactMaterializer Worker(IAnalyticsPressureGate? gate = null) =>
+                new(db, Options.Create(policy), NullLogger<CoachingFactMaterializer>.Instance, gate);
+            (Match Match, Guid Player) Seed(string key, int id, DateTime fetchedAt, int queue = 420)
+            {
+                var match = new Match { Id = Guid.Parse($"10000000-0000-0000-0000-{id:x12}"), MatchId = $"NA1_{key}",
+                    Patch = "16.22", QueueId = queue, QueueType = queue.ToString(), QueueFamily = "RANKED_SOLO_DUO",
+                    Status = FetchStatus.Success, PlatformRegion = "NA1", Duration = 1800,
+                    MatchDate = new DateTimeOffset(sourceAt.AddDays(-40)).ToUnixTimeMilliseconds(), FetchedAt = fetchedAt };
+                db.Matches.Add(match);
+                var player = AddParticipant(db, match, 1, 103, 100, true);
+                AddParticipant(db, match, 6, 112, 200, false);
+                return (match, player.Id);
+            }
+            var priority = Seed("priority", 100, sourceAt.AddDays(-2));
+            var historical = Seed("historical", 101, sourceAt.AddDays(-2));
+            var wrongQueue = Seed("flex", 102, sourceAt, 440);
+            var recent = Enumerable.Range(10, 18).Select(i => Seed($"recent_{i}", i, sourceAt)).ToArray();
+            var recentIds = recent.Select(x => x.Match.Id).ToArray();
+            await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            await CoachingPriorityWriter.EnqueueAsync(db, [priority.Match.MatchId, wrongQueue.Match.MatchId, priority.Match.MatchId], CancellationToken.None);
+            var firstGeneration = await db.Set<CoachingPriorityWork>().AsNoTracking().SingleAsync();
+            await CoachingPriorityWriter.EnqueueAsync(db, [priority.Match.MatchId], CancellationToken.None);
+            (await db.Set<CoachingPriorityWork>().AsNoTracking().SingleAsync()).Generation.Should().NotBe(firstGeneration.Generation);
+            var prioritized = await Worker().RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            prioritized.Matches.Should().Be(1);
+            prioritized.CommittedMatches.Should().Be(1);
+            prioritized.PriorityCommittedMatches.Should().Be(1);
+            prioritized.PriorityTicketsCompleted.Should().Be(1);
+            (await db.Set<CoachingMatchMaterialization>().SingleAsync()).MatchId.Should().Be(priority.Match.Id);
+            (await db.Set<CoachingPriorityWork>().CountAsync()).Should().Be(0);
+            (await db.Set<CoachingScanCursor>().CountAsync(c => c.Scope == "RAW")).Should().Be(0);
+
+            policy.IncrementalMaxMatchesPerRun = 100;
+            using (var canceled = new CancellationTokenSource())
+            {
+                var gate = new DelegatePressureGate(async (_, ct) =>
+                {
+                    if (await db.Set<CoachingMatchMaterialization>().CountAsync(l => recentIds.Contains(l.MatchId), ct) >= 8)
+                        canceled.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                    return true;
+                });
+                var attempt = () => Worker(gate).RefreshAsync(AnalyticsProjectionMode.Incremental, canceled.Token);
+                await attempt.Should().ThrowAsync<OperationCanceledException>();
+            }
+            db.ChangeTracker.Clear();
+            (await db.Set<CoachingMatchMaterialization>().CountAsync(l => recentIds.Contains(l.MatchId))).Should().Be(8);
+            var initial = await db.Set<CoachingScanCursor>().AsNoTracking().SingleAsync(c => c.Scope == "FETCHED");
+            initial.LastSourceAtUtc.Should().NotBeNull();
+            initial.LastMatchId.Should().BeNull();
+
+            var bounded = await Worker(new DelegatePressureGate(async (_, ct) =>
+                await db.Set<CoachingMatchMaterialization>().CountAsync(l => recentIds.Contains(l.MatchId), ct) < 16))
+                .RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            bounded.Matches.Should().Be(8);
+            bounded.CommittedMatches.Should().Be(8);
+            bounded.PressureDeferred.Should().BeTrue();
+            (await db.Set<CoachingMatchMaterialization>().CountAsync(l => recentIds.Contains(l.MatchId))).Should().Be(16);
+            var resumed = await db.Set<CoachingScanCursor>().AsNoTracking().SingleAsync(c => c.Scope == "FETCHED");
+            resumed.LastSourceAtUtc.Should().Be(sourceAt);
+            resumed.LastMatchId.Should().Be(recentIds[15]);
+
+            await Worker().RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            (await db.Set<CoachingMatchMaterialization>().CountAsync(l => recentIds.Contains(l.MatchId))).Should().Be(18);
+            (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(38);
+            (await db.Set<CoachingMatchMaterialization>().AnyAsync(l => l.MatchId == historical.Match.Id || l.MatchId == wrongQueue.Match.Id)).Should().BeFalse();
+            var frontier = await db.Set<CoachingScanCursor>().AsNoTracking().SingleAsync(c => c.Scope == "FETCHED");
+            frontier.LastMatchId.Should().Be(recentIds[^1]);
+
+            var late = Seed("late_commit", 1, sourceAt);
+            var changed = recent[0];
+            var changedMatch = await db.Matches.SingleAsync(m => m.Id == changed.Match.Id);
+            var timelineAt = sourceAt.AddMinutes(1);
+            db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState { MatchId = changed.Match.Id, Match = changedMatch,
+                Status = MatchTimelineFetchStatus.Success, SchemaVersion = 1, LastSuccessAtUtc = timelineAt });
+            db.MatchParticipantTimelineSnapshots.AddRange(
+                new MatchParticipantTimelineSnapshot { MatchId = changed.Match.Id, Match = changedMatch, ParticipantId = 1,
+                    MinuteMark = 15, FrameTimestampMs = 900000, Gold = 6000, Xp = 7000, Cs = 130, DerivedAtUtc = timelineAt },
+                new MatchParticipantTimelineSnapshot { MatchId = changed.Match.Id, Match = changedMatch, ParticipantId = 6,
+                    MinuteMark = 15, FrameTimestampMs = 900000, Gold = 5000, Xp = 6800, Cs = 110, DerivedAtUtc = timelineAt });
+            await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            var beforeCorrection = sourceAt.AddSeconds(-1);
+            await db.MatchParticipants.Where(p => p.MatchId == changed.Match.Id && p.ParticipantId == 1)
+                .ExecuteUpdateAsync(set => set.SetProperty(p => p.Kills, 9));
+            await db.Matches.Where(m => m.Id == changed.Match.Id).ExecuteUpdateAsync(set => set.SetProperty(m => m.FetchedAt, beforeCorrection));
+            await db.Set<CoachingScanCursor>().Where(c => c.Scope == "FETCHED_OVERLAP")
+                .ExecuteUpdateAsync(set => set.SetProperty(c => c.LastCompletedSweepAtUtc, DateTime.UtcNow.AddHours(-1))
+                    .SetProperty(c => c.ScanUpperBoundUtc, (DateTime?)null));
+            await Worker().RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            (await db.Set<CoachingMatchMaterialization>().AnyAsync(l => l.MatchId == late.Match.Id)).Should().BeTrue();
+            var freshLedger = await db.Set<CoachingMatchMaterialization>().SingleAsync(l => l.MatchId == changed.Match.Id);
+            freshLedger.SourceFetchedAtUtc.Should().Be(beforeCorrection);
+            freshLedger.SourceTimelineSuccessAtUtc.Should().Be(timelineAt);
+            var review = (await new CoachingService(db, NullLogger<CoachingService>.Instance)
+                .GetMatchReviewAsync(changed.Player, changed.Match.MatchId, CancellationToken.None))!;
+            review.Game.Kills.Should().Be(9);
+            review.Metrics.Single(m => m.Key == "goldDiffAt15").Value.Should().Be(1000);
+            (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(40);
+
+            var queued = Enumerable.Range(200, 10).Select(i => Seed($"queued_{i}", i, sourceAt.AddDays(-2))).ToArray();
+            var queuedIds = queued.Select(x => x.Match.Id).ToArray();
+            await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            await CoachingPriorityWriter.EnqueueAsync(db, queued.Select(x => x.Match.MatchId).ToArray(), CancellationToken.None);
+            using (var canceled = new CancellationTokenSource())
+            {
+                var gate = new DelegatePressureGate(async (_, ct) =>
+                {
+                    if (await db.Set<CoachingMatchMaterialization>().CountAsync(l => queuedIds.Contains(l.MatchId), ct) >= 8)
+                        canceled.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                    return true;
+                });
+                var attempt = () => Worker(gate).RefreshAsync(AnalyticsProjectionMode.Incremental, canceled.Token);
+                await attempt.Should().ThrowAsync<OperationCanceledException>();
+            }
+            db.ChangeTracker.Clear();
+            (await db.Set<CoachingPriorityWork>().CountAsync()).Should().Be(2);
+            (await db.Set<CoachingMatchMaterialization>().CountAsync(l => queuedIds.Contains(l.MatchId))).Should().Be(8);
+            await Worker().RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            (await db.Set<CoachingPriorityWork>().CountAsync()).Should().Be(0);
+            (await db.Set<CoachingMatchMaterialization>().CountAsync(l => queuedIds.Contains(l.MatchId))).Should().Be(10);
+            (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(60);
+            (await Worker().RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).Matches.Should().Be(0);
+
+            var damaged = Seed("damaged_priority", 300, sourceAt.AddDays(-2));
+            db.Set<CoachingTimelinePayload>().Add(new CoachingTimelinePayload { MatchId = damaged.Match.Id,
+                CaptureVersion = CoachingTimelineCodec.RichCaptureVersion, CapturedAtUtc = sourceAt.AddDays(-2),
+                Payload = [0, 1, 2, 3], EventCoverageComplete = true });
+            await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            await CoachingPriorityWriter.EnqueueAsync(db, [damaged.Match.MatchId], CancellationToken.None);
+            var damagedTicket = await db.Set<CoachingPriorityWork>().AsNoTracking().SingleAsync();
+            var incomplete = await Worker().RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            incomplete.PriorityTicketsCompleted.Should().Be(0);
+            incomplete.PriorityCommittedMatches.Should().Be(0);
+            (await db.Set<CoachingMatchMaterialization>().AnyAsync(l => l.MatchId == damaged.Match.Id)).Should().BeFalse();
+            var deferred = await db.Set<CoachingPriorityWork>().AsNoTracking().SingleAsync();
+            deferred.Generation.Should().Be(damagedTicket.Generation);
+            deferred.NotBeforeUtc.Should().BeAfter(DateTime.UtcNow);
+            var damagedMatch = await db.Matches.SingleAsync(m => m.Id == damaged.Match.Id);
+            db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState { MatchId = damaged.Match.Id, Match = damagedMatch,
+                Status = MatchTimelineFetchStatus.Success, SchemaVersion = 1, LastSuccessAtUtc = timelineAt });
+            db.MatchParticipantTimelineSnapshots.Add(new MatchParticipantTimelineSnapshot { MatchId = damaged.Match.Id, Match = damagedMatch,
+                ParticipantId = 1, MinuteMark = 15, FrameTimestampMs = 900000, Gold = 5000, Cs = 110, Xp = 6500, DerivedAtUtc = timelineAt });
+            await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+            await CoachingPriorityWriter.EnqueueAsync(db, [damaged.Match.MatchId], CancellationToken.None);
+            (await db.Set<CoachingPriorityWork>().AsNoTracking().SingleAsync()).Generation.Should().NotBe(deferred.Generation);
+            var repaired = await Worker().RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            repaired.PriorityCommittedMatches.Should().Be(1);
+            repaired.PriorityTicketsCompleted.Should().Be(1);
+            (await db.Set<CoachingPriorityWork>().CountAsync()).Should().Be(0);
+            (await db.Set<CoachingMatchFact>().CountAsync()).Should().Be(62);
+            (await db.Set<CoachingMatchMaterialization>().AnyAsync(l => l.MatchId == historical.Match.Id)).Should().BeFalse();
+            await Worker().RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None);
+            (await db.Set<CoachingMatchMaterialization>().AnyAsync(l => l.MatchId == historical.Match.Id)).Should().BeTrue();
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP DATABASE \"{name}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class DelegatePressureGate(Func<AnalyticsProjectionMode, CancellationToken, ValueTask<bool>> evaluate) : IAnalyticsPressureGate
+    {
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) => evaluate(mode, cancellationToken);
+    }
+
+    [Fact]
+    public async Task IncrementalAndBackfillRevalidateAfterSharedArchiveProjectionLock()
+    {
+        var name = "coaching_concurrent_" + Guid.NewGuid().ToString("N")[..20];
+        await using var admin = new NpgsqlConnection(fixture.ConnectionString);
+        await admin.OpenAsync();
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin)) await create.ExecuteNonQueryAsync();
+        try
+        {
+            var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = name, Pooling = false }.ConnectionString;
+            TranscendenceContext CreateContext() => new(new DbContextOptionsBuilder<TranscendenceContext>()
+                .UseNpgsql(connectionString, pg => pg.MigrationsAssembly("Transcendence.Service")).Options);
+            await using var seed = CreateContext();
+            await seed.Database.MigrateAsync();
+            var at = DateTime.UtcNow.AddMinutes(-3);
+            var fetched = new DateTime(at.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+            var matches = Enumerable.Range(0, 12).Select(i =>
+            {
+                var match = new Match { Id = Guid.NewGuid(), MatchId = $"NA1_CONCURRENT_{i}", Patch = "16.22", QueueId = 420,
+                    QueueType = "420", QueueFamily = "RANKED_SOLO_DUO", Status = FetchStatus.Success, PlatformRegion = "NA1",
+                    Duration = 1800, MatchDate = new DateTimeOffset(fetched.AddDays(-20)).ToUnixTimeMilliseconds(), FetchedAt = fetched };
+                seed.Matches.Add(match);
+                AddParticipant(seed, match, 1, 103, 100, true);
+                AddParticipant(seed, match, 6, 112, 200, false);
+                return match;
+            }).ToArray();
+            await seed.SaveChangesAsync(); seed.ChangeTracker.Clear();
+            var first = matches[0];
+            var source = new HistoricalSourceMatch(first.Id, first.Patch!, first.PlatformRegion!, first.MatchDate, first.Duration,
+                first.FetchedAt, null, first.MatchId);
+            var roster = await seed.MatchParticipants.AsNoTracking().Where(p => p.MatchId == first.Id)
+                .Select(p => new HistoricalSourceParticipant(p.Id, p.MatchId, p.SummonerId, p.ParticipantId, p.TeamId,
+                    p.ChampionId, p.TeamPosition, p.Win, p.PhysicalDamageDealtToChampions, p.MagicDamageDealtToChampions,
+                    p.TrueDamageDealtToChampions, p.GoldEarned, p.TotalMinionsKilled + p.NeutralMinionsKilled, p.VisionScore,
+                    p.Kills, p.Deaths, p.Assists, p.TotalDamageDealtToChampions)).ToArrayAsync();
+
+            await using var archive = CreateContext();
+            await using var incremental = CreateContext();
+            await using var backfill = CreateContext();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var ct = timeout.Token;
+            var settings = Options.Create(new CoachingOptions { BatchSize = 20, DiscoveryPageSize = 30,
+                MaxMatchesPerRun = 100, IncrementalMaxMatchesPerRun = 100, IncrementalVisibilityLagSeconds = 0,
+                IncrementalMaxRunSeconds = 90, MaxRunSeconds = 90, BatchDelayMilliseconds = 0, MaxWalMegabytesPerRun = 1024 });
+            CoachingFactMaterializer Worker(TranscendenceContext context) => new(context, settings, NullLogger<CoachingFactMaterializer>.Instance);
+            Task<CoachingRefreshResult> incrementalRun;
+            Task<CoachingRefreshResult> backfillRun;
+            var waitersObserved = false;
+            await using (await HistoricalProjectionLock.AcquireAsync(archive, HistoricalProjectionLock.Coaching, ct))
+            {
+                await using var tx = await archive.Database.BeginTransactionAsync(ct);
+                await CoachingArchiveProjection.AccumulateAsync(archive, [source], roster, [], [],
+                    new Dictionary<Guid, ResolvedRankObservation>(), ct);
+                await archive.SaveChangesAsync(ct);
+                incrementalRun = Worker(incremental).RefreshAsync(AnalyticsProjectionMode.Incremental, ct);
+                backfillRun = Worker(backfill).RefreshAsync(AnalyticsProjectionMode.Backfill, ct);
+                for (var attempt = 0; attempt < 150; attempt++)
+                {
+                    await using var waiters = new NpgsqlCommand("""
+                        SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                            AND database = (SELECT oid FROM pg_database WHERE datname = @name)
+                        """, admin);
+                    waiters.Parameters.AddWithValue("name", name);
+                    if (Convert.ToInt64(await waiters.ExecuteScalarAsync(ct)) >= 2)
+                    {
+                        waitersObserved = true;
+                        break;
+                    }
+                    await Task.Delay(25, ct);
+                }
+                await tx.CommitAsync(ct);
+            }
+            var results = await Task.WhenAll(incrementalRun, backfillRun);
+            waitersObserved.Should().BeTrue();
+            results.Sum(result => result.CommittedMatches).Should().Be(11);
+            results.Sum(result => result.FactRows).Should().Be(22);
+            (await seed.Set<CoachingMatchMaterialization>().CountAsync(ct)).Should().Be(12);
+            (await seed.Set<CoachingMatchFact>().CountAsync(ct)).Should().Be(24);
+            await Worker(seed).RefreshAsync(AnalyticsProjectionMode.Incremental, ct);
+            (await seed.Set<CoachingBenchmarkWork>().CountAsync(ct)).Should().Be(0);
+            var scopes = await seed.Set<CoachingBenchmarkSnapshot>().ToListAsync(ct);
+            scopes.Should().HaveCount(2).And.AllSatisfy(scope => scope.Games.Should().Be(12));
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP DATABASE \"{name}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task MaterializationPublishesRealPrematchCohortAndReviewSurvivesArchive()
     {

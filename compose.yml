@@ -252,6 +252,10 @@ services:
       Jobs__Hangfire__Workers__Main: ${WORKER_MAIN_CONCURRENCY:-8}
       Jobs__Hangfire__Workers__Analytics: ${WORKER_ANALYTICS_CONCURRENCY:-1}
       Jobs__Hangfire__Workers__Batch: ${WORKER_BATCH_CONCURRENCY:-1}
+      Jobs__Hangfire__Workers__Incremental: ${WORKER_INCREMENTAL_CONCURRENCY:-1}
+      Jobs__Hangfire__Workers__Backfill: ${WORKER_BACKFILL_CONCURRENCY:-1}
+      Jobs__Hangfire__Workers__ArchiveReplay: ${WORKER_ARCHIVE_REPLAY_CONCURRENCY:-1}
+      Jobs__Hangfire__Workers__BuildLab: ${WORKER_BUILDLAB_CONCURRENCY:-1}
       Jobs__Hangfire__Workers__Timeline: ${WORKER_TIMELINE_CONCURRENCY:-2}
       Jobs__Hangfire__Workers__Discovery: ${WORKER_DISCOVERY_CONCURRENCY:-2}
       Jobs__Hangfire__Workers__History: ${WORKER_HISTORY_CONCURRENCY:-1}
@@ -272,7 +276,7 @@ services:
       Analytics__BuildLab__MaxMatchesPerRun: ${BUILD_LAB_MAX_MATCHES_PER_RUN:-500}
       Analytics__BuildLab__MaxRunSeconds: ${BUILD_LAB_MAX_RUN_SECONDS:-120}
       Analytics__BuildLab__BatchDelayMilliseconds: ${BUILD_LAB_BATCH_DELAY_MS:-500}
-      Analytics__BuildLab__MaxWalMegabytesPerRun: ${BUILD_LAB_MAX_WAL_MB:-32}
+      Analytics__BuildLab__MaxWalMegabytesPerRun: ${BUILD_LAB_MAX_WAL_MB:-128}
       Analytics__BuildLab__CommandTimeoutSeconds: ${BUILD_LAB_COMMAND_TIMEOUT_SECONDS:-60}
       # Worker-stall and job-failure alerts. Program.cs logs instead of posting when unset, so a
       # dropped value degrades silently to no alerting at all.

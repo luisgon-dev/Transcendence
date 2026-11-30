@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Repositories.Interfaces;
+using Transcendence.Service.Core.Services.Coaching;
 using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
@@ -117,6 +118,7 @@ public class SummonerRefreshJob(
             var regional = platformRoute.ToRegional();
             var pageSize = Math.Max(1, options.MatchIdsPageSize);
             var accounting = new ImportAccounting();
+            var coachingPriorityMatches = requestedByUserAccountId.HasValue ? new List<string>() : null;
 
             var rankedHeadPersisted = await SyncMatchWindowAsync(
                 gameName,
@@ -134,7 +136,19 @@ public class SummonerRefreshJob(
                 lightweight: false,
                 matchFilter: match => QueueCatalog.IsRankedAnalyticsQueue(match.QueueId),
                 shouldStop: null,
-                ct, accounting);
+                ct, accounting, coachingPriorityMatches);
+
+            if (coachingPriorityMatches is { Count: > 0 })
+            {
+                try
+                {
+                    await CoachingPriorityWriter.EnqueueAsync(db, coachingPriorityMatches, ct);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Unable to prioritize coaching for refreshed summoner {SummonerId}.", summoner.Id);
+                }
+            }
 
             var allModesHeadPersisted = await SyncMatchWindowAsync(
                 gameName,
@@ -400,7 +414,7 @@ public class SummonerRefreshJob(
         bool lightweight,
         Func<DataMatch, bool> matchFilter,
         Func<Task<bool>>? shouldStop,
-        CancellationToken ct, ImportAccounting? accounting = null)
+        CancellationToken ct, ImportAccounting? accounting = null, List<string>? coachingPriorityMatches = null)
     {
         if (maxPages <= 0)
             return new WindowSyncResult(0, 0, 0);
@@ -466,6 +480,9 @@ public class SummonerRefreshJob(
 
             if (pageIds.Count == 0)
                 break;
+
+            if (coachingPriorityMatches is not null && coachingPriorityMatches.Count < CoachingPriorityWriter.MaxRankedHeadMatchIds)
+                coachingPriorityMatches.AddRange(pageIds.Take(CoachingPriorityWriter.MaxRankedHeadMatchIds - coachingPriorityMatches.Count));
 
             var existingMatchIds = await matchRepository.GetExistingMatchIdsAsync(pageIds, ct);
             accounting?.Resolve(existingMatchIds);

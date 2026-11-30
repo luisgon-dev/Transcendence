@@ -83,7 +83,7 @@ jobs:
         with:
           version: v29.9.3
           set-host: true
-          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+          daemon-config: '{"features":{"containerd-snapshotter":true},"log-driver":"journald"}'
       - name: Verify complete deployment with fixed signed runtime artifacts
         run: python3 scripts/ci/staging-regression.py --state "$RUNNER_TEMP/release-staging"
       - name: Install pinned restic test binary

@@ -295,7 +295,8 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             new ChampionProComputeService(db, computeOptions), Options.Create(new TieringOptions()),
             NullLogger<PrecomputedAnalyticsRefresher>.Instance, Options.Create(options ?? new PrecomputedAnalyticsOptions
             {
-                MatchupSourceMatchBatchSize = 2, MatchupSourceDiscoveryPageSize = 3, MatchupMaxSourcePagesPerRun = 1,
+                MatchupSourceMatchBatchSize = 2, MatchupSourceDiscoveryPageSize = 3, MatchupEventDiscoveryPageSize = 2000,
+                MatchupMaxSourcePagesPerRun = 1,
                 MatchupRankBatchSize = 2, MatchupMaxRankBatchesPerRun = 1,
                 MatchupChampionBatchSize = 1, MatchupMaxChampionBatchesPerRun = 1,
                 MatchupChampionFactPageSize = 1, MaxGenerationResumeAttempts = 1, MatchupMinimumRefreshMinutes = 0

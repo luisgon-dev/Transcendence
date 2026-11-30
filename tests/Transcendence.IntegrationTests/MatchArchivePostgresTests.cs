@@ -60,7 +60,7 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         {
             Enabled = true, Directory = Path.Combine(root, "nas"), MaintenanceDirectory = maintenance,
             KeepPatches = 1, BatchDelayMilliseconds = 0, IoPressureFile = pressure,
-            MaxWalMegabytesPerRun = 4096, CommandTimeoutSeconds = 120
+            MaxWalMegabytesPerRun = 4096, CommandTimeoutSeconds = 120, PriorityRetryDelaySeconds = 0
         };
         Directory.CreateDirectory(settings.Directory);
         telemetry = new MatchArchiveTelemetry();

@@ -386,7 +386,7 @@ public partial class PrecomputedAnalyticsRefresher
     {
         var lower = cursor.LastSourceAtUtc!.Value;
         var upper = cursor.ScanUpperBoundUtc!.Value;
-        var pageSize = Math.Clamp(_precomputedOptions.MatchupSourceDiscoveryPageSize, 1, 2000);
+        var pageSize = Math.Clamp(_precomputedOptions.MatchupEventDiscoveryPageSize, 1, 2000);
         List<MatchupSourcePoint> points;
         if (cursor.Scope == MatchupFetchedScope)
         {

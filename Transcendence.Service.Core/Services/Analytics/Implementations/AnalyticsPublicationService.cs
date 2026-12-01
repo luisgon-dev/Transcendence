@@ -1,13 +1,17 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
 using Transcendence.Data;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 
-public sealed class AnalyticsPublicationService(TranscendenceContext db) : IAnalyticsPublicationService
+public sealed class AnalyticsPublicationService(TranscendenceContext db, HybridCache cache) : IAnalyticsPublicationService
 {
     private const int PatchOptionLimit = 12;
+    private static readonly HybridCacheEntryOptions PatchListCache = new() { Expiration = TimeSpan.FromHours(1) };
 
     public async Task<AnalyticsPublication> ResolveAsync(
         string? queueFamily, string? requestedPatch, CancellationToken ct, string? rankTier = null)
@@ -44,6 +48,26 @@ public sealed class AnalyticsPublicationService(TranscendenceContext db) : IAnal
     {
         var queue = AnalyticsQueueCatalog.Normalize(queueFamily);
         var scope = RankTierCatalog.NormalizeScopeToken(rankTier);
+        if (db.Database.CurrentTransaction != null || !RankTierCatalog.RankScopeTokens.Contains(scope))
+            return await ReadPatchOptionsAsync(queue, scope, ct);
+
+        var counts = db.ScopeMatchCountStats.Where(row => row.QueueFamily == queue &&
+            row.PlatformRegion == AnalyticsRegionCatalog.GlobalRegionCode);
+        var revisions = await db.Patches.OrderBy(p => p.Version).Select(p => new
+        {
+            p.Version, p.ReleaseDate, p.DetectedAt, p.IsActive,
+            Generation = counts.Where(row => row.Patch == p.Version && row.RankScope == RankTierCatalog.MasterPlusScope)
+                .Select(row => (Guid?)row.Id).FirstOrDefault() ??
+                counts.Where(row => row.Patch == p.Version && row.RankScope == RankTierCatalog.AllScope)
+                    .Select(row => (Guid?)row.Id).FirstOrDefault()
+        }).ToListAsync(ct);
+        var revision = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(revisions)));
+        return await cache.GetOrCreateAsync($"published-patches:v1:{queue}:{scope}:{revision}",
+            async token => await ReadPatchOptionsAsync(queue, scope, token), PatchListCache, cancellationToken: ct);
+    }
+
+    private async Task<List<PublishedAnalyticsPatchOptionDto>> ReadPatchOptionsAsync(string queue, string scope, CancellationToken ct)
+    {
         var patches = ReadPatches(queue, scope == RankTierCatalog.MasterPlusScope);
         var active = await FindActivePatchAsync(patches, ct);
         var counts = db.ScopeMatchCountStats.AsNoTracking().Where(x => x.QueueFamily == queue &&

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Caching.Hybrid;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Repositories.Interfaces;
@@ -13,6 +15,11 @@ public sealed class SummonerProfileService(
     ISummonerMatchHistoryService matchHistoryService,
     HybridCache cache) : ISummonerProfileService
 {
+    public const string MeterName = "Transcendence.SummonerProfile";
+    private static readonly Meter Meter = new(MeterName);
+    private static readonly Histogram<double> IdentityWithRanksDuration =
+        Meter.CreateHistogram<double>("transcendence.summoner.identity_with_ranks.duration", "s",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10] });
     private static readonly HybridCacheEntryOptions ProfileCacheOptions = new()
     {
         Expiration = TimeSpan.FromSeconds(30),
@@ -46,11 +53,16 @@ public sealed class SummonerProfileService(
         string tagLine,
         CancellationToken ct = default)
     {
-        var summoner = await summonerRepository.FindByRiotIdWithRanksAsync(
-            platformRegion,
-            gameName,
-            tagLine,
-            ct);
+        var started = Stopwatch.GetTimestamp();
+        Summoner? summoner;
+        try
+        {
+            summoner = await summonerRepository.FindByRiotIdWithRanksAsync(platformRegion, gameName, tagLine, ct);
+        }
+        finally
+        {
+            IdentityWithRanksDuration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
         if (summoner is null)
             return null;
 

@@ -16,11 +16,6 @@ using DataMatch = Transcendence.Data.Models.LoL.Match.Match;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
-// No [DisableConcurrentExecution]: that attribute takes a single global lock keyed on the job
-// method, serializing ALL timeline ingestion to one match at a time across every worker — under a
-// high-throughput backfill the other workers just fail on the distributed-lock timeout. Each match
-// is independent and the per-match write is idempotent (delete-then-AddRange), and the backfill's
-// re-attempt cooldown prevents the same match being enqueued twice, so full worker parallelism is safe.
 public class MatchTimelineIngestionJob(
     TranscendenceContext db,
     LeagueRiotApiContext riotApiContext,
@@ -173,12 +168,6 @@ public class MatchTimelineIngestionJob(
             if (snapshots.Count == 0)
                 throw new InvalidOperationException("No participant snapshots could be derived from timeline frames.");
 
-            // Serialize the snapshot/build-path rewrite for THIS match. The ingestion and backfill
-            // paths can enqueue the same match concurrently, and two workers interleaving their
-            // delete-then-insert collide on the snapshot / purchase / skill primary keys (burning the
-            // retry budget). A per-match Postgres advisory lock, auto-released at transaction end,
-            // serializes same-match writes while keeping DIFFERENT matches fully parallel — the whole
-            // reason this job deliberately avoids a global [DisableConcurrentExecution].
             await using var writeTx = await db.Database.BeginTransactionAsync(ct);
             if (db.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
             {
@@ -188,14 +177,7 @@ public class MatchTimelineIngestionJob(
             if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
                 return;
 
-            // Replace the whole snapshot set for this match so re-ingestion is idempotent.
-            var existingSnapshots = await db.MatchParticipantTimelineSnapshots
-                .Where(x => x.MatchId == match.Id)
-                .ToListAsync(ct);
-            if (existingSnapshots.Count > 0)
-                db.MatchParticipantTimelineSnapshots.RemoveRange(existingSnapshots);
-
-            db.MatchParticipantTimelineSnapshots.AddRange(snapshots);
+            await ReconcileSnapshotsAsync(db, match.Id, snapshots, ct);
 
             // Derive and stage the ordered build path (item purchases + skill orders) from the same
             // frames; committed atomically with the snapshots by the SaveChangesAsync below.
@@ -316,6 +298,28 @@ public class MatchTimelineIngestionJob(
             if (participantByPuuid.TryGetValue(participant.Puuid, out var timelineParticipantId))
                 participant.ParticipantId = timelineParticipantId;
         }
+    }
+
+    internal static async Task ReconcileSnapshotsAsync(TranscendenceContext db, Guid matchId,
+        IReadOnlyList<MatchParticipantTimelineSnapshot> snapshots, CancellationToken ct)
+    {
+        var remaining = await db.MatchParticipantTimelineSnapshots.Where(row => row.MatchId == matchId)
+            .ToDictionaryAsync(row => (row.ParticipantId, row.MinuteMark), ct);
+        foreach (var snapshot in snapshots)
+        {
+            if (!remaining.Remove((snapshot.ParticipantId, snapshot.MinuteMark), out var stored))
+            {
+                db.MatchParticipantTimelineSnapshots.Add(snapshot);
+                continue;
+            }
+
+            var entry = db.Entry(stored);
+            entry.CurrentValues.SetValues(snapshot);
+            entry.Property(row => row.DerivedAtUtc).IsModified = false;
+            if (entry.State == EntityState.Modified)
+                stored.DerivedAtUtc = snapshot.DerivedAtUtc;
+        }
+        db.MatchParticipantTimelineSnapshots.RemoveRange(remaining.Values);
     }
 
     private static List<MatchParticipantTimelineSnapshot> BuildSnapshots(

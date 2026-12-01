@@ -25,11 +25,6 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 /// <list type="bullet">
 /// <item><c>ChampionRoleTierStat</c>: a LEFT JOIN to the current solo rank gives each participant a tier
 /// ("UNRANKED" when absent); grouped by (region, tier, champion, role) → additive Games/Wins.</item>
-/// <item><c>ScopeMatchCountStat</c> / <c>ChampionBanScopeStat</c>: distinct-match denominators/numerators
-/// per rank-scope token. These are NOT additive over tier or region, so an explicit synthetic
-/// PlatformRegion="ALL" row is materialized (global, no region filter) for the region=ALL read, alongside
-/// per-platform rows; the read point-looks-up, never sums. Scope membership uses the same EXISTS form as
-/// the live <c>ApplyRankTierScopeToParticipants</c>.</item>
 /// </list>
 /// Region "ALL" is a reserved synthetic token; <see cref="AllRegion"/>. A null Match.PlatformRegion is
 /// coalesced to "" (a bucket only the region=ALL roll-up ever includes).
@@ -407,107 +402,83 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     private async Task<(List<ScopeMatchCountStat> ScopeMatches, List<ChampionBanScopeStat> Bans)> BuildScopeStatsAsync(
         string patch, string queueFamily, DateTime computedAt, CancellationToken ct)
     {
-        var scopeMatchRows = new List<ScopeMatchCountStat>();
-        var banRows = new List<ChampionBanScopeStat>();
+        var participants = BaseParticipants(patch, queueFamily);
+        var ranks = _context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily);
+        var matchTiers = (
+            from participant in participants
+            join rank in ranks on participant.SummonerId equals rank.SummonerId into playerRanks
+            from rank in playerRanks.DefaultIfEmpty()
+            select new { participant.MatchId, Region = participant.Match.PlatformRegion ?? "", Tier = rank.Tier }
+        ).Distinct();
 
-        foreach (var scope in RankTierCatalog.RankScopeTokens)
+        await using var command = matchTiers.CreateDbCommand();
+        var tierMappings = new List<string>();
+        foreach (var scope in RankTierCatalog.RankScopeTokens.Where(token => token != RankTierCatalog.AllScope))
+        foreach (var tier in RankTierCatalog.ResolveScopeTiers(scope)!)
         {
-            var scoped = ApplyScope(BaseParticipants(patch, queueFamily), scope, queueFamily);
-
-            // Match region is immutable historical context. Using each participant's current summoner
-            // region can split one match into multiple regional denominators after an account transfer.
-            var regionMatches = scoped
-                .Select(mp => new { Region = mp.Match.PlatformRegion, mp.MatchId })
-                .Distinct();
-
-            // Per-platform distinct-match counts.
-            var perRegion = await regionMatches
-                .GroupBy(x => x.Region)
-                .Select(g => new { Region = g.Key, Total = g.Count() })
-                .ToListAsync(ct);
-
-            foreach (var r in perRegion)
-            {
-                scopeMatchRows.Add(new ScopeMatchCountStat
-                {
-                    Patch = patch,
-                    QueueFamily = queueFamily,
-                    PlatformRegion = r.Region ?? "",
-                    RankScope = scope,
-                    TotalMatches = r.Total,
-                    ComputedAtUtc = computedAt
-                });
-            }
-
-            // Global (region=ALL): distinct over the scope ignoring region. Per-region rows are also now
-            // single-valued by match, so a transferred participant cannot double-count one match.
-            var allTotal = await scoped.Select(mp => mp.MatchId).Distinct().CountAsync(ct);
-            // This row also marks publication for Master+ when there were zero qualifying matches.
-            if (allTotal > 0 || scope == RankTierCatalog.MasterPlusScope)
-            {
-                scopeMatchRows.Add(new ScopeMatchCountStat
-                {
-                    Patch = patch,
-                    QueueFamily = queueFamily,
-                    PlatformRegion = AllRegion,
-                    RankScope = scope,
-                    TotalMatches = allTotal,
-                    ComputedAtUtc = computedAt
-                });
-            }
-
-            // Ban numerator per (region, champion): distinct banned matches among the scope's matches.
-            var bansPerRegion = await (
-                from rm in regionMatches
-                join b in _context.MatchBans.AsNoTracking() on rm.MatchId equals b.MatchId
-                group rm by new { rm.Region, b.ChampionId } into g
-                select new
-                {
-                    g.Key.Region,
-                    g.Key.ChampionId,
-                    Banned = g.Select(x => x.MatchId).Distinct().Count()
-                })
-                .ToListAsync(ct);
-
-            foreach (var b in bansPerRegion)
-            {
-                banRows.Add(new ChampionBanScopeStat
-                {
-                    Patch = patch,
-                    QueueFamily = queueFamily,
-                    PlatformRegion = b.Region ?? "",
-                    RankScope = scope,
-                    ChampionId = b.ChampionId,
-                    BannedMatches = b.Banned,
-                    ComputedAtUtc = computedAt
-                });
-            }
-
-            // Global (region=ALL) ban numerator: distinct banned matches over the scope ignoring region.
-            var scopedMatchIds = scoped.Select(mp => mp.MatchId).Distinct();
-            var bansAll = await _context.MatchBans.AsNoTracking()
-                .Where(b => scopedMatchIds.Contains(b.MatchId))
-                .GroupBy(b => b.ChampionId)
-                .Select(g => new { ChampionId = g.Key, Banned = g.Select(x => x.MatchId).Distinct().Count() })
-                .ToListAsync(ct);
-
-            foreach (var b in bansAll)
-            {
-                banRows.Add(new ChampionBanScopeStat
-                {
-                    Patch = patch,
-                    QueueFamily = queueFamily,
-                    PlatformRegion = AllRegion,
-                    RankScope = scope,
-                    ChampionId = b.ChampionId,
-                    BannedMatches = b.Banned,
-                    ComputedAtUtc = computedAt
-                });
-            }
+            tierMappings.Add($"({BindToken(scope)}, {BindToken(tier)})");
         }
 
+        command.CommandText = $"""
+            WITH match_tiers(match_id, region, tier) AS MATERIALIZED ({command.CommandText}),
+            tier_scopes(scope, tier) AS (VALUES {string.Join(", ", tierMappings)}),
+            members(scope, region, match_id) AS MATERIALIZED (
+                SELECT DISTINCT {BindToken(RankTierCatalog.AllScope)}, region, match_id FROM match_tiers
+                UNION ALL
+                SELECT DISTINCT s.scope, m.region, m.match_id
+                FROM match_tiers m JOIN tier_scopes s ON s.tier = m.tier
+            )
+            SELECT scope, region, NULL, CAST(count(*) AS integer)
+            FROM members GROUP BY scope, region
+            UNION ALL
+            SELECT m.scope, m.region, b."ChampionId", CAST(count(DISTINCT m.match_id) AS integer)
+            FROM members m JOIN "MatchBans" b ON b."MatchId" = m.match_id
+            GROUP BY m.scope, m.region, b."ChampionId"
+            """;
+
+        var regional = new List<ScopeCount>();
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+                regional.Add(new(reader.GetString(0), reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetInt32(2), reader.GetInt32(3)));
+        }
+
+        var global = regional.GroupBy(row => (row.Scope, row.ChampionId))
+            .Select(group => new ScopeCount(group.Key.Scope, AllRegion, group.Key.ChampionId, group.Sum(row => row.Count))).ToList();
+        if (!global.Any(row => row.Scope == RankTierCatalog.MasterPlusScope && row.ChampionId == null))
+            global.Add(new(RankTierCatalog.MasterPlusScope, AllRegion, null, 0));
+
+        var scopeMatchRows = new List<ScopeMatchCountStat>();
+        var banRows = new List<ChampionBanScopeStat>();
+        foreach (var row in regional.Concat(global))
+        {
+            if (row.ChampionId is { } champion)
+                banRows.Add(new ChampionBanScopeStat
+                {
+                    Patch = patch, QueueFamily = queueFamily, RankScope = row.Scope, PlatformRegion = row.Region,
+                    ChampionId = champion, BannedMatches = row.Count, ComputedAtUtc = computedAt
+                });
+            else
+                scopeMatchRows.Add(new ScopeMatchCountStat
+                {
+                    Patch = patch, QueueFamily = queueFamily, RankScope = row.Scope, PlatformRegion = row.Region,
+                    TotalMatches = row.Count, ComputedAtUtc = computedAt
+                });
+        }
         return (scopeMatchRows, banRows);
+
+        string BindToken(string value)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = $"@scope_token_{command.Parameters.Count}";
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
+            return parameter.ParameterName;
+        }
     }
+
+    private sealed record ScopeCount(string Scope, string Region, int? ChampionId, int Count);
 
     // ---- ChampionScopeGradeStat: the persisted single-source-of-truth tier grade (region=ALL) ----
 
@@ -649,11 +620,4 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
             .FromSuccessfulMatches()
             .InAnalyticsQueue(queueFamily)
             .WithAnalyticsRole(queueFamily);
-
-    private IQueryable<MatchParticipant> ApplyScope(
-        IQueryable<MatchParticipant> query,
-        string scope,
-        string queueFamily) => AnalyticsScopeMath.ApplyRankTierScopeToParticipants(
-        query, AnalyticsScopeMath.ParseRankTierScope(scope), _context.Ranks.AsNoTracking(), queueFamily);
-
 }

@@ -190,6 +190,46 @@ public class AnalyticsPublicationTests
         published.MatchCount.Should().Be(0);
     }
 
+    [Fact]
+    public async Task PublishedOptionsReuseOneRevisionReadAndObserveCommittedHistoryReplacement()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var db = harness.Db;
+        AddPatch(db, Previous, -14, false);
+        AddPatch(db, Current, 0, true);
+        AddPublication(db, Previous, Solo, 40);
+        AddPublication(db, Current, Solo, 62);
+        await db.SaveChangesAsync();
+        var first = await harness.Publication.GetPatchOptionsAsync(Solo, default);
+        var reads = harness.Guard.ReadCount;
+        (await harness.Publication.GetPatchOptionsAsync("solo", default)).Should().BeEquivalentTo(first);
+        harness.Guard.ReadCount.Should().Be(reads + 1);
+
+        async Task ReplaceHistoricalCountAsync(int total)
+        {
+            await db.ScopeMatchCountStats.Where(row => row.Patch == Previous).ExecuteDeleteAsync();
+            db.ScopeMatchCountStats.Add(new ScopeMatchCountStat
+            {
+                Patch = Previous, QueueFamily = Solo, PlatformRegion = "ALL", RankScope = "ALL", TotalMatches = total
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await ReplaceHistoricalCountAsync(50);
+            (await harness.Publication.GetPatchOptionsAsync(Solo, default))[1].MatchCount.Should().Be(50);
+            await transaction.RollbackAsync();
+        }
+        (await harness.Publication.GetPatchOptionsAsync(Solo, default))[1].MatchCount.Should().Be(40);
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await ReplaceHistoricalCountAsync(55);
+            await transaction.CommitAsync();
+        }
+        (await harness.Publication.GetPatchOptionsAsync(Solo, default))[1].MatchCount.Should().Be(55);
+    }
+
     private static Patch AddPatch(TranscendenceContext db, string version, int daysAgo, bool active)
     {
         var patch = new Patch { Version = version, ReleaseDate = DateTime.UtcNow.AddDays(daysAgo), IsActive = active };
@@ -237,7 +277,7 @@ public class AnalyticsPublicationTests
             services.AddLogging();
             services.AddHybridCache();
             _services = services.BuildServiceProvider();
-            Publication = new AnalyticsPublicationService(Db);
+            Publication = new AnalyticsPublicationService(Db, _services.GetRequiredService<HybridCache>());
             Analytics = CreateAnalytics(new ChampionWinRateComputeService(Db, _computeOptions, Options.Create(new TieringOptions())));
         }
 

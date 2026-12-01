@@ -2,8 +2,11 @@ using FluentAssertions;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualBasic.FileIO;
@@ -11,9 +14,12 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.IntegrationTests;
@@ -69,6 +75,7 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             }
             await db.SaveChangesAsync();
         }
+        await AssertIngestionReplayAsync(patch, atoms);
         var options = new PrecomputedAnalyticsOptions { MatchupSourceMatchBatchSize = 10, MatchupSourceDiscoveryPageSize = 50,
             MatchupMaxSourcePagesPerRun = 8, MatchupRankBatchSize = 100, MatchupMaxRankBatchesPerRun = 3,
             MatchupMaxChampionBatchesPerRun = 20, MatchupChampionFactPageSize = 2, MatchupMinimumRefreshMinutes = 0 };
@@ -91,6 +98,65 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         output.WriteLine($"Live matchup replay patch {originalPatch}: {matchIds.Count} original matches, {atoms.Count} participant rows, " +
             $"{second.SourceFactCount} lane-pair facts, {second.TotalChampionCount} champions; two complete generations with original rank and " +
             $"minute-15 aggregates, one delayed timeline, one blocked lease, {gate.PagedSlices} recovery pages and {clock.Elapsed.TotalSeconds:F2}s wall time.");
+    }
+
+    private async Task AssertIngestionReplayAsync(string patch, List<LiveRow> atoms)
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        var snapshots = await db.MatchParticipantTimelineSnapshots.AsNoTracking()
+            .Where(row => row.Match.Patch == patch).ToListAsync();
+        snapshots.Should().NotBeEmpty();
+        foreach (var group in snapshots.GroupBy(row => row.MatchId))
+        {
+            foreach (var frame in group)
+                frame.DerivedAtUtc = DateTime.UtcNow;
+            await MatchTimelineIngestionJob.ReconcileSnapshotsAsync(db, group.Key, group.ToList(), default);
+        }
+        (await db.SaveChangesAsync()).Should().Be(0);
+
+        var metadata = new Patch { Version = patch, ReleaseDate = DateTime.UtcNow.AddDays(1), IsActive = true };
+        db.Patches.Add(metadata);
+        await db.SaveChangesAsync();
+        using var client = fixture.Factory.CreateClient();
+        try
+        {
+            const string selector = "/api/lol/analytics/published-patches?queue=solo";
+            async Task<PublishedAnalyticsPatchOptionDto> FirstOption() =>
+                (await client.GetFromJsonAsync<List<PublishedAnalyticsPatchOptionDto>>(selector))!.First();
+            (await FirstOption()).State.Should().Be(AnalyticsPatchSelectionState.Preparing);
+
+            var clock = Stopwatch.StartNew();
+            await scope.ServiceProvider.GetRequiredService<IPrecomputedAnalyticsRefresher>().RefreshTabularCoreAsync(patch, default);
+            clock.Stop();
+            var totals = await db.ScopeMatchCountStats.AsNoTracking().Where(row => row.Patch == patch &&
+                row.PlatformRegion == "ALL" && row.QueueFamily == "RANKED_SOLO_DUO").ToDictionaryAsync(row => row.RankScope, row => row.TotalMatches);
+            foreach (var token in RankTierCatalog.RankScopeTokens)
+            {
+                var tiers = RankTierCatalog.ResolveScopeTiers(token);
+                var count = atoms.Where(row => !string.IsNullOrWhiteSpace(row.Role) &&
+                    (tiers == null || tiers.Contains(row.RankTier))).Select(row => row.MatchOrdinal).Distinct().Count();
+                totals.GetValueOrDefault(token).Should().Be(count, "the recorded matches determine the {0} denominator", token);
+            }
+            var published = await FirstOption();
+            published.Patch.Should().Be(patch);
+            published.State.Should().Be(AnalyticsPatchSelectionState.Ready);
+            published.MatchCount.Should().Be(totals["ALL"]);
+            (await FirstOption()).Should().Be(published);
+
+            var player = await db.MatchParticipants.Where(row => row.Match.Patch == patch).Select(row => row.Summoner.GameName).FirstAsync();
+            var lookup = await client.GetFromJsonAsync<JsonElement>($"/api/lol/summoners/na/{player}/NA1");
+            lookup.GetProperty("status").GetString().Should().Be("ready");
+            lookup.GetProperty("profile").GetProperty("gameName").GetString().Should().Be(player);
+            var metrics = await client.GetStringAsync("/metrics");
+            metrics.Should().Contain("transcendence_summoner_identity_with_ranks_duration_seconds_count");
+            output.WriteLine($"Patch {atoms[0].Patch} replay: {snapshots.Count} unchanged timeline frames, zero snapshot writes, " +
+                $"{totals["ALL"]} distinct matches, all {RankTierCatalog.RankScopeTokens.Count} rank totals verified; tabular refresh {clock.Elapsed.TotalMilliseconds:F0} ms.");
+        }
+        finally
+        {
+            await db.Patches.Where(row => row.Version == patch).ExecuteDeleteAsync();
+        }
     }
 
     private async Task AssertLiveAggregatesAsync(ChampionMatchupSnapshot generation, List<LiveRow> atoms, int? withheld)

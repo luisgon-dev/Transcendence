@@ -34,6 +34,35 @@ public class MatchTimelineIngestionGatingTests
     private const int LegendaryItemId = 3153;
     private const string Patch = "15.2";
 
+    [Fact]
+    public async Task ReplayingSnapshotsWritesOnlyCorrectionsAdditionsAndRemovals()
+    {
+        await using var harness = await BuildLabHarness.CreateAsync();
+        var db = harness.Db;
+        var match = await SeedMatchAsync(db);
+        var original = DateTime.UtcNow.AddHours(-1);
+        var replay = original.AddMinutes(30);
+        MatchParticipantTimelineSnapshot Frame(int minute, DateTime observed, int gold = 500) => new()
+        {
+            Match = match, MatchId = match.Id, ParticipantId = 1, MinuteMark = minute,
+            Gold = gold, DerivedAtUtc = observed, FrameTimestampMs = minute * 60_000
+        };
+
+        db.MatchParticipantTimelineSnapshots.AddRange(Frame(1, original), Frame(2, original), Frame(3, original));
+        await db.SaveChangesAsync();
+        await MatchTimelineIngestionJob.ReconcileSnapshotsAsync(db, match.Id,
+            [Frame(1, replay), Frame(2, replay), Frame(3, replay)], default);
+        (await db.SaveChangesAsync()).Should().Be(0);
+
+        await MatchTimelineIngestionJob.ReconcileSnapshotsAsync(db, match.Id,
+            [Frame(1, replay), Frame(2, replay, 700), Frame(4, replay)], default);
+        (await db.SaveChangesAsync()).Should().Be(3);
+
+        var frames = await db.MatchParticipantTimelineSnapshots.AsNoTracking().OrderBy(row => row.MinuteMark).ToListAsync();
+        frames.Select(row => (row.MinuteMark, row.Gold, row.DerivedAtUtc)).Should().Equal(
+            (1, 500, original), (2, 700, replay), (4, 500, replay));
+    }
+
     [Theory]
     [InlineData(false, MatchTimelineIngestionJob.BaselineTimelineSchemaVersion)]
     [InlineData(true, MatchTimelineIngestionJob.CurrentTimelineSchemaVersion)]

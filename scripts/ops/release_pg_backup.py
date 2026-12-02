@@ -433,6 +433,21 @@ class NativeBackups:
                                              *map(str, inputs)]))
         return output
 
+    def wait_for_recovery(self, container):
+        deadline = time.monotonic() + self.api.command_timeout()
+        while time.monotonic() < deadline:
+            ready = subprocess.run(["docker", "exec", container, "pg_isready", "-h", "/tmp"],
+                                   capture_output=True, timeout=15)
+            if ready.returncode == 0:
+                return
+            state = self.call(["docker", "inspect", "--format",
+                               "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}", container]).decode().split()
+            running, exit_code, oom_killed = state
+            if running != "true":
+                raise RuntimeError(f"Recovered PostgreSQL exited before readiness (exit {exit_code}, OOM {oom_killed})")
+            time.sleep(2)
+        raise RuntimeError("Recovered PostgreSQL exceeded the backup command timeout during startup")
+
     def restore(self, source_host, snapshot_id=None):
         """Manual/off-host recovery test. Physical indexes are restored, not rebuilt."""
         catalog = self.catalog(host=source_host)
@@ -515,15 +530,8 @@ class NativeBackups:
                            "--mount", f"type=bind,src={hba},dst=/run/test-hba.conf,readonly",
                            image, "postgres", "-c", "listen_addresses=", "-c", "unix_socket_directories=/tmp",
                            "-c", "hba_file=/run/test-hba.conf", "-c", "archive_mode=off",
-                           "-c", "summarize_wal=off", "-c", "autovacuum=off"])
-                for _ in range(300):
-                    ready = subprocess.run(["docker", "exec", container, "pg_isready", "-h", "/tmp",
-                                            "-U", final["user"]], capture_output=True, timeout=15)
-                    if ready.returncode == 0:
-                        break
-                    time.sleep(1)
-                else:
-                    raise RuntimeError("Recovered native database did not become ready")
+                           "-c", "shared_buffers=128MB", "-c", "summarize_wal=off", "-c", "autovacuum=off"])
+                self.wait_for_recovery(container)
                 query = ('SET statement_timeout=30000; SET default_transaction_read_only=on; '
                          'SELECT json_build_object(\'migrationCount\', (SELECT count(*) FROM "__EFMigrationsHistory"), '
                          '\'summoners\', (SELECT count(*) FROM "Summoners"), '

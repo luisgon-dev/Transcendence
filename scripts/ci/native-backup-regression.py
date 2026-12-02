@@ -131,6 +131,7 @@ def main():
                 INSERT INTO "Summoners" VALUES (1,'before');
                 CREATE TABLE payload (id integer PRIMARY KEY, data text);
                 INSERT INTO payload SELECT i, repeat(md5(i::text),20) FROM generate_series(1,30000) i;''')
+            engine.sql("ALTER SYSTEM SET shared_buffers = '4GB';")
             full = engine.backup(full=True)
             full_bytes = json.loads((state / 'last-native-backup.json').read_text())['artifact_bytes']
             engine.sql('''UPDATE "Summoners" SET "GameName"='after-incremental';
@@ -145,6 +146,7 @@ def main():
             acceptance.write_text('''DO $$ BEGIN
                 IF (SELECT "GameName" FROM "Summoners" WHERE "Id"=1) <> 'after-incremental'
                     OR (SELECT data FROM payload WHERE id=1) <> 'updated'
+                    OR pg_size_bytes(current_setting('shared_buffers')) <> 134217728
                     OR NOT EXISTS (SELECT 1 FROM payload WHERE id=30001)
                     OR EXISTS (SELECT 1 FROM payload WHERE id=2)
                 THEN RAISE EXCEPTION 'Native incremental data did not recover'; END IF;
@@ -168,6 +170,7 @@ def main():
                     baseline_acceptance.write_text("""DO $$ BEGIN
                         IF (SELECT "GameName" FROM "Summoners" WHERE "Id"=1) IS DISTINCT FROM 'before'
                             OR (SELECT count(*) FROM payload) <> 30000
+                            OR pg_size_bytes(current_setting('shared_buffers')) <> 134217728
                         THEN RAISE EXCEPTION 'Full backup did not recover its original rows'; END IF;
                         END $$;""")
                     os.environ['TRN_RESTORE_ACCEPTANCE_SQL_FILE'] = str(baseline_acceptance)

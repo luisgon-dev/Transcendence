@@ -500,7 +500,9 @@ A standalone full snapshot boots from its verified extraction. Incremental resto
 chain inside a disposable workspace and can hard-link unchanged files between its extracted
 directories. Filesystems without hard-link support use copies. Each input and the resulting
 database are verified before PostgreSQL starts. The encrypted repository remains the source
-for future drills.
+for future drills. The network-isolated recovery server uses 128 MiB of shared buffers within its
+2 GiB container limit. WAL replay can run until the configured backup command timeout. A
+PostgreSQL process that exits before readiness fails the drill immediately.
 
 ### Recovery evidence collection
 

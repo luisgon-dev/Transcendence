@@ -120,6 +120,18 @@ class NativeRetentionTests(unittest.TestCase):
                 native.retention([dict(id='a' * 64, time='2026-01-01', tags=tags)])
 
 
+class RecoveryStartupTests(unittest.TestCase):
+    def test_startup_reports_an_oom_exit_without_waiting_for_the_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = native.NativeBackups(Mock(), Path(temp))
+            engine.api.command_timeout.return_value = 60
+            with patch.object(native.subprocess, "run", return_value=Mock(returncode=1)), \
+                 patch.object(engine, "call", return_value=b"false 137 true"), patch.object(native.time, "sleep") as sleep:
+                with self.assertRaisesRegex(RuntimeError, "exit 137, OOM true"):
+                    engine.wait_for_recovery("test-recovery")
+            sleep.assert_not_called()
+
+
 class RecoveryDirectoryTests(unittest.TestCase):
     def test_full_snapshot_needs_no_combined_copy(self):
         with tempfile.TemporaryDirectory() as temp:

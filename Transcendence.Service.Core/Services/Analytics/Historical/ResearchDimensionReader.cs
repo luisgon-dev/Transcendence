@@ -17,11 +17,15 @@ public sealed class ResearchDimensionReader(TranscendenceContext db, ResearchCli
         "historical_research.canonical_dimension.duration", "s",
         advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.025, 0.1, 0.25, 0.5, 1, 2, 5, 10] });
 
-    private static List<ResearchDimensionCount>? UseCanonical(string reason)
+    private static List<ResearchDimensionCount>? UseCanonical(string reason, int? championId = null)
     {
-        Reads.Add(1, new KeyValuePair<string, object?>("source", reason));
+        RecordRead(reason, championId);
         return null;
     }
+
+    private static void RecordRead(string source, int? championId) =>
+        Reads.Add(1, new KeyValuePair<string, object?>("source", source),
+            new KeyValuePair<string, object?>("champion", championId?.ToString(CultureInfo.InvariantCulture) ?? "unknown"));
 
     private const string Query = """
         WITH JSONExtract({patches:String}, 'Array(String)') AS patches,
@@ -46,7 +50,7 @@ public sealed class ResearchDimensionReader(TranscendenceContext db, ResearchCli
         if (!store.Enabled) return UseCanonical("disabled");
         var publication = await db.Set<HistoricalResearchPublication>().AsNoTracking()
             .SingleOrDefaultAsync(p => p.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion && p.ChampionId == championId, ct);
-        if (publication == null || publication.PublishedRevision != publication.Revision || publication.PublishedRows <= 0) return UseCanonical("unpublished");
+        if (publication == null || publication.PublishedRevision != publication.Revision || publication.PublishedRows <= 0) return UseCanonical("unpublished", publication?.ChampionId);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         try
@@ -62,15 +66,15 @@ public sealed class ResearchDimensionReader(TranscendenceContext db, ResearchCli
                 ["recent"] = ((int)RankObservationProvenance.RecentPreMatch).ToString(CultureInfo.InvariantCulture)
             };
             var rows = ResearchClickHouse.ReadRows<ResearchDimensionCount>(await store.ExecuteAsync(Query, timeout.Token, parameters));
-            if (rows.SingleOrDefault(r => r.Dimension == -1)?.Games != publication.PublishedRows) return UseCanonical("missing");
+            if (rows.SingleOrDefault(r => r.Dimension == -1)?.Games != publication.PublishedRows) return UseCanonical("missing", publication.ChampionId);
             rows.RemoveAll(r => r.Dimension == -1);
-            Reads.Add(1, new KeyValuePair<string, object?>("source", "clickhouse"));
+            RecordRead("clickhouse", publication.ChampionId);
             return rows;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
         {
             logger.LogWarning(ex, "Using canonical research counts for champion {ChampionId}.", championId);
-            return UseCanonical("unavailable");
+            return UseCanonical("unavailable", publication.ChampionId);
         }
     }
 }

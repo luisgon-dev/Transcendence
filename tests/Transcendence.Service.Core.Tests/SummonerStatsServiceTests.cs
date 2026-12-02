@@ -545,7 +545,7 @@ public class SummonerStatsServiceTests
         harness.Db.Summoners.AddRange(me, duo, rival);
 
         var matchNum = 0;
-        void AddCoMatch(Summoner other, bool sameTeam, bool myWin)
+        void AddCoMatch(Summoner other, bool sameTeam, bool myWin, FetchStatus status = FetchStatus.Success)
         {
             matchNum++;
             var match = new Match
@@ -553,7 +553,7 @@ public class SummonerStatsServiceTests
                 Id = Guid.NewGuid(), MatchId = $"NA1_pw{matchNum}", MatchDate = 1000 + matchNum,
                 Duration = 1800, Patch = "14.2", QueueId = QueueCatalog.RankedSoloDuoQueueId,
                 QueueFamily = QueueCatalog.QueueFamilyRankedSoloDuo, QueueType = "RANKED_SOLO_5x5",
-                Status = FetchStatus.Success
+                Status = status
             };
             harness.Db.MatchParticipants.Add(new MatchParticipant
             {
@@ -573,12 +573,17 @@ public class SummonerStatsServiceTests
         AddCoMatch(rival, sameTeam: false, myWin: true);
         AddCoMatch(rival, sameTeam: false, myWin: false);
 
+        AddCoMatch(rival, sameTeam: true, myWin: true, FetchStatus.PermanentlyUnfetchable);
+
         await harness.Db.SaveChangesAsync();
 
         var result = await harness.Service.GetPlayedWithAsync(me.Id, recentMatches: 100, topCount: 10, CancellationToken.None);
 
         result.Should().HaveCount(2);
         result[0].SummonerId.Should().Be(duo.Id); // ordered by gamesTogether desc
+
+        var recent = await harness.Service.GetPlayedWithAsync(me.Id, recentMatches: 3, topCount: 1, CancellationToken.None);
+        recent.Should().ContainSingle().Which.SummonerId.Should().Be(rival.Id);
 
         var duoEntry = result.Single(x => x.SummonerId == duo.Id);
         duoEntry.GameName.Should().Be("Duo");

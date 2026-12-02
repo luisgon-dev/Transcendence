@@ -169,8 +169,9 @@ Current app usage follows that policy:
 - LoL profile GET resolves by Riot ID first, then uses the local summoner GUID for stats and matches.
   Its "stats updated" date is a single `max(MatchDate)` (`ISummonerMatchHistoryService.GetLatestMatchDateAsync`),
   not a match-history page: the page's items, runes, and team-relative scores were never shown on the
-  profile and were three quarters of a cold profile's database time. "Frequently played with" reads
-  co-participant ids only and resolves names for the partners it shows.
+  profile and were three quarters of a cold profile's database time. "Frequently played with" selects up to 100 visible matches,
+  counts repeated partners in the same query, and resolves names only for the displayed partners.
+  Match and partner IDs break ties when dates and ranking counts respectively are equal.
 - Favorites, pro-roster rows, and live-game snapshots key on `Puuid` or local IDs rather than encrypted Riot identifiers.
 - `UserRiotAccount` makes a verified PUUID unique across site accounts. Linked identity personalizes
   the landing-page main-profile shortcut and account dashboard; it does not alter public analytics.

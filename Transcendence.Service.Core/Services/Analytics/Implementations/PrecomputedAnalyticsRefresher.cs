@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -158,17 +159,32 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
 
     public async Task<PrecomputedAnalyticsRefreshResult> RefreshTabularCoreAsync(string patch, CancellationToken ct)
     {
-        PrecomputedAnalyticsRefreshResult? result = null;
-        await ExecuteInTransactionIfNeededAsync(async () =>
+        var database = _context.Database;
+        var patchLock = "analytics-tabular:" + patch;
+        if (database.CurrentTransaction != null)
         {
-            // Hangfire's job lock is not shared by every direct/operator caller. Serialize the
-            // same patch before reading atoms so delete/insert publication cannot race itself.
-            if (_context.Database.IsNpgsql())
-                await _context.Database.ExecuteSqlAsync(
-                    $"SELECT pg_advisory_xact_lock(hashtextextended({"analytics-tabular:" + patch}, 0))", ct);
-            result = await RefreshTabularCoreInsideTransactionAsync(patch, ct);
-        }, ct);
-        return result!;
+            if (database.IsNpgsql())
+                await database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({patchLock}, 0))", ct);
+            return await RefreshTabularCoreInsideTransactionAsync(patch, ct);
+        }
+
+        var postgres = database.IsNpgsql();
+        while (true)
+        {
+            await using (var transaction = postgres
+                ? await database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
+                : await database.BeginTransactionAsync(ct))
+            {
+                if (!postgres || await database.SqlQuery<bool>(
+                    $"SELECT pg_try_advisory_xact_lock(hashtextextended({patchLock}, 0)) AS \"Value\"").SingleAsync(ct))
+                {
+                    var result = await RefreshTabularCoreInsideTransactionAsync(patch, ct);
+                    await transaction.CommitAsync(ct);
+                    return result;
+                }
+            }
+            await database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({patchLock}, 0))", ct);
+        }
     }
 
     private async Task<PrecomputedAnalyticsRefreshResult> RefreshTabularCoreInsideTransactionAsync(string patch, CancellationToken ct)
@@ -192,19 +208,16 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         // Tier grades are scored from the atoms just built (no extra DB round-trip) and persisted in the same
         // transaction so a region=ALL read never sees new atoms paired with a stale/absent grade.
 
-        await ExecuteInTransactionIfNeededAsync(async () =>
-        {
-            await _context.ChampionRoleTierStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
-            await _context.ScopeMatchCountStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
-            await _context.ChampionBanScopeStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
-            await _context.ChampionScopeGradeStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
+        await _context.ChampionRoleTierStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
+        await _context.ScopeMatchCountStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
+        await _context.ChampionBanScopeStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
+        await _context.ChampionScopeGradeStats.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
 
-            _context.ChampionRoleTierStats.AddRange(roleTierRows);
-            _context.ScopeMatchCountStats.AddRange(scopeMatchRows);
-            _context.ChampionBanScopeStats.AddRange(banRows);
-            _context.ChampionScopeGradeStats.AddRange(gradeRows);
-            await _context.SaveChangesAsync(ct);
-        }, ct);
+        _context.ChampionRoleTierStats.AddRange(roleTierRows);
+        _context.ScopeMatchCountStats.AddRange(scopeMatchRows);
+        _context.ChampionBanScopeStats.AddRange(banRows);
+        _context.ChampionScopeGradeStats.AddRange(gradeRows);
+        await _context.SaveChangesAsync(ct);
 
         _logger.LogInformation(
             "Precompute refresh (tabular core) patch {Patch}: {RoleTier} role-tier, {ScopeMatch} scope-match, {Ban} ban, {Grade} grade rows",
@@ -402,83 +415,98 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     private async Task<(List<ScopeMatchCountStat> ScopeMatches, List<ChampionBanScopeStat> Bans)> BuildScopeStatsAsync(
         string patch, string queueFamily, DateTime computedAt, CancellationToken ct)
     {
+        const int matchIdsPerBanPage = 2048;
         var participants = BaseParticipants(patch, queueFamily);
         var ranks = _context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily);
-        var matchTiers = (
+        var matchTiers =
             from participant in participants
             join rank in ranks on participant.SummonerId equals rank.SummonerId into playerRanks
             from rank in playerRanks.DefaultIfEmpty()
-            select new { participant.MatchId, Region = participant.Match.PlatformRegion ?? "", Tier = rank.Tier }
-        ).Distinct();
+            select new { participant.MatchId, Region = participant.Match.PlatformRegion ?? "", Tier = rank.Tier };
 
-        await using var command = matchTiers.CreateDbCommand();
-        var tierMappings = new List<string>();
-        foreach (var scope in RankTierCatalog.RankScopeTokens.Where(token => token != RankTierCatalog.AllScope))
-        foreach (var tier in RankTierCatalog.ResolveScopeTiers(scope)!)
+        var memberships = new Dictionary<Guid, MatchCohort>();
+        await foreach (var row in matchTiers.AsAsyncEnumerable().WithCancellation(ct))
         {
-            tierMappings.Add($"({BindToken(scope)}, {BindToken(tier)})");
+            memberships.TryGetValue(row.MatchId, out var prior);
+            var tier = row.Tier == null ? 0 : TierBits.GetValueOrDefault(row.Tier);
+            memberships[row.MatchId] = new MatchCohort(row.Region, prior.Tiers | tier);
         }
 
-        command.CommandText = $"""
-            WITH match_tiers(match_id, region, tier) AS MATERIALIZED ({command.CommandText}),
-            tier_scopes(scope, tier) AS (VALUES {string.Join(", ", tierMappings)}),
-            members(scope, region, match_id) AS MATERIALIZED (
-                SELECT DISTINCT {BindToken(RankTierCatalog.AllScope)}, region, match_id FROM match_tiers
-                UNION ALL
-                SELECT DISTINCT s.scope, m.region, m.match_id
-                FROM match_tiers m JOIN tier_scopes s ON s.tier = m.tier
-            )
-            SELECT scope, region, NULL, CAST(count(*) AS integer)
-            FROM members GROUP BY scope, region
-            UNION ALL
-            SELECT m.scope, m.region, b."ChampionId", CAST(count(DISTINCT m.match_id) AS integer)
-            FROM members m JOIN "MatchBans" b ON b."MatchId" = m.match_id
-            GROUP BY m.scope, m.region, b."ChampionId"
-            """;
-
-        var regional = new List<ScopeCount>();
-        await using (var reader = await command.ExecuteReaderAsync(ct))
+        var cohorts = new Dictionary<MatchCohort, CohortTotals>();
+        foreach (var membership in memberships.Values)
         {
-            while (await reader.ReadAsync(ct))
-                regional.Add(new(reader.GetString(0), reader.GetString(1),
-                    reader.IsDBNull(2) ? null : reader.GetInt32(2), reader.GetInt32(3)));
+            if (!cohorts.TryGetValue(membership, out var totals))
+                cohorts.Add(membership, totals = new CohortTotals());
+            totals.Matches++;
         }
 
-        var global = regional.GroupBy(row => (row.Scope, row.ChampionId))
-            .Select(group => new ScopeCount(group.Key.Scope, AllRegion, group.Key.ChampionId, group.Sum(row => row.Count))).ToList();
-        if (!global.Any(row => row.Scope == RankTierCatalog.MasterPlusScope && row.ChampionId == null))
-            global.Add(new(RankTierCatalog.MasterPlusScope, AllRegion, null, 0));
+        foreach (var page in memberships.Keys.Order().Chunk(matchIdsPerBanPage))
+        {
+            var bans = await _context.MatchBans.IgnoreQueryFilters()
+                .Where(ban => page.Contains(ban.MatchId))
+                .Select(ban => new { ban.MatchId, ban.ChampionId })
+                .Distinct()
+                .ToListAsync(ct);
+            foreach (var ban in bans)
+            {
+                var counts = cohorts[memberships[ban.MatchId]].Bans;
+                counts[ban.ChampionId] = counts.GetValueOrDefault(ban.ChampionId) + 1;
+            }
+        }
 
-        var scopeMatchRows = new List<ScopeMatchCountStat>();
+        var published = new Dictionary<(string Region, string Scope), CohortTotals>();
+        foreach (var (cohort, totals) in cohorts)
+        foreach (var (scope, tiers) in ScopeBits)
+        {
+            if (scope != RankTierCatalog.AllScope && (cohort.Tiers & tiers) == 0)
+                continue;
+
+            Combine(cohort.Region, scope, totals);
+            Combine(AllRegion, scope, totals);
+        }
+        published.TryAdd((AllRegion, RankTierCatalog.MasterPlusScope), new CohortTotals());
+
+        var scopeMatches = new List<ScopeMatchCountStat>(published.Count);
         var banRows = new List<ChampionBanScopeStat>();
-        foreach (var row in regional.Concat(global))
+        foreach (var ((region, scope), totals) in published)
         {
-            if (row.ChampionId is { } champion)
+            scopeMatches.Add(new ScopeMatchCountStat
+            {
+                Patch = patch, QueueFamily = queueFamily, RankScope = scope, PlatformRegion = region,
+                TotalMatches = totals.Matches, ComputedAtUtc = computedAt
+            });
+            foreach (var (champion, count) in totals.Bans)
                 banRows.Add(new ChampionBanScopeStat
                 {
-                    Patch = patch, QueueFamily = queueFamily, RankScope = row.Scope, PlatformRegion = row.Region,
-                    ChampionId = champion, BannedMatches = row.Count, ComputedAtUtc = computedAt
-                });
-            else
-                scopeMatchRows.Add(new ScopeMatchCountStat
-                {
-                    Patch = patch, QueueFamily = queueFamily, RankScope = row.Scope, PlatformRegion = row.Region,
-                    TotalMatches = row.Count, ComputedAtUtc = computedAt
+                    Patch = patch, QueueFamily = queueFamily, RankScope = scope, PlatformRegion = region,
+                    ChampionId = champion, BannedMatches = count, ComputedAtUtc = computedAt
                 });
         }
-        return (scopeMatchRows, banRows);
+        return (scopeMatches, banRows);
 
-        string BindToken(string value)
+        void Combine(string region, string scope, CohortTotals source)
         {
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = $"@scope_token_{command.Parameters.Count}";
-            parameter.Value = value;
-            command.Parameters.Add(parameter);
-            return parameter.ParameterName;
+            if (!published.TryGetValue((region, scope), out var target))
+                published.Add((region, scope), target = new CohortTotals());
+            target.Matches += source.Matches;
+            foreach (var (champion, count) in source.Bans)
+                target.Bans[champion] = target.Bans.GetValueOrDefault(champion) + count;
         }
     }
 
-    private sealed record ScopeCount(string Scope, string Region, int? ChampionId, int Count);
+    private static readonly IReadOnlyDictionary<string, int> TierBits = RankTierCatalog.AllTiers
+        .Select((tier, index) => (tier, bit: 1 << index)).ToDictionary(entry => entry.tier, entry => entry.bit);
+
+    private static readonly IReadOnlyDictionary<string, int> ScopeBits = RankTierCatalog.RankScopeTokens
+        .ToDictionary(scope => scope, scope => RankTierCatalog.ResolveScopeTiers(scope)?.Aggregate(0, (mask, tier) => mask | TierBits[tier]) ?? 0);
+
+    private readonly record struct MatchCohort(string Region, int Tiers);
+
+    private sealed class CohortTotals
+    {
+        public int Matches { get; set; }
+        public Dictionary<int, int> Bans { get; } = [];
+    }
 
     // ---- ChampionScopeGradeStat: the persisted single-source-of-truth tier grade (region=ALL) ----
 

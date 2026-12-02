@@ -30,6 +30,58 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
     private static readonly string?[] Roles = [null, "TOP", "MIDDLE"];
 
     [Fact]
+    public async Task BansAcrossPagesCountEachMatchOnceInEveryApplicableScope()
+    {
+        await using var db = NewDb();
+        var patch = UniquePatch();
+        var matches = AddGames(db, patch, "NA1", "GRANDMASTER", 103, "MIDDLE", wins: 2049, losses: 0);
+        foreach (var match in matches)
+        {
+            SeedBan(db, match, 99);
+            db.MatchBans.Add(new MatchBan { Match = match, MatchId = match.Id, TeamId = 100, PickTurn = 2, ChampionId = 99 });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await RefreshAsync(db, patch);
+        var bans = await db.ChampionBanScopeStats.Where(row => row.Patch == patch).ToListAsync();
+        bans.Should().HaveCount(8).And.OnlyContain(row => row.BannedMatches == 2049 && row.ChampionId == 99);
+        bans.Select(row => row.RankScope).Distinct().Should().BeEquivalentTo("ALL", "EMERALD_PLUS", "MASTER_PLUS", "GRANDMASTER");
+        bans.Select(row => row.PlatformRegion).Distinct().Should().BeEquivalentTo("NA1", "ALL");
+    }
+
+    [Fact]
+    public async Task QueuedRefreshReadsTheSnapshotCommittedByThePreviousLockHolder()
+    {
+        var patch = UniquePatch();
+        await using var holder = NewDb();
+        await using var contender = NewDb();
+        await contender.Database.OpenConnectionAsync();
+        var contenderPid = await contender.Database.SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"").SingleAsync();
+        await using var transaction = await holder.Database.BeginTransactionAsync();
+        var patchLock = "analytics-tabular:" + patch;
+        await holder.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({patchLock}, 0))");
+        var refresh = RefreshAsync(contender, patch);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (!await holder.Database.SqlQuery<bool>(
+                   $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {contenderPid} AND NOT granted AND locktype = 'advisory') AS \"Value\"")
+                   .SingleAsync(timeout.Token))
+            await Task.Delay(25, timeout.Token);
+
+        var match = AddGames(holder, patch, "EUW1", "MASTER", 103, "MIDDLE", wins: 1, losses: 0).Single();
+        SeedBan(holder, match, 99);
+        await holder.SaveChangesAsync();
+        await transaction.CommitAsync();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(20));
+
+        (await contender.ScopeMatchCountStats.SingleAsync(row => row.Patch == patch && row.QueueFamily == "RANKED_SOLO_DUO" &&
+            row.RankScope == "MASTER_PLUS" && row.PlatformRegion == "ALL")).TotalMatches.Should().Be(1);
+        (await contender.ChampionBanScopeStats.SingleAsync(row => row.Patch == patch && row.RankScope == "MASTER_PLUS" &&
+            row.PlatformRegion == "ALL" && row.ChampionId == 99)).BannedMatches.Should().Be(1);
+    }
+
+    [Fact]
     public async Task Profile_and_tier_list_switch_only_after_the_active_rollup_commits()
     {
         var previous = UniquePatch();

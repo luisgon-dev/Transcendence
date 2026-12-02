@@ -167,3 +167,10 @@ The optional `alerting/desktop.yml` provisioning rule warns only after more than
 20 client-reported update failures in 15 minutes persists for 10 minutes. It uses
 the existing Grafana notification policy, not a new recipient. Review that policy
 before provisioning; client reports can be spoofed, so verify updater health.
+
+
+## Independent collector heartbeat
+
+Install `scripts/ops/prometheus-heartbeat.py` as `/usr/local/lib/transcendence/prometheus-heartbeat.py` on the independent monitoring host. Install the companion systemd service and timer, set `PROMETHEUS_URL` in `/etc/transcendence-collector.conf`, and provision the private Healthchecks ping URL in a root-owned mode 0600 file at `/etc/transcendence-collector-ping.url`. Enable `transcendence-prometheus-heartbeat.timer`. It pings only after observing a successful self-scrape within 90 seconds. Production uses a two-minute check and two-minute grace with the verified homelab email channel. Exercise the alert by isolating the observer's connection to the collector and checking both notification transitions.
+
+The data-health sweep exposes current and pending research champion counts and the age of the oldest pending time-ordered revision. Older UUIDs count toward pending coverage until they change. A lag of -1 means every pending revision predates timestamped UUIDs. Use `increase(historical_research_dimension_reads_total[24h])` by source for traffic share and the count and sum of `historical_research_canonical_dimension_duration_seconds` for fallback query cost. Cache reuse includes requests sharing a concurrent cache fill.

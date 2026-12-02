@@ -58,7 +58,7 @@ groups:
     title: Release deployer stopped reporting
     condition: B
     for: 5m
-    noDataState: OK
+    noDataState: Alerting
     execErrState: Alerting
     data:
     - refId: A
@@ -106,7 +106,7 @@ groups:
     title: Database backup stale
     condition: B
     for: 10m
-    noDataState: OK
+    noDataState: Alerting
     execErrState: Alerting
     data:
     - refId: A
@@ -153,7 +153,7 @@ groups:
     title: Database restore drill stale
     condition: B
     for: 10m
-    noDataState: OK
+    noDataState: Alerting
     execErrState: Alerting
     data:
     - refId: A
@@ -164,7 +164,7 @@ groups:
       model:
         refId: A
         editorMode: code
-        expr: time() - transcendence_database_restore_drill_last_success_timestamp_seconds
+        expr: time() - max(transcendence_offhost_restore_last_success_timestamp_seconds)
         instant: true
         range: false
         intervalMs: 1000
@@ -190,7 +190,7 @@ groups:
       severity: warning
     annotations:
       summary: Database restore drill stale
-      description: No isolated recovery test has passed for 100 days. Run a manual off-host test after significant backup/database changes or at quarterly review.
+      description: Verified off-host recovery evidence is missing or older than 100 days. Run a manual off-host test after significant backup/database changes or at quarterly review.
     notification_settings:
       receiver: transcendence-discord
       group_by:

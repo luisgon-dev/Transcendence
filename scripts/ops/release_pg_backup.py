@@ -398,6 +398,22 @@ class NativeBackups:
         # restic may include nanoseconds; datetime accepts and truncates them.
         return datetime.fromisoformat(snapshot["time"].replace("Z", "+00:00")).timestamp()
 
+    @staticmethod
+    def publish_offhost_receipt(directory, source_host, recovery_host, completed_at):
+        if source_host == recovery_host or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}", source_host):
+            raise ValueError("Off-host evidence requires a distinct recovery host and a valid backup source host")
+        destination = Path(directory)
+        if not destination.is_absolute() or not destination.is_dir():
+            raise ValueError("The off-host receipt directory must already exist")
+        with tempfile.NamedTemporaryFile(mode="w", dir=destination, delete=False) as output:
+            temporary = Path(output.name)
+            output.write(f"transcendence_offhost_restore_last_success_timestamp_seconds {completed_at}\n")
+        try:
+            temporary.chmod(0o644)
+            temporary.replace(destination / f"{source_host}.prom")
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def restore(self, source_host, snapshot_id=None):
         """Manual/off-host recovery test. Physical indexes are restored, not rebuilt."""
         catalog = self.catalog(host=source_host)
@@ -526,5 +542,8 @@ class NativeBackups:
         receipt = self.state / "last-native-restore.json"
         receipt.write_text(json.dumps(observation, indent=2) + "\n")
         receipt.chmod(0o600)
+        directory = os.environ.get("TRN_OFFHOST_RESTORE_RECEIPT_DIR")
+        if directory:
+            self.publish_offhost_receipt(directory, selected["hostname"], socket.gethostname(), int(time.time()))
         self.api.metric(self.state, "database_restore_drill")
         return observation

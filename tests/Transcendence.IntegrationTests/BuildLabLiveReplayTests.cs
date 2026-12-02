@@ -8,6 +8,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
@@ -19,12 +20,8 @@ public sealed partial class BuildLabRealPostgresTests
     [Trait("Category", "LiveReplay")]
     public async Task Journal_ReplayExactProductionAggregateCellsAcrossLegacyTailAndPublication()
     {
-        var fixturePath = Environment.GetEnvironmentVariable("TRANSCENDENCE_BUILDLAB_LIVE_REPLAY_CSV");
-        if (string.IsNullOrWhiteSpace(fixturePath))
-        {
-            output.WriteLine("No external live aggregate fixture supplied; deterministic journal tests verify the same storage boundaries.");
-            return;
-        }
+        var fixturePath = Environment.GetEnvironmentVariable("TRANSCENDENCE_BUILDLAB_LIVE_REPLAY_CSV")
+            ?? Path.Combine(AppContext.BaseDirectory, "Fixtures", "build-lab-16.23.csv");
         var source = ReadLiveCells(fixturePath);
         source.Should().NotBeEmpty();
         var originalPatch = source.Select(row => row.Patch).Distinct().Single();
@@ -96,6 +93,83 @@ public sealed partial class BuildLabRealPostgresTests
             if (patch != null)
                 await ClearJournalTestPatchAsync(patch);
         }
+    }
+
+    [Fact]
+    [Trait("Category", "LiveReplay")]
+    public async Task Journal_FullChampionResumesAfterHardPressureAndOneSoftPressureSlice()
+    {
+        var cells = ReadLiveCells(Path.Combine(AppContext.BaseDirectory, "Fixtures", "build-lab-16.23.csv"));
+        var hot = cells.Where(row => row.ChampionId == Ahri).ToArray();
+        var other = cells.Where(row => row.ChampionId != Ahri).ToArray();
+        hot.Length.Should().BeGreaterThan(10);
+        other.Should().NotBeEmpty();
+        var patch = await SeedPatchAsync(200);
+        var options = JournalOptions();
+        options.Value.JournalMaxTailBatchesPerChampion = 2;
+        var pressure = new RecordedIoPressure(63.90);
+        try
+        {
+            await WriteLiveCellsAsync(patch, other, true, options.Value);
+            await WriteLiveCellsAsync(patch, hot[..5], true, options.Value);
+            await WriteLiveCellsAsync(patch, hot[5..10], true, options.Value);
+            await SeedSimpleGameAsync(patch);
+            await using (var db = NewDb())
+            {
+                var compactor = new BuildLabJournalCompactor(db, options, NullLogger<BuildLabJournalCompactor>.Instance, pressure);
+                var paused = await compactor.CompactAsync(CancellationToken.None);
+                paused.PressureDeferred.Should().BeTrue();
+                paused.ShardsPublished.Should().Be(0);
+            }
+            using (var stop = new CancellationTokenSource())
+            {
+                await using var db = NewDb(new PublishObserver(_ =>
+                {
+                    stop.Cancel();
+                    stop.Token.ThrowIfCancellationRequested();
+                    return Task.CompletedTask;
+                }));
+                pressure.IoPercent = 45.24;
+                var compactor = new BuildLabJournalCompactor(db, options, NullLogger<BuildLabJournalCompactor>.Instance, pressure);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => compactor.CompactAsync(stop.Token));
+            }
+            await using (var db = NewDb())
+            {
+                var compactor = new BuildLabJournalCompactor(db, options, NullLogger<BuildLabJournalCompactor>.Instance, pressure);
+                var resumed = await compactor.CompactAsync(CancellationToken.None);
+                resumed.ShardsPublished.Should().Be(1);
+                resumed.PressureDeferred.Should().BeTrue();
+                (await db.Set<BuildLabShardHead>().SingleAsync(row => row.Patch == patch && row.ChampionId == Ahri))
+                    .PendingBatches.Should().Be(0);
+                await AssertLiveCellsAsync(db, patch, other.Concat(hot[..10]).ToArray());
+            }
+            await WriteLiveCellsAsync(patch, hot[10..15], true, options.Value);
+            await WriteLiveCellsAsync(patch, hot[15..20], true, options.Value);
+            await using (var db = NewDb())
+            {
+                var compactor = new BuildLabJournalCompactor(db, options, NullLogger<BuildLabJournalCompactor>.Instance, pressure);
+                var refresher = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance,
+                    pressure, compactor: compactor);
+                var result = await refresher.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+                result.MatchesCounted.Should().Be(1);
+                pressure.IoPercent = 10.99;
+                (await refresher.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None)).MatchesCounted.Should().Be(0);
+                (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(1);
+            }
+        }
+        finally
+        {
+            await ClearJournalTestPatchAsync(patch);
+        }
+    }
+
+    private sealed class RecordedIoPressure(double initial) : IAnalyticsPressureGate
+    {
+        public double IoPercent { get; set; } = initial;
+
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken ct) =>
+            ValueTask.FromResult(AnalyticsPressureGate.Evaluate(mode, new AnalyticsDatabasePressure(0, 0, 0), null,
+                DateTimeOffset.UtcNow, new AnalyticsPressureOptions(), IoPercent) == AnalyticsPressureReason.None);
     }
 
     private async Task<(TimeSpan Elapsed, ulong WalBytes)> MeasureLiveReplayAsync(

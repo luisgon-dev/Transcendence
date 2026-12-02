@@ -31,14 +31,21 @@ public sealed class BuildLabJournalCompactor(
             .Take(Math.Clamp(options.PatchesToRetain, 1, 64)).ToArrayAsync(ct);
         var maxTail = Math.Clamp(options.JournalMaxTailRowsPerChampion, 1, 1_000_000);
         var maxBatches = Math.Clamp(options.JournalMaxTailBatchesPerChampion, 1, 4096);
+        var maxSequenceRows = Math.Clamp(options.JournalCompactionMaxTailRowsPerSlice, 1, maxTail);
+        var reservedRows = Math.Min(maxSequenceRows, Math.Max(1, maxTail / 4));
         var minimumRows = Math.Clamp(options.JournalCompactionMinTailRows, 1, maxTail);
         var ageCutoff = DateTime.UtcNow.AddSeconds(-Math.Clamp(options.JournalCompactionMaxTailAgeSeconds, 0, 86_400));
         var candidates = await context.Set<BuildLabShardHead>().AsNoTracking()
             .Where(row => retained.Contains(row.Patch) &&
                 ((row.PendingRows > 0 && (row.PendingRows >= minimumRows || row.PendingBatches >= maxBatches || row.FirstPendingAtUtc <= ageCutoff)) ||
                  context.Set<BuildLabMergeWork>().Any(work => work.Patch == row.Patch && work.ChampionId == row.ChampionId)))
-            .OrderBy(row => row.FirstPendingAtUtc ?? row.LastCompactedAtUtc).ThenBy(row => row.Patch).ThenBy(row => row.ChampionId)
-            .Select(row => new { row.Patch, row.ChampionId })
+            .Select(row => new
+            {
+                row.Patch, row.ChampionId,
+                Urgent = row.PendingBatches >= maxBatches || row.PendingRows > maxTail - reservedRows,
+                Oldest = row.FirstPendingAtUtc ?? row.LastCompactedAtUtc
+            })
+            .OrderByDescending(row => row.Urgent).ThenBy(row => row.Oldest).ThenBy(row => row.Patch).ThenBy(row => row.ChampionId)
             .Take(Math.Clamp(options.JournalCompactionMaxShardsPerRun, 1, 256)).ToListAsync(ct);
         var previousTimeout = context.Database.GetCommandTimeout();
         context.Database.SetCommandTimeout(Math.Clamp(options.CommandTimeoutSeconds, 30, 1800));
@@ -54,6 +61,7 @@ public sealed class BuildLabJournalCompactor(
             var storageDeferred = false;
             var mergePages = 0;
             var retiredRows = 0;
+            var reliefUsed = false;
             foreach (var candidate in candidates)
             {
                 ct.ThrowIfCancellationRequested();
@@ -63,8 +71,12 @@ public sealed class BuildLabJournalCompactor(
                     break;
                 if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
                 {
-                    deferred = true;
-                    break;
+                    if (reliefUsed || !candidate.Urgent || !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct))
+                    {
+                        deferred = true;
+                        break;
+                    }
+                    reliefUsed = true;
                 }
                 ShardCompaction result;
                 try
@@ -90,6 +102,15 @@ public sealed class BuildLabJournalCompactor(
         {
             context.Database.SetCommandTimeout(previousTimeout);
         }
+    }
+
+    internal async Task<bool> RelieveBlockedShardAsync(string patch, int champion, CancellationToken ct)
+    {
+        if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct))
+            return false;
+        var result = await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-capacity-relief",
+            token => CompactShardAsync(patch, champion, token), ct);
+        return result.Published;
     }
 
     internal async Task<ShardCompaction> CompactShardAsync(string patch, int champion, CancellationToken ct)

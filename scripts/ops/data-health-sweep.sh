@@ -35,7 +35,19 @@ if timeout --signal=TERM --kill-after=1 8 docker exec -e 'PGOPTIONS=-c default_t
   UNION ALL
   SELECT '\''transcendence_matches_ingested_last_24h '\'' ||
       COALESCE(max(("Payload"::jsonb->>'\''matchesLast24Hours'\'')::bigint),-1)
-  FROM "AnalyticsResponseSnapshots" WHERE "Feature"='\''dataset-stats'\'' AND "Patch"='\''*'\'';' >"${scratch}/snapshots.prom"; then
+  FROM "AnalyticsResponseSnapshots" WHERE "Feature"='\''dataset-stats'\'' AND "Patch"='\''*'\''
+  UNION ALL
+  SELECT '\''transcendence_research_publication_champions{state="current"} '\'' ||
+         count(*) FILTER (WHERE "PublishedRevision"="Revision" AND "PublishedRows">0)
+  FROM historical."ResearchPublications" WHERE "SchemaVersion"=1 AND "ChampionId">0
+  UNION ALL
+  SELECT '\''transcendence_research_publication_champions{state="pending"} '\'' ||
+         count(*) FILTER (WHERE "PublishedRevision" IS DISTINCT FROM "Revision")
+  FROM historical."ResearchPublications" WHERE "SchemaVersion"=1 AND "ChampionId">0
+  UNION ALL
+  SELECT '\''transcendence_research_oldest_pending_revision_seconds '\'' ||
+         CASE WHEN count(*)=0 THEN 0 ELSE COALESCE(EXTRACT(epoch FROM now()-min(uuid_extract_timestamp("Revision")))::bigint, -1) END
+  FROM historical."ResearchPublications" WHERE "SchemaVersion"=1 AND "ChampionId">0 AND "PublishedRevision" IS DISTINCT FROM "Revision";' >"${scratch}/snapshots.prom"; then
   cat "${scratch}/snapshots.prom" >>"$metrics"
 else
   snapshot_failed=1
@@ -43,6 +55,13 @@ fi
 # A failed database check must not discard completed page probes and leave yesterday's gauges
 # looking healthy. Missing snapshot ages are explicitly covered by this independent failure gauge.
 printf 'transcendence_snapshot_probe_failure %s\n' "$snapshot_failed" >>"$metrics"
+receipt=${TRN_OFFHOST_RESTORE_RECEIPT:-/mnt/transcendence-backups/verified-recovery/$(hostname).prom}
+if receipt_timestamp=$(timeout --kill-after=1 3 awk -v now="$(date +%s)" '
+  NR == 1 && NF == 2 && $1 == "transcendence_offhost_restore_last_success_timestamp_seconds" && $2 ~ /^[0-9]+$/ && $2 > 0 && $2 <= now { value=$2 }
+  END { if (NR != 1 || !value) exit 1; print value }
+' "$receipt" 2>/dev/null); then
+  printf 'transcendence_offhost_restore_last_success_timestamp_seconds %s\n' "$receipt_timestamp" >>"$metrics"
+fi
 if [[ -r /proc/pressure/io ]]; then
   awk '$1=="full" {for(i=2;i<=NF;i++) if($i ~ /^avg60=/) {split($i,a,"=");print "transcendence_io_full_pressure_percent " a[2]}}' /proc/pressure/io >>"$metrics"
 fi

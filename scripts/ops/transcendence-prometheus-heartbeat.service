@@ -1,0 +1,14 @@
+[Unit]
+Description=Check the Transcendence collector from the monitoring host
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/transcendence-collector.conf
+LoadCredential=ping-url:/etc/transcendence-collector-ping.url
+ExecStart=/usr/bin/python3 -I /usr/local/lib/transcendence/prometheus-heartbeat.py
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+TimeoutStartSec=25s

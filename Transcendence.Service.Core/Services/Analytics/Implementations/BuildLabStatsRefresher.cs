@@ -29,7 +29,8 @@ public sealed class BuildLabStatsRefresher(
     IOptions<BuildLabOptions> optionsAccessor,
     ILogger<BuildLabStatsRefresher> logger,
     IAnalyticsPressureGate? pressure = null,
-    IStorageMaintenanceSliceGate? storageGate = null) : IBuildLabStatsRefresher
+    IStorageMaintenanceSliceGate? storageGate = null,
+    BuildLabJournalCompactor? compactor = null) : IBuildLabStatsRefresher
 {
     public const string AllRegions = "ALL";
     private const int RetentionBatchSize = 500;
@@ -103,6 +104,8 @@ public sealed class BuildLabStatsRefresher(
             var pressureDeferred = false;
             var batchTimeoutDeferred = false;
             var storageDeferred = false;
+            var attemptedCapacityRelief = false;
+            var capacityBlockedPatches = new HashSet<string>(StringComparer.Ordinal);
             string? pressureBlockedPatch = null;
             async Task<bool> CanContinueWithPressureAsync()
             {
@@ -131,7 +134,7 @@ public sealed class BuildLabStatsRefresher(
 
             async Task RunPagesAsync(string cursorMode, int pageBudget, int matchBudget)
             {
-                var pending = refreshed.ToList();
+                var pending = refreshed.Where(patch => !capacityBlockedPatches.Contains(patch)).ToList();
                 var discoveryPages = 0;
                 var countedAtStart = counted;
                 while (pending.Count > 0 && counted < budget && counted - countedAtStart < matchBudget && discoveryPages < pageBudget)
@@ -173,9 +176,30 @@ public sealed class BuildLabStatsRefresher(
                         }
                         catch (BuildLabJournalSaturatedException exception) when (context.Database.CurrentTransaction is null)
                         {
-                            storageDeferred = true;
-                            logger.LogWarning(exception, "Build Lab contribution tail is full; the claimed matches and cursor rolled back until journal compaction.");
-                            return;
+                            if (!attemptedCapacityRelief && compactor != null && exception.BlockedChampions.Length > 0 &&
+                                await HasRemainingBudgetAsync(started, initialWal, ct))
+                            {
+                                attemptedCapacityRelief = true;
+                                try
+                                {
+                                    var champion = exception.BlockedChampions[0];
+                                    if (await compactor.RelieveBlockedShardAsync(patch, champion, ct) && exception.BlockedChampions.Length == 1)
+                                    {
+                                        logger.LogInformation("Build Lab freed journal capacity for {Patch}/{ChampionId}. Retrying the rolled-back page.", patch, champion);
+                                        continue;
+                                    }
+                                }
+                                catch (StorageMaintenanceDeferredException)
+                                {
+                                    storageDeferred = true;
+                                    return;
+                                }
+                            }
+                            capacityBlockedPatches.Add(patch);
+                            pending.Remove(patch);
+                            logger.LogInformation("Build Lab deferred {Patch} until compaction frees capacity for champions {Champions}.", patch,
+                                string.Join(",", exception.BlockedChampions));
+                            continue;
                         }
                         catch (AdaptiveJournalCapacity exception)
                         {
@@ -225,6 +249,7 @@ public sealed class BuildLabStatsRefresher(
                     "Build Lab rejected opening buys this run: {Rejections}.",
                     string.Join(", ", rejected.Select(pair => $"{pair.Key}={pair.Value}")));
 
+            storageDeferred |= capacityBlockedPatches.Count > 0;
             if (retry != null)
                 return new BuildLabRefreshResult(refreshed, counted, rowsWritten, 0,
                     PressureDeferred: pressureDeferred, BatchTimeoutDeferred: batchTimeoutDeferred, StorageDeferred: storageDeferred);

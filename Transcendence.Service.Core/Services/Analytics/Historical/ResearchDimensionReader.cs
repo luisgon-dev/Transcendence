@@ -13,6 +13,10 @@ public sealed class ResearchDimensionReader(TranscendenceContext db, ResearchCli
     private static readonly Meter Meter = new(MeterName);
     private static readonly Counter<long> Reads = Meter.CreateCounter<long>("historical_research.dimension_reads", "{read}");
 
+    internal static readonly Histogram<double> CanonicalDuration = Meter.CreateHistogram<double>(
+        "historical_research.canonical_dimension.duration", "s",
+        advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.005, 0.025, 0.1, 0.25, 0.5, 1, 2, 5, 10] });
+
     private static List<ResearchDimensionCount>? UseCanonical(string reason)
     {
         Reads.Add(1, new KeyValuePair<string, object?>("source", reason));

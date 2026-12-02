@@ -1421,3 +1421,8 @@ The one-shot command publishes one bounded pass from an already migrated Postgre
 `BUILD_LAB_USE_JOURNAL` defaults to true in Compose. Once the worker commits the first journal batch, the database records activation. The reader always includes published and pending counts. `compact-build-lab-journal` runs on the Build Lab queue each minute. The writer yields if a champion has 50,000 pending cells or 128 batches. Compaction and counting share the existing pressure controls.
 
 `HISTORICAL_COLUMNAR_ENABLED` controls worker-side Parquet conversion and reads. The managed job `refresh-historical-columnar` converts verified source chunks. The default DuckDB budget uses one thread, 256 MiB memory and 1 GiB temporary disk. The worker keeps derived files under `_historical-columnar/v1` on the archive volume. Originals retain their existing manifest, digest and retention rules.
+
+
+### Production-derived Build Lab replay
+
+The backend suite copies the versioned patch 16.23 aggregate fixture into the integration-test output. Use `dotnet test tests/Transcendence.IntegrationTests --filter Category=LiveReplay` with Docker running. The 425 rows were sampled from published champion 103 and 81 cells on December 2, 2026 UTC. They contain public gameplay aggregate dimensions and counts. The pressure replay uses production host full-I/O observations of 63.90%, 45.24% and 10.99% to cover hard, soft and normal conditions. The source-parity test also accepts an explicit `TRANSCENDENCE_BUILDLAB_LIVE_REPLAY_CSV` path. Missing input fails the test.

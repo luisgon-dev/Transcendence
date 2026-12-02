@@ -39,7 +39,7 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
         if (await db.Set<HistoricalResearchPublication>().AnyAsync(p => p.SchemaVersion == Version && p.ChampionId == 0, ct)) return;
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO historical."ResearchPublications" ("SchemaVersion","ChampionId","Revision","PublishedRows")
-            SELECT {Version}, champion, gen_random_uuid(), 0 FROM (
+            SELECT {Version}, champion, uuidv7(), 0 FROM (
                 SELECT DISTINCT "ChampionId" AS champion FROM historical."ResearchStats" WHERE "SchemaVersion"={Version}
                 UNION SELECT 0) AS existing ORDER BY champion
             ON CONFLICT ("SchemaVersion","ChampionId") DO NOTHING
@@ -86,7 +86,7 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
                 (int)r.RankProvenance, (int)r.Dimension, r.DimensionId, r.Games, r.Wins, r.LaneGames, r.GoldDiffAt15Sum))
             .Take(store.MaxShardRows + 1).ToListAsync(ct);
 
-        var target = publications.Where(p => p.SchemaVersion == Version && p.ChampionId == shard.ChampionId);
+        var target = publications.Where(p => p.SchemaVersion == Version && p.ChampionId == shard.ChampionId && p.Revision == shard.Revision);
         var checkedAt = DateTime.UtcNow;
         if (rows.Count > store.MaxShardRows)
         {
@@ -114,10 +114,10 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
         else
             await store.ExecuteAsync("ALTER TABLE research.slices_v1 DROP PARTITION " + partition, ct, parameters);
 
-        await target.ExecuteUpdateAsync(s => s.SetProperty(p => p.PublishedRevision, shard.Revision)
+        var advanced = await target.ExecuteUpdateAsync(s => s.SetProperty(p => p.PublishedRevision, shard.Revision)
             .SetProperty(p => p.PublishedRows, rows.Count).SetProperty(p => p.CheckedAtUtc, checkedAt), ct);
         await transaction.CommitAsync(ct);
-        logger.LogInformation("Published {Rows} verified research slices for champion {ChampionId}.", rows.Count, shard.ChampionId);
+        if (advanced > 0) logger.LogInformation("Published {Rows} verified research slices for champion {ChampionId}.", rows.Count, shard.ChampionId);
         return true;
     }
 }

@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Update="Fixtures/build-lab-16.23.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- References the WebAPI (WebApplicationFactory entry point) AND Transcendence.Service (the

@@ -494,3 +494,8 @@ Changing the Compose image reference does not affect a running service until
 Compose is applied to PostgreSQL. Adopt that pin in a planned deployment; do not
 recreate PostgreSQL solely to restore backup tooling. A future digest change
 requires an explicitly planned full baseline, not a silent incremental reset.
+
+
+### Recovery evidence collection
+
+On the trusted recovery host, set `TRN_OFFHOST_RESTORE_RECEIPT_DIR` to a precreated private evidence directory on the backup share, outside the encrypted restic repository. Mount the same directory read-only to the observer where possible. After database identity checks, application queries and cleanup, a successful native restore writes an atomic timestamp for its verified source hostname. Production reads `/mnt/transcendence-backups/verified-recovery/<source-host>.prom`; override the path with `TRN_OFFHOST_RESTORE_RECEIPT` when installing the data-health unit elsewhere. Missing evidence or evidence older than 100 days alerts. Keep the decryption credential outside this shared directory.

@@ -6,14 +6,17 @@ using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 
-internal sealed class BuildLabJournalSaturatedException(string patch, int expectedRows, int appendedRows, bool oversizedSequence)
+internal sealed class BuildLabJournalSaturatedException(string patch, int expectedRows, int appendedRows, bool oversizedSequence, int[] blockedChampions)
     : Exception($"Build Lab journal capacity blocked patch {patch}: staged {expectedRows} rows but only {appendedRows} fit.")
 {
+    public int[] BlockedChampions { get; } = blockedChampions;
     public bool OversizedSequence { get; } = oversizedSequence;
 }
 
 internal static class BuildLabJournalStore
 {
+    private sealed record JournalAdmission(int AppendedRows, int LargestShard, int[] BlockedChampions);
+
     private static readonly string[] ExpiredDeletionSql =
     [
         """DELETE FROM "BuildLabJournalCells" WHERE ctid = ANY(ARRAY(SELECT ctid FROM "BuildLabJournalCells" WHERE "Patch" = @patch LIMIT @batch))""",
@@ -56,7 +59,7 @@ internal static class BuildLabJournalStore
             UPDATE "BuildLabStorageState" SET "JournalActive" = TRUE, "ActivatedAtUtc" = now()
             WHERE "Id" = 1 AND NOT "JournalActive"
             """, ct);
-        var appended = await context.Database.ExecuteSqlRawAsync("""
+        var admission = await context.Database.SqlQueryRaw<JournalAdmission>("""
             WITH shard_counts AS MATERIALIZED (
                 SELECT "ChampionId", count(*)::integer AS rows
                 FROM pg_temp.build_lab_batch_stage
@@ -79,30 +82,31 @@ internal static class BuildLabJournalStore
                 WHERE "BuildLabShardHeads"."PendingRows" + EXCLUDED."PendingRows" <= @maxRows
                   AND "BuildLabShardHeads"."PendingBatches" < @maxBatches
                 RETURNING "ChampionId", "LastSequence"
+            ), written AS (
+                INSERT INTO "BuildLabJournalCells" (
+                    "Patch", "ChampionId", "Sequence", "Role", "OpponentChampionId", "Region", "PrefixHash",
+                    "Family", "Stage", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
+                SELECT @patch, s."ChampionId", a."LastSequence", s."Role", s."OpponentChampionId", s."Region",
+                       s."PrefixHash", s."Family", s."Stage", s."ActionKey", s."GoldBucket", s."Games", s."Wins", s."TimingSecondsSum"
+                FROM pg_temp.build_lab_batch_stage s
+                JOIN allocated a ON a."ChampionId" = s."ChampionId"
+                ORDER BY s."ChampionId", s."Role", s."OpponentChampionId", s."Region", s."PrefixHash", s."Family", s."Stage",
+                         s."ActionKey", s."GoldBucket"
+                RETURNING 1
             )
-            INSERT INTO "BuildLabJournalCells" (
-                "Patch", "ChampionId", "Sequence", "Role", "OpponentChampionId", "Region", "PrefixHash",
-                "Family", "Stage", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
-            SELECT @patch, s."ChampionId", a."LastSequence", s."Role", s."OpponentChampionId", s."Region",
-                   s."PrefixHash", s."Family", s."Stage", s."ActionKey", s."GoldBucket", s."Games", s."Wins", s."TimingSecondsSum"
-            FROM pg_temp.build_lab_batch_stage s
-            JOIN allocated a ON a."ChampionId" = s."ChampionId"
-            ORDER BY s."ChampionId", s."Role", s."OpponentChampionId", s."Region", s."PrefixHash", s."Family", s."Stage",
-                     s."ActionKey", s."GoldBucket"
+            SELECT (SELECT count(*)::integer FROM written) AS "AppendedRows",
+                   (SELECT COALESCE(max(rows), 0) FROM shard_counts) AS "LargestShard",
+                   ARRAY(SELECT "ChampionId" FROM shard_counts EXCEPT SELECT "ChampionId" FROM allocated ORDER BY 1) AS "BlockedChampions"
             """, [
                 new NpgsqlParameter("patch", patch),
                 new NpgsqlParameter("maxRows", maxRows),
                 new NpgsqlParameter("maxSequenceRows", maxSequenceRows),
                 new NpgsqlParameter("maxBatches", Math.Clamp(options.JournalMaxTailBatchesPerChampion, 1, 4096))
-            ], ct);
-        if (appended != stagedRows)
-        {
-            var largestShard = await context.Database.SqlQueryRaw<int>("""
-                SELECT max(rows)::integer AS "Value"
-                FROM (SELECT count(*) AS rows FROM pg_temp.build_lab_batch_stage GROUP BY "ChampionId") AS shards
-                """).SingleAsync(ct);
-            throw new BuildLabJournalSaturatedException(patch, stagedRows, appended, largestShard > maxSequenceRows);
-        }
+            ]).ToListAsync(ct);
+        var result = admission.Single();
+        if (result.AppendedRows != stagedRows)
+            throw new BuildLabJournalSaturatedException(patch, stagedRows, result.AppendedRows,
+                result.LargestShard > maxSequenceRows, result.BlockedChampions);
     }
 
     public static async Task<bool> PruneExpiredPatchAsync(TranscendenceContext context, string patch, int batch, CancellationToken ct)

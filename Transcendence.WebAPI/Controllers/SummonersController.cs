@@ -2,11 +2,13 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Security.Claims;
+using System.Diagnostics;
 using Transcendence.Service.Core.Services.Analysis.Interfaces;
 using Transcendence.Service.Core.Services.Refresh.Interfaces;
 using Transcendence.Service.Core.Services.RiotApi;
 using Transcendence.Service.Core.Services.RiotApi.DTOs;
 using Transcendence.Service.Core.Services.Summoners.Interfaces;
+using Transcendence.Service.Core.Services.Summoners.Implementations;
 using Transcendence.WebAPI.Models.MultiSearch;
 using Transcendence.WebAPI.Security;
 using Transcendence.Service.Core.Services.Operations;
@@ -19,7 +21,8 @@ namespace Transcendence.WebAPI.Controllers;
 public class SummonersController(
     ISummonerProfileService summonerProfileService,
     ISummonerRefreshCoordinator refreshCoordinator,
-    IMultiSearchService multiSearchService
+    IMultiSearchService multiSearchService,
+    ILogger<SummonersController>? logger = null
 ) : ControllerBase
 {
     /// <summary>
@@ -90,9 +93,13 @@ public class SummonersController(
         if (!PlatformRouteParser.TryParse(region, out var platform))
             return BadRequest($"Unsupported region '{region}'. Use a platform like NA1, EUW1, EUN1, KR, etc.");
 
+        var lookupStarted = Stopwatch.GetTimestamp();
         var profile = await summonerProfileService.GetProfileByRiotIdAsync(platform.ToString(), name, tag, ct);
         if (profile is not null)
+        {
+            RecordLookup("ready", lookupStarted);
             return Ok(new SummonerLookupResponse(SummonerLookupStatuses.Ready, Profile: profile));
+        }
 
         var pollUrl = Url.ActionLink(nameof(GetByRiotId), null, new
         {
@@ -100,12 +107,13 @@ public class SummonersController(
             name,
             tag
         });
-        var progress = await refreshCoordinator.GetProgressAsync(
+        var progress = await SummonerProfileService.MeasureStageAsync("refresh_progress", () => refreshCoordinator.GetProgressAsync(
             name,
             tag,
             platform,
             "summoners-controller",
-            ct);
+            ct));
+        RecordLookup(progress is null ? "missing" : "refreshing", lookupStarted);
         if (progress is not null)
         {
             return Ok(new SummonerLookupResponse(
@@ -119,6 +127,19 @@ public class SummonersController(
             SummonerLookupStatuses.Missing,
             Message: "Summoner not found in store. Use the refresh endpoint to queue a background refresh.",
             Poll: pollUrl));
+    }
+
+    private void RecordLookup(string outcome, long started)
+    {
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        var activity = Activity.Current;
+        activity?.SetTag("summoner.lookup.status", outcome);
+        SummonerProfileService.RecordLookup(outcome, elapsed);
+        if (elapsed < TimeSpan.FromSeconds(1) || activity == null) return;
+        var timings = activity.TagObjects.Where(tag => tag.Key.StartsWith("summoner.", StringComparison.Ordinal))
+            .ToDictionary(tag => tag.Key, tag => tag.Value);
+        logger?.LogInformation("Slow summoner lookup {TraceId} took {ElapsedMs} ms with {Outcome}. Stages {Stages}",
+                activity.TraceId, elapsed.TotalMilliseconds, outcome, System.Text.Json.JsonSerializer.Serialize(timings));
     }
 
     /// <summary>

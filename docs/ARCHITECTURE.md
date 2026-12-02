@@ -973,3 +973,10 @@ Historical replay can project a verified archive chunk into typed Parquet on the
 Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or backup can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
 
 The matchup discovery index `IX_Matches_MatchupDiscovery` leads with `(Patch, MatchDate, Id)` over all successfully fetched Solo/Duo matches, including legacy queue encodings and remakes. It intentionally has no 300-second duration floor: the narrower Build Lab discovery index cannot satisfy the existing matchup eligibility contract. Source discovery can therefore seek directly into the selected patch rather than traversing older raw history. The indexes coexist during rollout. Rank pages and champion fallback pages have durable checkpoints; partial champion counts remain in a separate staging table until that champion is complete, preserving the previous application's generation-resume semantics during rollback.
+
+
+### Journal capacity and serving-path telemetry
+
+A rejected Build Lab page returns its blocking champion IDs after its transaction rolls back. A refresh can compact one blocking shard within its remaining budget. A single-blocker page retries after publication and still passes its normal pressure check. Other retained patches continue when a page remains blocked. Scheduled compaction processes capacity-critical shards first. It can spend one bounded slice under soft pressure. Both paths retain the hard foreground, storage lease, manifest and transaction checks.
+
+Summoner lookups record the identity, cache assembly or reuse, season stats, latest match, teammates, mastery and refresh-progress stages. Slow successful lookups log the stages with their request trace ID. Historical research records fallback dimension query time and source counts. New research revisions use PostgreSQL time-ordered UUIDs so the health sweep can measure the age of the oldest pending source revision.

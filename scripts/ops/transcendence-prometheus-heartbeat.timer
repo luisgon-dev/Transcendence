@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify that the Transcendence collector is scraping
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

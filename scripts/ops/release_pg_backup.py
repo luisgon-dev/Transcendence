@@ -435,17 +435,22 @@ class NativeBackups:
 
     def wait_for_recovery(self, container):
         deadline = time.monotonic() + self.api.command_timeout()
-        while time.monotonic() < deadline:
-            ready = subprocess.run(["docker", "exec", container, "pg_isready", "-h", "/tmp"],
-                                   capture_output=True, timeout=15)
-            if ready.returncode == 0:
-                return
-            state = self.call(["docker", "inspect", "--format",
-                               "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}", container]).decode().split()
-            running, exit_code, oom_killed = state
-            if running != "true":
-                raise RuntimeError(f"Recovered PostgreSQL exited before readiness (exit {exit_code}, OOM {oom_killed})")
-            time.sleep(2)
+        state_format = "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.Health.Status}}"
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                status = subprocess.run(["docker", "inspect", "--format", state_format, container],
+                                        capture_output=True, text=True, timeout=min(15, remaining))
+            except subprocess.TimeoutExpired:
+                status = None
+            if status is not None and status.returncode == 0:
+                running, exit_code, oom_killed, health = status.stdout.split()
+                if running != "true":
+                    raise RuntimeError(f"Recovered PostgreSQL exited before readiness (exit {exit_code}, OOM {oom_killed})")
+                if health == "healthy":
+                    return
+            elif status is not None and any(message in status.stderr.lower() for message in ("no such object:", "no such container:")):
+                raise RuntimeError("Recovery container disappeared before PostgreSQL was ready")
+            time.sleep(min(5, max(0, deadline - time.monotonic())))
         raise RuntimeError("Recovered PostgreSQL exceeded the backup command timeout during startup")
 
     def restore(self, source_host, snapshot_id=None):
@@ -526,13 +531,17 @@ class NativeBackups:
                 self.call(["docker", "run", "--pull=never", "-d", "--name", container, "--platform", final["platform"],
                            "--network", "none", "--cpus", "1", "--memory", "2g", "--pids-limit", "128",
                            "--security-opt", "no-new-privileges", "--env", "PGDATA=/pgdata",
+                           "--env", f"PGUSER={final['user']}", "--env", f"PGDATABASE={final['database']}",
+                           "--health-cmd", "pg_isready -q -h /tmp", "--health-interval", "10s",
+                           "--health-timeout", "5s", "--health-retries", "3",
                            "--mount", f"type=bind,src={output},dst=/pgdata",
                            "--mount", f"type=bind,src={hba},dst=/run/test-hba.conf,readonly",
                            image, "postgres", "-c", "listen_addresses=", "-c", "unix_socket_directories=/tmp",
                            "-c", "hba_file=/run/test-hba.conf", "-c", "archive_mode=off",
                            "-c", "shared_buffers=128MB", "-c", "summarize_wal=off", "-c", "autovacuum=off"])
                 self.wait_for_recovery(container)
-                query = ('SET statement_timeout=30000; SET default_transaction_read_only=on; '
+                verification_settings = f'SET statement_timeout={self.api.command_timeout() * 1000}; SET default_transaction_read_only=on; '
+                query = (verification_settings +
                          'SELECT json_build_object(\'migrationCount\', (SELECT count(*) FROM "__EFMigrationsHistory"), '
                          '\'summoners\', (SELECT count(*) FROM "Summoners"), '
                          "'system', (SELECT system_identifier::text FROM pg_control_system()));")
@@ -551,7 +560,7 @@ class NativeBackups:
                         raise ValueError("Recovery acceptance query must be an existing absolute file")
                     self.call(["docker", "exec", "-i", container, "psql", "-h", "/tmp", "-U", final["user"],
                                "-d", final["database"], "-qAt", "-v", "ON_ERROR_STOP=1"],
-                              input=("SET default_transaction_read_only=on; SET statement_timeout=30000;\n" + acceptance.read_text()).encode())
+                              input=(verification_settings + "\n" + acceptance.read_text()).encode())
             finally:
                 removed = subprocess.run(["docker", "rm", "--force", "--volumes", container],
                                          capture_output=True, timeout=90)

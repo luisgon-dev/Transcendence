@@ -146,7 +146,9 @@ class RecoveryStartupTests(unittest.TestCase):
             self.assertEqual(inspect.call_count, len(observations))
 
     def test_unreachable_daemon_cannot_extend_the_restore_deadline(self):
-        engine = native.NativeBackups(Mock(), Path("/unused"))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        engine = native.NativeBackups(Mock(), Path(temp.name))
         engine.api.command_timeout.return_value = 10
         with patch.object(native.time, "monotonic", side_effect=[0, 0, 10, 10]), patch.object(native.time, "sleep"), \
              patch.object(native.subprocess, "run", side_effect=native.subprocess.TimeoutExpired("docker inspect", 10)) as inspect:

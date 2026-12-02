@@ -496,6 +496,12 @@ recreate PostgreSQL solely to restore backup tooling. A future digest change
 requires an explicitly planned full baseline, not a silent incremental reset.
 
 
+A standalone full snapshot boots from its verified extraction. Incremental restores combine the
+chain inside a disposable workspace and can hard-link unchanged files between its extracted
+directories. Filesystems without hard-link support use copies. Each input and the resulting
+database are verified before PostgreSQL starts. The encrypted repository remains the source
+for future drills.
+
 ### Recovery evidence collection
 
 On the trusted recovery host, set `TRN_OFFHOST_RESTORE_RECEIPT_DIR` to a precreated private evidence directory on the backup share, outside the encrypted restic repository. Mount the same directory read-only to the observer where possible. After database identity checks, application queries and cleanup, a successful native restore writes an atomic timestamp for its verified source hostname. Production reads `/mnt/transcendence-backups/verified-recovery/<source-host>.prom`; override the path with `TRN_OFFHOST_RESTORE_RECEIPT` when installing the data-health unit elsewhere. Missing evidence or evidence older than 100 days alerts. Keep the decryption credential outside this shared directory.

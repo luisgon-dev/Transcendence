@@ -149,7 +149,6 @@ def main():
                     OR EXISTS (SELECT 1 FROM payload WHERE id=2)
                 THEN RAISE EXCEPTION 'Native incremental data did not recover'; END IF;
                 END $$;''')
-            os.environ['TRN_RESTORE_ACCEPTANCE_SQL_FILE'] = str(acceptance)
             source_host = os.environ.get('DOCKER_HOST')
             source_context = os.environ.pop('DOCKER_CONTEXT', None)
             try:
@@ -165,6 +164,16 @@ def main():
                     assert not (state / 'last-native-restore.json').exists()
                     assert not list(state.glob('native-restore-*'))
                     common.run(['docker', 'image', 'load', '--input', str(archive)])
+                    baseline_acceptance = root / 'baseline.sql'
+                    baseline_acceptance.write_text("""DO $$ BEGIN
+                        IF (SELECT "GameName" FROM "Summoners" WHERE "Id"=1) IS DISTINCT FROM 'before'
+                            OR (SELECT count(*) FROM payload) <> 30000
+                        THEN RAISE EXCEPTION 'Full backup did not recover its original rows'; END IF;
+                        END $$;""")
+                    os.environ['TRN_RESTORE_ACCEPTANCE_SQL_FILE'] = str(baseline_acceptance)
+                    baseline = engine.restore(socket.gethostname(), full)
+                    assert baseline['chain_length'] == 1 and baseline['summoners'] == 1
+                    os.environ['TRN_RESTORE_ACCEPTANCE_SQL_FILE'] = str(acceptance)
                     observation = engine.restore(socket.gethostname(), second)
             finally:
                 if source_host is None:

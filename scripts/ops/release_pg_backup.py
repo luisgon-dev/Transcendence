@@ -3,6 +3,7 @@
 pg_basebackup tracks changed pages through PostgreSQL WAL summaries. Restic stores
 the resulting artifacts; it is not used to infer which live database pages changed.
 """
+import errno
 import hashlib
 import json
 import os
@@ -414,6 +415,24 @@ class NativeBackups:
         finally:
             temporary.unlink(missing_ok=True)
 
+    def recovery_directory(self, image, working, inputs):
+        if len(inputs) == 1:
+            return inputs[0]
+        probe = working / "link-probe"
+        try:
+            os.link(inputs[0] / "backup_manifest", probe)
+        except OSError as error:
+            if error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS):
+                raise
+            copy_mode = "--copy"
+        else:
+            probe.unlink()
+            copy_mode = "--link"
+        output = working / "combined"
+        self.call(self.tool(image, working, ["pg_combinebackup", copy_mode, "--output", str(output),
+                                             *map(str, inputs)]))
+        return output
+
     def restore(self, source_host, snapshot_id=None):
         """Manual/off-host recovery test. Physical indexes are restored, not rebuilt."""
         catalog = self.catalog(host=source_host)
@@ -443,7 +462,7 @@ class NativeBackups:
             raise ValueError("Native backup chain crosses PostgreSQL image or architecture boundaries")
         image = self.cached_image(final, recovery=True)
         manifests = []
-        required = int(final["bytes"]) + self.reserve
+        required = self.reserve + (int(final["bytes"]) if len(chain) > 1 else 0)
         for item, info in chain:
             raw = self.call(["restic", "dump", item["id"], info["payload"] + "/backup_manifest"])
             if hashlib.sha256(raw).hexdigest() != info["manifest_sha256"]:
@@ -483,9 +502,7 @@ class NativeBackups:
                 shutil.copyfile(download / "backup_manifest", data / "backup_manifest")
                 shutil.rmtree(download)
                 inputs.append(data)
-            output = working / "combined"
-            self.call(self.tool(image, working,
-                                ["pg_combinebackup", "--output", str(output)] + [str(path) for path in inputs]))
+            output = self.recovery_directory(image, working, inputs)
             self.call(self.tool(image, working, ["pg_verifybackup", "--exit-on-error", str(output)]))
             hba = working / "test-hba.conf"
             hba.write_text("local all all trust\n")

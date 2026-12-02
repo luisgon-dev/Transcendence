@@ -1,3 +1,4 @@
+import errno
 import importlib.util
 import io
 import json
@@ -117,6 +118,28 @@ class NativeRetentionTests(unittest.TestCase):
         for tags in ([], ['trn-kind:full', 'trn-kind:incremental', 'trn-parent:none']):
             with self.assertRaises(ValueError):
                 native.retention([dict(id='a' * 64, time='2026-01-01', tags=tags)])
+
+
+class RecoveryDirectoryTests(unittest.TestCase):
+    def test_full_snapshot_needs_no_combined_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            engine = native.NativeBackups(Mock(), workspace)
+            with patch.object(engine, "call") as run:
+                data = engine.recovery_directory("image", workspace, [workspace / "input-0"])
+            self.assertEqual(data, workspace / "input-0")
+            run.assert_not_called()
+
+    def test_incrementals_can_recover_on_filesystems_without_hard_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            inputs = [workspace / "input-0", workspace / "input-1"]
+            engine = native.NativeBackups(Mock(), workspace)
+            with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "unsupported")), patch.object(engine, "call") as run:
+                output = engine.recovery_directory("image", workspace, inputs)
+            self.assertEqual(output, workspace / "combined")
+            self.assertEqual(run.call_args.args[0][-6:], ["pg_combinebackup", "--copy", "--output",
+                                                          str(output), *map(str, inputs)])
 
 
 class NativeExtractionTests(unittest.TestCase):

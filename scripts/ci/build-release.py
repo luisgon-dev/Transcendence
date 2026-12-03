@@ -27,7 +27,8 @@ def build(revision, records, output):
     paths = [ROOT / "compose.yml", ROOT / "scripts/perf/seed-leaderboard.sql"]
     paths += sorted((ROOT / "scripts/e2e").glob("seed-*.sql"))
     paths += [ROOT / "config/monitoring/prometheus.yml", ROOT / "config/monitoring/grafana/dashboards/competitive-intelligence.json",
-              ROOT / "config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml"]
+              ROOT / "config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml",
+              ROOT / "config/monitoring/grafana/provisioning/alerting/deployment.yml"]
     paths += sorted((ROOT / "scripts/ops").glob("release_*.py"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.service"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.timer"))

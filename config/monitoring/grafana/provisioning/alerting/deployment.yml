@@ -133,7 +133,7 @@ groups:
       model:
         refId: B
         type: math
-        expression: $A > 129600
+        expression: $A > 302400
         intervalMs: 1000
         maxDataPoints: 43200
         datasource:
@@ -143,7 +143,7 @@ groups:
       severity: critical
     annotations:
       summary: Database backup stale
-      description: No verified off-host PostgreSQL backup has completed for 36 hours.
+      description: No verified off-host PostgreSQL backup has completed for 84 hours. Check the Monday, Wednesday and Friday incremental jobs and the monthly full backup.
     notification_settings:
       receiver: transcendence-discord
       group_by:

@@ -94,7 +94,6 @@ def retention(catalog, keep_full=2):
     full = sorted((r for r in catalog if snapshot_tag(r, "trn-kind:") == "full"),
                   key=lambda r: r["time"], reverse=True)
     preserved = {item["id"] for item in full[:keep_full]}
-    # A new full must not immediately discard the most recent daily recovery point.
     if catalog:
         preserved.add(roots[max(catalog, key=lambda r: r["time"])["id"]])
     return sorted(identifier for identifier in records if roots[identifier] not in preserved)
@@ -135,8 +134,6 @@ class NativeBackups:
                          input=("SET statement_timeout='10s';\n" + query + "\n").encode()).decode().strip()
 
     def prepare_source(self):
-        # Explicit full-baseline setup only. A daily incremental must never hide
-        # a gap in WAL summaries by starting an unexpected full scan.
         self.sql("ALTER SYSTEM SET summarize_wal = on;\n"
                  "ALTER SYSTEM SET wal_summary_keep_time = '14d';\nSELECT pg_reload_conf();")
         for _ in range(10):
@@ -294,7 +291,7 @@ class NativeBackups:
             raise ValueError("A native full baseline is required; refusing an unexpected full database scan")
         recent = setting("TRN_BACKUP_SKIP_RECENT_FULL_SECONDS", "21600", 0, 86400)
         if not full and snapshot_tag(parent, "trn-kind:") == "full" and time.time() - self.timestamp(parent) < recent:
-            print("A recent full baseline already protects this window; daily incremental deferred", flush=True)
+            print("A recent full baseline already protects this window; incremental deferred", flush=True)
             return None
         if shutil.disk_usage(self.state).free < int(source["bytes"]) + self.reserve:
             raise RuntimeError("Insufficient staging headroom for native backup worst case")

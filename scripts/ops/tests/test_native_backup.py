@@ -125,11 +125,44 @@ class RecoveryStartupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             engine = native.NativeBackups(Mock(), Path(temp))
             engine.api.command_timeout.return_value = 60
-            with patch.object(native.subprocess, "run", return_value=Mock(returncode=1)), \
-                 patch.object(engine, "call", return_value=b"false 137 true"), patch.object(native.time, "sleep") as sleep:
+            exited = Mock(returncode=0, stdout="false 137 true unhealthy")
+            with patch.object(native.subprocess, "run", return_value=exited), patch.object(native.time, "sleep") as sleep:
                 with self.assertRaisesRegex(RuntimeError, "exit 137, OOM true"):
                     engine.wait_for_recovery("test-recovery")
             sleep.assert_not_called()
+
+    def test_transient_inspection_failures_and_long_wal_replay_can_reach_readiness(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = native.NativeBackups(Mock(), Path(temp))
+            engine.api.command_timeout.return_value = 60
+            observations = [
+                native.subprocess.TimeoutExpired("docker inspect", 15),
+                Mock(returncode=1, stderr="Cannot connect to the Docker daemon: dial unix /run/docker.sock: no such file or directory"),
+                Mock(returncode=0, stdout="true 0 false unhealthy"),
+                Mock(returncode=0, stdout="true 0 false healthy")
+            ]
+            with patch.object(native.subprocess, "run", side_effect=observations) as inspect, patch.object(native.time, "sleep"):
+                engine.wait_for_recovery("test-recovery")
+            self.assertEqual(inspect.call_count, len(observations))
+
+    def test_unreachable_daemon_cannot_extend_the_restore_deadline(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        engine = native.NativeBackups(Mock(), Path(temp.name))
+        engine.api.command_timeout.return_value = 10
+        with patch.object(native.time, "monotonic", side_effect=[0, 0, 10, 10]), patch.object(native.time, "sleep"), \
+             patch.object(native.subprocess, "run", side_effect=native.subprocess.TimeoutExpired("docker inspect", 10)) as inspect:
+            with self.assertRaisesRegex(RuntimeError, "exceeded"):
+                engine.wait_for_recovery("recovery")
+        self.assertEqual(inspect.call_args.kwargs["timeout"], 10)
+
+    def test_missing_container_fails_before_the_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = native.NativeBackups(Mock(), Path(temp))
+            engine.api.command_timeout.return_value = 60
+            with patch.object(native.subprocess, "run", return_value=Mock(returncode=1, stderr="No such object: recovery")):
+                with self.assertRaisesRegex(RuntimeError, "disappeared"):
+                    engine.wait_for_recovery("recovery")
 
 
 class RecoveryDirectoryTests(unittest.TestCase):

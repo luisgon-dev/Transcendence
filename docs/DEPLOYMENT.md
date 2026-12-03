@@ -502,7 +502,10 @@ directories. Filesystems without hard-link support use copies. Each input and th
 database are verified before PostgreSQL starts. The encrypted repository remains the source
 for future drills. The network-isolated recovery server uses 128 MiB of shared buffers within its
 2 GiB container limit. WAL replay can run until the configured backup command timeout. A
-PostgreSQL process that exits before readiness fails the drill immediately.
+PostgreSQL process that exits before readiness fails the drill immediately. Docker checks the
+local PostgreSQL socket inside the recovery container. Temporary inspection failures and
+unsuccessful socket probes allow WAL replay to continue until the deadline. Once healthy, the
+read-only application verification uses the configured backup command timeout.
 
 ### Recovery evidence collection
 

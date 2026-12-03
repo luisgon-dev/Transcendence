@@ -297,7 +297,8 @@ systemctl start transcendence-backup-full.service
 systemctl enable --now transcendence-backup.timer transcendence-backup-full.timer
 ```
 
-For a schedule update on an existing host, install the timer from the reviewed revision and reload systemd.
+For a schedule update on an existing host, run these commands from the extracted signed release.
+Apply the matching backup alert from the same release using the monitoring provisioning procedure below.
 
 ```bash
 install -m 0644 scripts/ops/transcendence-backup.timer /etc/systemd/system/transcendence-backup.timer

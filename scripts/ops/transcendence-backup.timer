@@ -1,8 +1,8 @@
 [Unit]
-Description=Daily Transcendence database backup
+Description=Transcendence incremental database backup
 
 [Timer]
-OnCalendar=*-*-* 03:00:00 America/Los_Angeles
+OnCalendar=Mon,Wed,Fri *-*-* 03:00:00 America/Los_Angeles
 RandomizedDelaySec=20min
 Persistent=true
 

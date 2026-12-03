@@ -237,7 +237,7 @@ does not provide host or database failover; that requires additional hosts.
 ## Backups and restore drills
 
 Use PostgreSQL 18's native changed-block backups with the existing encrypted restic NAS repository.
-The regular policy is a monthly physical full baseline and daily incrementals. Full restore tests
+The regular policy is a monthly physical full baseline and Monday, Wednesday and Friday incrementals. Full restore tests
 are manual after significant backup/database changes or at quarterly review, preferably off-host.
 The optional quarterly timer is for a recovery machine; leave it disabled on the serving host.
 A physical restore preserves indexes rather than rebuilding hundreds of millions of rows.
@@ -265,7 +265,7 @@ installation must permit that local backup connection. Only default tablespaces 
 supported; another layout fails preflight rather than producing an incomplete backup.
 
 `backup-native-full` explicitly enables `summarize_wal` and retains fourteen days of WAL summaries
-with a PostgreSQL reload. A daily incremental never silently falls back to a full scan if a parent,
+with a PostgreSQL reload. An incremental never silently falls back to a full scan if a parent,
 summary range, compatible image or checksum setting is unavailable. Take an explicit new full
 baseline after a PostgreSQL image/checksum change or a gap longer than summary retention.
 
@@ -294,12 +294,21 @@ systemctl disable --now transcendence-restore-drill.timer
 # Explicitly run/schedule the first physical baseline in an off-peak window.
 # A logical dump cannot seed changed-block backups.
 systemctl start transcendence-backup-full.service
-# Enable only the daily changed-block and monthly-full schedules on this host.
 systemctl enable --now transcendence-backup.timer transcendence-backup-full.timer
 ```
 
-The monthly full runs on day 1 at 01:00 Pacific; daily incrementals run at 03:00 Pacific, with up to
-20 minutes of jitter. Daily work waits for an active full and skips a redundant incremental when
+For a schedule update on an existing host, install the timer from the reviewed revision and reload systemd.
+
+```bash
+install -m 0644 scripts/ops/transcendence-backup.timer /etc/systemd/system/transcendence-backup.timer
+systemctl daemon-reload
+systemctl restart transcendence-backup.timer
+systemctl list-timers transcendence-backup.timer
+```
+
+The monthly full runs on day 1 at 01:00 Pacific. Incrementals run on Mondays, Wednesdays and Fridays at
+03:00 Pacific. Both timers allow up to 20 minutes of jitter. The longest scheduled gap between incrementals
+is about 72 hours. A missed backup can extend the recovery gap. An incremental waits for an active full and skips capture when
 a full finished within six hours. Schedule a one-time off-peak baseline when adopting between
 monthly runs. Preserve an existing verified backup until that baseline passes. Set required mount
 assertions in site-specific drop-ins on both backup services when using a dedicated staging volume.
@@ -427,7 +436,7 @@ The release and backup services write textfile metrics into the existing
 `TRN_RELEASE_TEXTFILE_DIR` only if node-exporter mounts that same directory.
 Sync `config/monitoring/grafana/provisioning/alerting/deployment.yml` using the
 existing monitoring runbook. It alerts on a rollout degraded for ten minutes,
-verification stale for twenty minutes, backup older than 36 hours, or restore
+verification stale for twenty minutes, backup older than 84 hours, or restore
 drill older than eight days. Optional services do not alert before their first
 successful metric; verify that first run manually during installation.
 

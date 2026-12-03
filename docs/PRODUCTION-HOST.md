@@ -18,7 +18,7 @@ checkpoint reconciliation before retiring a legacy scheduler.
 
 ## Backup policy
 
-Use daily PostgreSQL changed-block backups and a throttled monthly physical baseline in the
+Run PostgreSQL changed-block backups on Mondays, Wednesdays and Fridays at 03:00 Pacific. Keep the throttled monthly physical baseline in the
 existing encrypted NAS repository. Schedule the initial baseline off peak and preserve a verified
 fallback until it passes. Keep entire dependency chains during retention; a missing incremental
 parent must fail closed rather than trigger an unexpected full scan.

@@ -397,7 +397,7 @@ Optional blue-green web/API slots use unique DNS names and an explicitly install
 inner proxy. Traffic changes only after candidate verification, and failure restores
 the previous route and worker. A single deployment owner is required. Daily encrypted
 off-host backups use PostgreSQL 18 native changed-block backups: a monthly physical full baseline,
-daily incrementals referencing the preceding manifest, and dependency-aware retention of complete
+Monday, Wednesday and Friday incrementals referencing the preceding manifest, and dependency-aware retention of complete
 chains in the encrypted restic repository. The client reuses the pinned PostgreSQL image and its
 private network namespace, with CPU/memory/rate limits and idle I/O priority for its replication
 backends. Full recovery tests are manual/off-host after significant changes; an optional quarterly

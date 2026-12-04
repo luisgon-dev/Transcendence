@@ -1340,6 +1340,10 @@ For encrypted NAS recovery of application credentials, opt in with
 The file must have no group/other permissions and is included in each encrypted database snapshot;
 keep the restic password separately. The backup CI fixture verifies byte-for-byte recovery.
 
+Native backups keep a copy of each verified PostgreSQL tools image in the backup
+state directory under `source-images/`. The offline CI fixture also exercises
+Docker image eviction and reloads the matching tools from this directory.
+
 `TRUSTED_PROXY_NETWORK_1` defaults to loopback and can name the TLS proxy's exact
 private CIDR when it is outside the application Docker network.
 `FORWARDED_HEADER_LIMIT` defaults to 1 and accepts only 1 or 2; blue-green API

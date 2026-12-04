@@ -178,6 +178,12 @@ def main():
                     assert baseline['chain_length'] == 1 and baseline['summoners'] == 1
                     os.environ['TRN_RESTORE_ACCEPTANCE_SQL_FILE'] = str(acceptance)
                     observation = engine.restore(socket.gethostname(), second)
+                    common.run(['docker', 'image', 'rm', retention_tag])
+                    if subprocess.run(['docker', 'image', 'inspect', image], capture_output=True).returncode == 0:
+                        raise AssertionError('Source image eviction fixture still resolves the official reference')
+                    engine.ensure_source_image(latest)
+                    version = common.run(engine.tool(image, root, ['pg_basebackup', '--version']))
+                    assert b'PostgreSQL' in version
             finally:
                 if source_host is None:
                     os.environ.pop('DOCKER_HOST', None)

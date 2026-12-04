@@ -164,8 +164,31 @@ class NativeBackups:
         platform = child.get("platform") or {}
         info.update(image="postgres@" + running["Image"], image_manifest=child.get("digest"),
                     platform=f"{platform.get('os')}/{platform.get('architecture')}")
-        self.cached_image(info)
+        self.ensure_source_image(info)
         return info
+
+    def ensure_source_image(self, info):
+        index, _, _ = image_identity(info)
+        digest = index.removeprefix("sha256:")
+        directory = self.state / "source-images"
+        archive = directory / (digest + ".tar")
+        try:
+            reference = self.cached_image(info)
+        except RuntimeError:
+            if not archive.is_file():
+                raise
+            self.call(["docker", "image", "load", "--input", str(archive)])
+            self.cached_image(info)
+            return
+        if archive.is_file():
+            return
+        directory.mkdir(mode=0o700, exist_ok=True)
+        archive_tag = OFFICIAL + ":trn-backup-" + digest
+        self.call(["docker", "image", "tag", reference, archive_tag])
+        with tempfile.TemporaryDirectory(dir=directory) as staging:
+            temporary = Path(staging) / archive.name
+            self.call(["docker", "image", "save", "--output", str(temporary), archive_tag])
+            temporary.replace(archive)
 
     def cached_image(self, info, recovery=False):
         index, platform, child = image_identity(info)

@@ -480,11 +480,17 @@ depends on it. A registered official RepoDigest is required for backup creation;
 restore can instead use a locally imported content address only if the original
 index and exact recorded child still match. Restore never pulls or runs a tag.
 
-After verifying the immutable reference, give that exact index a local retention
-tag (for example, `transcendence-recovery/postgres:sha256-<full index hash>`)
-in each daemon. Default dangling-only image pruning keeps tagged images. Do not
-include retention tags in broad `docker image prune --all` or system cleanups;
-the local tag is protection and archive transport only, never a restore identity.
+On the backup host, the source preflight saves the verified index and platform
+under `/var/lib/transcendence-backup/source-images/<index hex>.tar` on first
+use. The archive has one digest-specific tag in the official repository. If
+Docker later loses the image, preflight loads that archive and checks the
+official repository, index and running platform manifest again. This also works
+when the server's original tag has moved to a newer build. Keep this directory
+private and outside Docker's data root. For first adoption on a host whose
+cache is already empty, pre-stage the running digest with
+`docker pull --platform linux/amd64 docker.io/library/postgres@sha256:<running index hex>`.
+Scheduled backups and restores acquire their images offline. The recovery host
+still needs its own verified portable archive for each retained snapshot chain.
 
 For a cold restore daemon adoption, preflight free space and stage the verified
 archive before changing the isolated daemon configuration. The new isolated

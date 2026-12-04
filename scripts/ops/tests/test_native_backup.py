@@ -66,6 +66,72 @@ class NativeImageTests(unittest.TestCase):
             ]), self.assertRaisesRegex(ValueError, "official OCI index"):
                 engine.cached_image(info, recovery=True)
 
+    def test_source_image_survives_eviction_without_repeated_exports(self):
+        info, official, root, child = self.fixture()
+        digest = self.index.removeprefix("sha256:")
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = native.NativeBackups(Mock(), tmp)
+            archive = Path(tmp) / "source-images" / (digest + ".tar")
+            archived_tag = native.OFFICIAL + ":trn-backup-" + digest
+            cached = True
+            commands = []
+
+            def docker(args):
+                nonlocal cached
+                commands.append(args[2])
+                if args[2] == "inspect":
+                    if not cached:
+                        raise RuntimeError("No such image")
+                    return json.dumps(child if "--platform" in args else root)
+                if args[2] == "tag":
+                    self.assertEqual(args[3:], [official, archived_tag])
+                elif args[2] == "save":
+                    self.assertEqual(args[-1], archived_tag)
+                    Path(args[4]).write_bytes(b"archive")
+                elif args[2] == "load":
+                    self.assertEqual(args[3:], ["--input", str(archive)])
+                    cached = True
+                else:
+                    self.fail(str(args))
+
+            with patch.object(engine, "call", side_effect=docker):
+                engine.ensure_source_image(info)
+                self.assertEqual(archive.read_bytes(), b"archive")
+                engine.ensure_source_image(info)
+                cached = False
+                engine.ensure_source_image(info)
+            self.assertEqual(commands, ["inspect", "inspect", "tag", "save", "inspect", "inspect",
+                                        "inspect", "load", "inspect", "inspect"])
+
+    def test_failed_source_export_leaves_no_partial_archive(self):
+        info, _, root, child = self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = native.NativeBackups(Mock(), tmp)
+
+            def interrupted(args):
+                if args[2] == "inspect":
+                    return json.dumps(child if "--platform" in args else root)
+                if args[2] == "save":
+                    Path(args[4]).write_bytes(b"incomplete")
+                    raise RuntimeError("export interrupted")
+
+            with patch.object(engine, "call", side_effect=interrupted), self.assertRaisesRegex(RuntimeError, "export interrupted"):
+                engine.ensure_source_image(info)
+            self.assertEqual(list((Path(tmp) / "source-images").iterdir()), [])
+
+    def test_reloaded_source_image_must_match_the_running_manifest(self):
+        info, _, root, child = self.fixture()
+        child["Descriptor"]["digest"] = self.index
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = native.NativeBackups(Mock(), tmp)
+            directory = Path(tmp) / "source-images"
+            directory.mkdir()
+            (directory / (self.index.removeprefix("sha256:") + ".tar")).touch()
+            with patch.object(engine, "call", side_effect=[
+                RuntimeError("No such image"), b"", json.dumps(root), json.dumps(child)
+            ]), self.assertRaisesRegex(ValueError, "official platform manifest"):
+                engine.ensure_source_image(info)
+
     def test_rejects_untrusted_references_and_unknown_legacy_indexes_without_docker(self):
         info, _, _, _ = self.fixture()
         for invalid in (dict(info, image="postgres:18.7-alpine"),

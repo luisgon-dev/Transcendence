@@ -518,6 +518,70 @@
               "grafana_folder"
             ]
           }
+        },
+        {
+          "uid": "trn-build-snapshot-stale",
+          "title": "Champion build snapshots stopped advancing",
+          "condition": "B",
+          "for": "1h",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "transcendence_champion_build_snapshot_rows{state=\"older\"} and ignoring(state) (transcendence_champion_build_snapshot_rows{state=\"within_twelve_hours\"} == 0)",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A >= 10",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Champion build snapshots stopped advancing",
+            "description": "Every retained snapshot on the active patch is older than twelve hours. Inspect the build snapshot worker and its last completed publication."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
         }
       ]
     }

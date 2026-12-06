@@ -37,6 +37,33 @@ SELECT 'transcendence_buildlab_scoped_backlog_sample_seconds{scope=' || scope ||
 UNION ALL
 SELECT 'transcendence_postgres_wal_bytes_total ' || wal_bytes FROM pg_stat_wal;
 
+WITH scoped AS (
+    SELECT s."ComputedAtUtc"
+    FROM "ChampionBuildSnapshots" s
+    WHERE s."Patch" = (SELECT "Version" FROM "Patches" WHERE "IsActive" ORDER BY "ReleaseDate" DESC, "Version" DESC LIMIT 1)
+)
+SELECT 'transcendence_champion_build_snapshot_rows{state="within_twelve_hours"} ' ||
+       count(*) FILTER (WHERE "ComputedAtUtc" >= now() - interval '12 hours') FROM scoped
+UNION ALL
+SELECT 'transcendence_champion_build_snapshot_rows{state="older"} ' ||
+       count(*) FILTER (WHERE "ComputedAtUtc" < now() - interval '12 hours') FROM scoped;
+
+SELECT to_regclass('public."ProPlayratePlayers"') IS NOT NULL AS player_projection_available
+\gset
+\if :player_projection_available
+WITH roster AS (
+    SELECT DISTINCT "Puuid" FROM "TrackedProSummoners"
+    WHERE "IsActive" AND ("IsPro" OR "IsHighEloOtp") AND trim("Puuid") <> ''
+), projection AS (
+    SELECT p."Counts" IS NOT NULL AS ready
+    FROM roster r LEFT JOIN "ProPlayratePlayers" p ON p."Puuid" = r."Puuid" AND p."Patch" =
+        (SELECT "Version" FROM "Patches" WHERE "IsActive" ORDER BY "ReleaseDate" DESC, "Version" DESC LIMIT 1)
+)
+SELECT 'transcendence_pro_playrate_roster_players{state="ready"} ' || count(*) FILTER (WHERE ready) FROM projection
+UNION ALL
+SELECT 'transcendence_pro_playrate_roster_players{state="pending"} ' || count(*) FILTER (WHERE NOT ready) FROM projection;
+\endif
+
 SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_stat_statements')
        AND 'pg_stat_statements' = ANY(string_to_array(replace(current_setting('shared_preload_libraries'), ' ', ''), ','))
        AS statement_stats_available

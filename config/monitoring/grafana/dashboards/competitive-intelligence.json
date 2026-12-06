@@ -1017,6 +1017,93 @@
         }
       ],
       "description": "Signed release recorded as current by the deployment controller."
+    },
+    {
+      "id": 24,
+      "title": "Pro play-rate PostgreSQL block reads",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 86
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (family) (increase(transcendence_pro_playrate_shared_blocks_read_total[1h]))",
+          "legendFormat": "{{family}} blocks",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (source) (increase(transcendence_pro_playrate_publications_total[1h]))",
+          "legendFormat": "{{source}} publications",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Shared blocks read by matching canonical and projection SQL in the last hour, including projection maintenance and bootstrap. Publication counts identify the active source."
+    },
+    {
+      "id": 25,
+      "title": "Pro play-rate read cost per publication",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 86
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(transcendence_pro_playrate_shared_blocks_read_total[24h])) / (sum(increase(transcendence_pro_playrate_publications_total[24h])) > 0)",
+          "legendFormat": "blocks/publication",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Compare equivalent traffic windows. Matching API requests contribute to the numerator. PostgreSQL shared-block reads can be served from the operating-system cache."
     }
   ]
 }

@@ -36,3 +36,37 @@ UNION ALL
 SELECT 'transcendence_buildlab_scoped_backlog_sample_seconds{scope=' || scope || '} ' || sampled_at FROM backlog
 UNION ALL
 SELECT 'transcendence_postgres_wal_bytes_total ' || wal_bytes FROM pg_stat_wal;
+
+SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_stat_statements')
+       AND 'pg_stat_statements' = ANY(string_to_array(replace(current_setting('shared_preload_libraries'), ' ', ''), ','))
+       AS statement_stats_available
+\gset
+\if :statement_stats_available
+\set ON_ERROR_STOP off
+WITH classified AS (
+    SELECT queryid, calls, shared_blks_read,
+           CASE
+               WHEN query LIKE '%"ProPlayratePlayers"%' OR query LIKE '%"ProPlayrateChanges"%' THEN 'projection'
+               WHEN query LIKE '%"MatchParticipants"%' AND query LIKE '%"Puuid"%' AND query LIKE '%GROUP BY%' THEN
+                   CASE WHEN query ILIKE '%count(DISTINCT%' THEN 'canonical'
+                        WHEN split_part(query, 'GROUP BY', 2) LIKE '%"Puuid"%'
+                             AND split_part(query, 'GROUP BY', 2) LIKE '%"TeamPosition"%' THEN 'projection'
+                   END
+           END AS family
+    FROM pg_stat_statements
+    WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND toplevel AND query NOT ILIKE '%pg_stat_statements%'
+      AND query ~* '^\s*(SELECT|WITH|UPDATE|INSERT|DELETE)\M'
+), totals AS (
+    SELECT family, queryid, sum(calls) AS calls, sum(shared_blks_read) AS blocks
+    FROM classified WHERE family IS NOT NULL GROUP BY family, queryid
+)
+SELECT 'transcendence_pro_playrate_' || metric || '_total{family="' || family ||
+       '",queryid="' || queryid || '"} ' || value
+FROM totals CROSS JOIN LATERAL (VALUES ('statement_calls', calls), ('shared_blocks_read', blocks)) counters(metric, value);
+\if :ERROR
+\echo transcendence_pro_playrate_statement_probe_failure 1
+\else
+\echo transcendence_pro_playrate_statement_probe_failure 0
+\endif
+\endif

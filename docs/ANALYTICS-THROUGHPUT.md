@@ -38,6 +38,10 @@ Existing `EnableRefreshCoachingFacts`, `EnableRefreshHistoricalAnalytics`, and `
 
 Monitor the [competitive intelligence dashboard](../config/monitoring/grafana/dashboards/competitive-intelligence.json). The mode-tagged committed match counters distinguish real work from a successful empty tick; mode success/progress timestamps distinguish fresh processing from archive/backfill. Use coaching frontier sweep completion and oldest ready priority age to recognize a stalled fresh lane. Read `transcendence_buildlab_backlog_matches` with `transcendence_buildlab_backlog_sample_unixtime_seconds` for an exact as-of measurement and `transcendence_analytics_pressure_deferred_total` for pressure reasons. Queue age, storage maintenance and foreground API p95 remain necessary context.
 
+### Admission, freshness and compaction
+
+`transcendence_buildlab_committed_matches_total` splits durable commits across the fresh, overlap, incremental and backfill cursors. `transcendence_buildlab_source_to_count_seconds_bucket` measures elapsed time from timeline success to commit for the three recent-source lanes. Read it alongside the age and coverage of pending samples. A short latency for completed matches alone cannot detect starvation. `transcendence_buildlab_journal_admission_total` counts blocked, retried and deferred admissions by incremental or backfill mode. `transcendence_buildlab_compaction_rows_total` distinguishes tail publication, merge and retired-cell cleanup, including relief inside refresh runs. Cleanup source rows count deletions.
+
 ## Acceptance and rollout
 
 * Existing foreground latency/load budgets must pass on the isolated seeded API. Validate live read-only profile, coaching, draft and historical endpoints; compare actual production traffic before and after adoption without generating sustained load on production.

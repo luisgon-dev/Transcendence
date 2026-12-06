@@ -6,16 +6,18 @@ using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 
-internal sealed class BuildLabJournalSaturatedException(string patch, int expectedRows, int appendedRows, bool oversizedSequence, int[] blockedChampions)
+internal sealed class BuildLabJournalSaturatedException(string patch, int expectedRows, int appendedRows, bool oversizedSequence, int[] blockedChampions, long[] publishedSequences)
     : Exception($"Build Lab journal capacity blocked patch {patch}: staged {expectedRows} rows but only {appendedRows} fit.")
 {
+    public int ExpectedRows { get; } = expectedRows;
     public int[] BlockedChampions { get; } = blockedChampions;
     public bool OversizedSequence { get; } = oversizedSequence;
+    public long[] PublishedSequences { get; } = publishedSequences;
 }
 
 internal static class BuildLabJournalStore
 {
-    private sealed record JournalAdmission(int AppendedRows, int LargestShard, int[] BlockedChampions);
+    private sealed record JournalAdmission(int AppendedRows, int LargestShard, int[] BlockedChampions, long[] PublishedSequences);
 
     private static readonly string[] ExpiredDeletionSql =
     [
@@ -82,6 +84,8 @@ internal static class BuildLabJournalStore
                 WHERE "BuildLabShardHeads"."PendingRows" + EXCLUDED."PendingRows" <= @maxRows
                   AND "BuildLabShardHeads"."PendingBatches" < @maxBatches
                 RETURNING "ChampionId", "LastSequence"
+            ), blocked AS MATERIALIZED (
+                SELECT "ChampionId" FROM shard_counts EXCEPT SELECT "ChampionId" FROM allocated
             ), written AS (
                 INSERT INTO "BuildLabJournalCells" (
                     "Patch", "ChampionId", "Sequence", "Role", "OpponentChampionId", "Region", "PrefixHash",
@@ -90,13 +94,17 @@ internal static class BuildLabJournalStore
                        s."PrefixHash", s."Family", s."Stage", s."ActionKey", s."GoldBucket", s."Games", s."Wins", s."TimingSecondsSum"
                 FROM pg_temp.build_lab_batch_stage s
                 JOIN allocated a ON a."ChampionId" = s."ChampionId"
+                WHERE NOT EXISTS (SELECT 1 FROM blocked)
                 ORDER BY s."ChampionId", s."Role", s."OpponentChampionId", s."Region", s."PrefixHash", s."Family", s."Stage",
                          s."ActionKey", s."GoldBucket"
                 RETURNING 1
             )
             SELECT (SELECT count(*)::integer FROM written) AS "AppendedRows",
                    (SELECT COALESCE(max(rows), 0) FROM shard_counts) AS "LargestShard",
-                   ARRAY(SELECT "ChampionId" FROM shard_counts EXCEPT SELECT "ChampionId" FROM allocated ORDER BY 1) AS "BlockedChampions"
+                   ARRAY(SELECT "ChampionId" FROM blocked ORDER BY 1) AS "BlockedChampions",
+                   ARRAY(SELECT COALESCE(h."PublishedSequence", 0) FROM blocked b
+                         LEFT JOIN "BuildLabShardHeads" h ON h."Patch" = @patch AND h."ChampionId" = b."ChampionId"
+                         ORDER BY b."ChampionId") AS "PublishedSequences"
             """, [
                 new NpgsqlParameter("patch", patch),
                 new NpgsqlParameter("maxRows", maxRows),
@@ -106,7 +114,7 @@ internal static class BuildLabJournalStore
         var result = admission.Single();
         if (result.AppendedRows != stagedRows)
             throw new BuildLabJournalSaturatedException(patch, stagedRows, result.AppendedRows,
-                result.LargestShard > maxSequenceRows, result.BlockedChampions);
+                result.LargestShard > maxSequenceRows, result.BlockedChampions, result.PublishedSequences);
     }
 
     public static async Task<bool> PruneExpiredPatchAsync(TranscendenceContext context, string patch, int batch, CancellationToken ct)

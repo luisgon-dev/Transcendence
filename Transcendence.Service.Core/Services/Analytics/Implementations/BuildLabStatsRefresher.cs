@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
@@ -12,6 +13,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Operations;
+using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.RiotApi;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -30,7 +32,9 @@ public sealed class BuildLabStatsRefresher(
     ILogger<BuildLabStatsRefresher> logger,
     IAnalyticsPressureGate? pressure = null,
     IStorageMaintenanceSliceGate? storageGate = null,
-    BuildLabJournalCompactor? compactor = null) : IBuildLabStatsRefresher
+    BuildLabJournalCompactor? compactor = null,
+    BuildLabTelemetry? telemetry = null,
+    IMemoryCache? capacityCache = null) : IBuildLabStatsRefresher
 {
     public const string AllRegions = "ALL";
     private const int RetentionBatchSize = 500;
@@ -38,6 +42,7 @@ public sealed class BuildLabStatsRefresher(
     private const int BacklogSampleMaxSeconds = 5;
     private const string BacklogMode = "Backlog";
     private const string OverlapMode = "Overlap";
+    private const string FreshMode = "Fresh";
     internal const string RetentionLocalSettingsSql = "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL lock_timeout = '1s'";
     internal const string DeleteExpiredStatsSql = """
         DELETE FROM "BuildLabOptionStats" AS target
@@ -83,6 +88,7 @@ public sealed class BuildLabStatsRefresher(
             return new BuildLabRefreshResult([], 0, 0, 0);
         }
 
+        var modeLabel = mode.ToString().ToLowerInvariant();
         var previousTimeout = context.Database.GetCommandTimeout();
         context.Database.SetCommandTimeout(Math.Clamp(options.CommandTimeoutSeconds, 30, 1800));
         try
@@ -105,7 +111,7 @@ public sealed class BuildLabStatsRefresher(
             var batchTimeoutDeferred = false;
             var storageDeferred = false;
             var attemptedCapacityRelief = false;
-            var capacityBlockedPatches = new HashSet<string>(StringComparer.Ordinal);
+            var capacityDeferred = false;
             string? pressureBlockedPatch = null;
             async Task<bool> CanContinueWithPressureAsync()
             {
@@ -118,9 +124,9 @@ public sealed class BuildLabStatsRefresher(
                 }
                 return true;
             }
-            async Task<bool> CanContinueAsync() =>
-                (retry == null || DateTime.UtcNow < retry.DeadlineUtc) &&
-                await HasRemainingBudgetAsync(started, initialWal, ct) && await CanContinueWithPressureAsync();
+            async Task<bool> HasSliceBudgetAsync() => (retry == null || DateTime.UtcNow < retry.DeadlineUtc) &&
+                await HasRemainingBudgetAsync(started, initialWal, ct);
+            async Task<bool> CanContinueAsync() => await HasSliceBudgetAsync() && await CanContinueWithPressureAsync();
 
             async Task<bool> CanReadPageAsync(string patch)
             {
@@ -134,7 +140,8 @@ public sealed class BuildLabStatsRefresher(
 
             async Task RunPagesAsync(string cursorMode, int pageBudget, int matchBudget)
             {
-                var pending = refreshed.Where(patch => !capacityBlockedPatches.Contains(patch)).ToList();
+                var patches = cursorMode == FreshMode ? refreshed.Take(1) : refreshed;
+                var pending = patches.ToList();
                 var discoveryPages = 0;
                 var countedAtStart = counted;
                 while (pending.Count > 0 && counted < budget && counted - countedAtStart < matchBudget && discoveryPages < pageBudget)
@@ -176,16 +183,19 @@ public sealed class BuildLabStatsRefresher(
                         }
                         catch (BuildLabJournalSaturatedException exception) when (context.Database.CurrentTransaction is null)
                         {
-                            if (!attemptedCapacityRelief && compactor != null && exception.BlockedChampions.Length > 0 &&
-                                await HasRemainingBudgetAsync(started, initialWal, ct))
+                            telemetry?.RecordAdmission(modeLabel, "blocked");
+                            if (!attemptedCapacityRelief && compactor != null && exception.BlockedChampions.Length > 0)
                             {
                                 attemptedCapacityRelief = true;
                                 try
                                 {
-                                    var champion = exception.BlockedChampions[0];
-                                    if (await compactor.RelieveBlockedShardAsync(patch, champion, ct) && exception.BlockedChampions.Length == 1)
+                                    var (attempted, published) = await RelieveBlockedShardsAsync(compactor, patch, exception.BlockedChampions,
+                                        pageBudget - discoveryPages, HasSliceBudgetAsync, ct);
+                                    discoveryPages += Math.Max(0, attempted - 1);
+                                    if (published == exception.BlockedChampions.Length)
                                     {
-                                        logger.LogInformation("Build Lab freed journal capacity for {Patch}/{ChampionId}. Retrying the rolled-back page.", patch, champion);
+                                        telemetry?.RecordAdmission(modeLabel, "retry");
+                                        logger.LogInformation("Build Lab freed journal capacity for {Patch} across {ChampionCount} shards.", patch, published);
                                         continue;
                                     }
                                 }
@@ -195,7 +205,8 @@ public sealed class BuildLabStatsRefresher(
                                     return;
                                 }
                             }
-                            capacityBlockedPatches.Add(patch);
+                            telemetry?.RecordAdmission(modeLabel, "deferred");
+                            capacityDeferred = true;
                             pending.Remove(patch);
                             logger.LogInformation("Build Lab deferred {Patch} until compaction frees capacity for champions {Champions}.", patch,
                                 string.Join(",", exception.BlockedChampions));
@@ -239,7 +250,17 @@ public sealed class BuildLabStatsRefresher(
                 }
             }
             if (mode == AnalyticsProjectionMode.Incremental)
-                await RunPagesAsync(OverlapMode, Math.Clamp(options.IncrementalOverlapPagesPerRun, 1, 16), Math.Max(1, budget / 4));
+            {
+                var recentPages = Math.Clamp(options.IncrementalOverlapPagesPerRun, 1, 16);
+                var recentMatches = Math.Max(1, budget / 4);
+                if (options.CapacityAwareScheduling && recentPages > 1 && recentMatches > 1)
+                {
+                    var freshPages = recentPages / 2;
+                    await RunPagesAsync(FreshMode, freshPages, recentMatches / 2);
+                    recentPages -= freshPages;
+                }
+                await RunPagesAsync(OverlapMode, recentPages, recentMatches - counted);
+            }
             await RunPagesAsync(mode.ToString(), retry == null ? Math.Clamp(options.MaxDiscoveryPagesPerRun, 1, 200) : 1, budget - counted);
 
             // An over-budget or unpriceable opening buy is dropped, not counted; a sudden rise here is
@@ -249,7 +270,7 @@ public sealed class BuildLabStatsRefresher(
                     "Build Lab rejected opening buys this run: {Rejections}.",
                     string.Join(", ", rejected.Select(pair => $"{pair.Key}={pair.Value}")));
 
-            storageDeferred |= capacityBlockedPatches.Count > 0;
+            storageDeferred |= capacityDeferred;
             if (retry != null)
                 return new BuildLabRefreshResult(refreshed, counted, rowsWritten, 0,
                     PressureDeferred: pressureDeferred, BatchTimeoutDeferred: batchTimeoutDeferred, StorageDeferred: storageDeferred);
@@ -297,6 +318,26 @@ public sealed class BuildLabStatsRefresher(
         {
             context.Database.SetCommandTimeout(previousTimeout);
         }
+    }
+
+    private async Task<(int Attempted, int Published)> RelieveBlockedShardsAsync(BuildLabJournalCompactor journalCompactor, string patch,
+        int[] champions, int remainingPages, Func<Task<bool>> hasBudget, CancellationToken ct)
+    {
+        var limit = options.CapacityAwareScheduling
+            ? Math.Min(remainingPages, Math.Clamp(options.JournalCompactionMaxShardsPerRun, 1, 256))
+            : 1;
+        var attempted = 0;
+        var published = 0;
+        foreach (var champion in champions.Take(limit))
+        {
+            if (!await hasBudget() || attempted > 0 && pressure != null &&
+                !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
+                break;
+            attempted++;
+            if (await journalCompactor.RelieveBlockedShardAsync(patch, champion, ct))
+                published++;
+        }
+        return (attempted, published);
     }
 
     private async Task<BuildLabBackfillRetry> CaptureBackfillRetryAsync(string patch, int remainingMatches,
@@ -591,11 +632,17 @@ public sealed class BuildLabStatsRefresher(
         var lastSuccess = current.LastTimelineSuccessAtUtc ?? (overlap
             ? through.AddMinutes(-Math.Clamp(options.IncrementalOverlapMinutes, 1, 180))
             : now.AddHours(-Math.Clamp(options.IncrementalLookbackHours, 1, 168)));
+        var lastId = current.LastMatchId ?? Guid.Empty;
+        if (cursorMode == FreshMode && lastSuccess < now.AddMinutes(-5))
+        {
+            lastSuccess = now.AddMinutes(-5);
+            lastId = Guid.Empty;
+        }
         var page = incremental
             ? await context.Database.SqlQueryRaw<ScanCandidate>(IncrementalDiscoverySql,
                 new NpgsqlParameter("patch", patch),
                 new NpgsqlParameter("lastSuccess", lastSuccess),
-                new NpgsqlParameter("lastId", current.LastMatchId ?? Guid.Empty),
+                new NpgsqlParameter("lastId", lastId),
                 new NpgsqlParameter("through", through),
                 new NpgsqlParameter("pageSize", pageSize)).ToListAsync(ct)
             : await context.Database.SqlQueryRaw<ScanCandidate>(BackfillDiscoverySql,
@@ -633,6 +680,22 @@ public sealed class BuildLabStatsRefresher(
             current.LastCompletedSweepAtUtc = DateTime.UtcNow;
             current.SweepThroughUtc = null;
         }
+        var capacityKey = ("BuildLabBlockedPage", patch, cursorMode);
+        if (options.CapacityAwareScheduling && capacityCache != null &&
+            capacityCache.TryGetValue(capacityKey, out BlockedPage? blocked) && blocked != null &&
+            ids.SequenceEqual(blocked.MatchIds))
+        {
+            var champions = blocked.PublishedSequences.Keys.ToArray();
+            var heads = await context.Set<BuildLabShardHead>().AsNoTracking()
+                .Where(head => head.Patch == patch && champions.Contains(head.ChampionId))
+                .Select(head => new { head.ChampionId, head.PublishedSequence }).ToListAsync(ct);
+            var waiting = heads.Where(head => head.PublishedSequence == blocked.PublishedSequences[head.ChampionId])
+                .OrderBy(head => head.ChampionId).ToArray();
+            if (waiting.Length > 0)
+                throw new BuildLabJournalSaturatedException(patch, blocked.ExpectedRows, 0, false,
+                    waiting.Select(head => head.ChampionId).ToArray(), waiting.Select(head => head.PublishedSequence).ToArray());
+            capacityCache.Remove(capacityKey);
+        }
         List<Guid> claimed;
         var rows = 0;
         var batchRejections = new Dictionary<OpeningBuyRejection, int>();
@@ -669,6 +732,14 @@ public sealed class BuildLabStatsRefresher(
                 throw new AdaptiveJournalCapacity(ids.Count, minimum, exception);
             throw new InvalidOperationException("The Build Lab minimum batch cannot fit the journal compaction slice row limit.", exception);
         }
+        catch (BuildLabJournalSaturatedException exception) when (transaction != null && options.CapacityAwareScheduling &&
+            capacityCache != null && exception.BlockedChampions.Length > 0)
+        {
+            var watermarks = exception.BlockedChampions.Zip(exception.PublishedSequences).ToDictionary(pair => pair.First, pair => pair.Second);
+            capacityCache.Set(capacityKey, new BlockedPage(ids.ToArray(), exception.ExpectedRows, watermarks),
+                new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(3), Size = 1 });
+            throw;
+        }
         await context.Database.ExecuteSqlAsync($"""
             INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "LastMatchDate", "LastTimelineSuccessAtUtc",
                 "LastMatchId", "LastCompletedSweepAtUtc", "SweepThroughUtc", "SuggestedBatchSize", "LastBatchDurationMs", "LastBatchWalBytes")
@@ -686,7 +757,22 @@ public sealed class BuildLabStatsRefresher(
                 "LastBatchWalBytes" = EXCLUDED."LastBatchWalBytes"
             """, ct);
         if (transaction != null)
+        {
             await transaction.CommitAsync(ct);
+            if (telemetry != null && claimed.Count > 0)
+            {
+                var lane = cursorMode.ToLowerInvariant();
+                telemetry.RecordCommitted(lane, claimed.Count);
+                if (incremental)
+                {
+                    var committedAt = DateTime.UtcNow;
+                    var claimedIds = claimed.ToHashSet();
+                    foreach (var row in page.Take(consumed))
+                        if (row.TimelineSuccessAtUtc is { } success && claimedIds.Contains(row.MatchId))
+                            telemetry.RecordSourceToCount(lane, committedAt - success);
+                }
+            }
+        }
         foreach (var (rejection, count) in batchRejections)
             rejected[rejection] = rejected.GetValueOrDefault(rejection) + count;
         return new PageResult(claimed.Count, rows, exhausted);
@@ -1010,6 +1096,8 @@ public sealed class BuildLabStatsRefresher(
         public DateTime? TimelineSuccessAtUtc { get; set; }
         public bool Eligible { get; set; }
     }
+
+    private sealed record BlockedPage(Guid[] MatchIds, int ExpectedRows, Dictionary<int, long> PublishedSequences);
 
     private readonly record struct PageResult(int Matches, int Rows, bool Exhausted);
     private readonly record struct BacklogSample(long Count, DateTime? SampledAtUtc);

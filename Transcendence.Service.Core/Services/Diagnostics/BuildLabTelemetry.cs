@@ -15,6 +15,11 @@ public sealed class BuildLabTelemetry : IDisposable
     private static readonly string[] Results = ["success", "error", "skipped"];
 
     private readonly Meter meter = new(MeterName, "2.0.0");
+    private readonly Counter<long> eligibleTimelineArrivals;
+    private readonly Counter<long> committedMatches;
+    private readonly Counter<long> admissions;
+    private readonly Counter<long> compactionRows;
+    private readonly Histogram<double> sourceToCount;
     private readonly Counter<long> refreshRuns;
     private readonly Counter<long> matchesCounted;
     private readonly Counter<long> pressureRetryMatches;
@@ -26,6 +31,17 @@ public sealed class BuildLabTelemetry : IDisposable
 
     public BuildLabTelemetry()
     {
+        eligibleTimelineArrivals = meter.CreateCounter<long>("transcendence_buildlab_eligible_timeline_arrivals",
+            description: "Eligible detailed timelines committed by patch.");
+        committedMatches = meter.CreateCounter<long>("transcendence_buildlab_committed_matches",
+            description: "Matches committed by Build Lab discovery lane.");
+        admissions = meter.CreateCounter<long>("transcendence_buildlab_journal_admission",
+            description: "Journal admission events for rolled-back pages by mode and outcome.");
+        compactionRows = meter.CreateCounter<long>("transcendence_buildlab_compaction_rows",
+            description: "Source and written rows in committed Build Lab compaction slices.");
+        sourceToCount = meter.CreateHistogram<double>("transcendence_buildlab_source_to_count", "s",
+            "Seconds from timeline success to a committed Build Lab contribution in a recent discovery lane.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [1, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 86400] });
         refreshRuns = meter.CreateCounter<long>(
             "transcendence_buildlab_refresh_runs",
             description: "Build Lab stats refresh runs by result.");
@@ -53,10 +69,32 @@ public sealed class BuildLabTelemetry : IDisposable
             unit: "s",
             description: "Unix timestamp of the latest exact backlog sample; 0 before the first sample.");
 
+        foreach (var lane in new[] { "fresh", "overlap", "incremental", "backfill" })
+            RecordCommitted(lane, 0);
+        foreach (var operation in new[] { "tail", "merge", "cleanup" })
+            RecordCompaction(operation, 0, 0);
         foreach (var result in Results)
             refreshRuns.Add(0, new KeyValuePair<string, object?>("result", result));
         matchesCounted.Add(0);
         pressureRetryMatches.Add(0);
+    }
+
+    public void RecordEligibleTimelineArrival(string patch) =>
+        eligibleTimelineArrivals.Add(1, new KeyValuePair<string, object?>("patch", patch));
+
+    public void RecordCommitted(string lane, int matches) =>
+        committedMatches.Add(matches, new KeyValuePair<string, object?>("lane", lane));
+
+    public void RecordSourceToCount(string lane, TimeSpan latency) =>
+        sourceToCount.Record(Math.Max(0, latency.TotalSeconds), new KeyValuePair<string, object?>("lane", lane));
+
+    public void RecordAdmission(string mode, string result) =>
+        admissions.Add(1, new KeyValuePair<string, object?>("mode", mode), new KeyValuePair<string, object?>("result", result));
+
+    public void RecordCompaction(string operation, int sourceRows, int writtenRows)
+    {
+        compactionRows.Add(sourceRows, new KeyValuePair<string, object?>("operation", operation), new KeyValuePair<string, object?>("kind", "source"));
+        compactionRows.Add(writtenRows, new KeyValuePair<string, object?>("operation", operation), new KeyValuePair<string, object?>("kind", "written"));
     }
 
     public void RecordRun(string result) =>

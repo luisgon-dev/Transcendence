@@ -14,6 +14,7 @@ public sealed class BuildLabOptions
     public int MatchBatchSize { get; set; } = 25;
     public int BackfillMatchBatchSize { get; set; } = 100;
     public int BackfillInitialMatchBatchSize { get; set; } = 25;
+    public bool CapacityAwareScheduling { get; set; } = true;
     public bool RetryBackfillOnPressure { get; set; } = true;
     public int MinimumAdaptiveBatchSize { get; set; } = 10;
     public int TargetBatchSeconds { get; set; } = 15;

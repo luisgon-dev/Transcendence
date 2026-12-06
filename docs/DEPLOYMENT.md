@@ -172,6 +172,46 @@ configuration contain credentials and remain mode 0600 under a private directory
 Only owned retention tags/old slot containers are eligible for cleanup; there is
 no global image/volume prune.
 
+## Changing capacity switches on the accepted release
+
+Run the installed release controller as root on the production host. Source the same host settings
+used by the deployment service so the command shares its maintenance locks and public probes.
+
+```bash
+set -a
+. /etc/transcendence-release.conf
+set +a
+state=/var/lib/transcendence-release
+bundle=$(readlink -f "$state/current")
+python3 "$bundle/scripts/ops/release_deploy.py" capacity --bundle "$bundle" \
+  --set-capacity TRN_SPLIT_PROFILE_READS=false
+```
+
+Set the switch back to `true` to resume split reads. The command discovers the active slot,
+checks its release digest and readiness, and recreates only affected services. It verifies the
+complete effective container environment and both public release probes before recording the
+change in the application env file. Use `--env-file`, `--base-url`, `--api-url` and
+`--profile-path` when the installation uses values other than the production defaults.
+
+| Application setting | Accepted value | Recreated services |
+| --- | --- | --- |
+| `TRN_SPLIT_PROFILE_READS` | `true` or `false` | Active web |
+| `PRO_PLAYRATE_PROJECTION_ENABLED` | `true` or `false` | Worker and active API |
+| `BUILD_LAB_CAPACITY_AWARE_SCHEDULING` | `true` or `false` | Worker |
+| `CHAMPION_BUILD_PARTITION_ID`, `CHAMPION_BUILD_PARTITION_ROLE`, `CHAMPION_BUILD_PARTITION_MAX_ROWS` | Champion ID and lane such as `103` and `MIDDLE`, with a row cap of 1 through 20000. ID `0` disables this partition. | Worker |
+
+Repeat `--set-capacity` in one command to adopt related settings together. Set the role and
+champion ID together when first enabling a partition. Each success records the time, previous
+values and new values under `attempts/<release>/capacity-history/`. Those previous values can
+be supplied to the same command to reverse a successful change. The retained `deployed.json`,
+active `candidate.json` for blue-green and `/root/transcendence/.env` reflect the adopted values.
+
+A failed readiness or environment check restores the original slot configuration, containers and
+env file, then verifies the public revision. If interrupted, run
+`python3 "$bundle/scripts/ops/release_deploy.py" recover-capacity --bundle "$bundle"` with
+the same host settings and path overrides. Keep the private `capacity-transaction.json` in place
+until recovery succeeds. A pending capacity transaction blocks further promotions.
+
 ## Optional blue-green web/API routing
 
 Replacement deployment is the default. Blue-green requires explicit adoption of

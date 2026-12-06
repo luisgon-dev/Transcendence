@@ -905,7 +905,8 @@ def retain_releases(state, retain):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("apply", "stage", "status", "retry", "recover"))
+    parser.add_argument("action", choices=("apply", "stage", "status", "retry", "recover", "capacity", "recover-capacity"))
+    parser.add_argument("--set-capacity", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--state", type=Path, default=Path("/var/lib/transcendence-release"))
     parser.add_argument("--env-file", type=Path, default=Path("/root/transcendence/.env"))
@@ -942,6 +943,18 @@ def main():
 
 def apply_locked(args):
     engine = Engine(args.bundle, args.state, args.env_file)
+    capacity_transaction = args.state / "capacity-transaction.json"
+    if capacity_transaction.exists() and args.action != "recover-capacity":
+        raise RuntimeError("Recover the interrupted capacity change before deploying")
+    if args.action in ("capacity", "recover-capacity"):
+        from release_capacity import change_capacity
+        if list((args.state / "attempts").glob("release-*/transaction.json")):
+            raise RuntimeError("Recover the interrupted release before changing capacity switches")
+        with storage_maintenance() as acquired:
+            if not acquired:
+                raise RuntimeError("Storage maintenance is active. Retry the capacity change when it finishes.")
+            change_capacity(engine, args, write_json, wait_for_public)
+        return
     if args.action == "recover":
         engine.recover()
         return

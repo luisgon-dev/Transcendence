@@ -56,7 +56,26 @@ public sealed class HistoricalResearchStoreTests(PostgresIntegrationFixture fixt
         db.AddRange(live);
         await db.SaveChangesAsync();
         var publisher = new HistoricalResearchPublisher(db, writer, NullLogger<HistoricalResearchPublisher>.Instance);
+        await using (var competing = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString).Options))
+        await using (var held = await competing.Database.BeginTransactionAsync())
+        {
+            (await ClickHousePublicationBudget.TryAcquireAsync(competing, default)).Should().BeTrue();
+            await publisher.RunAsync(default);
+            (await db.Set<HistoricalResearchPublication>().AsNoTracking().SingleAsync(p => p.ChampionId == champion))
+                .PublishedRevision.Should().BeNull();
+        }
         await publisher.RunAsync(default);
+
+        const string activeParts = "SELECT DISTINCT _part FROM research.slices_v1 WHERE ChampionId=1000103 ORDER BY _part";
+        var beforeAudit = await writer.ExecuteAsync(activeParts, default);
+        beforeAudit.Should().NotBeNullOrWhiteSpace();
+        await db.Set<HistoricalResearchPublication>().Where(p => p.ChampionId == champion)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.CheckedAtUtc, DateTime.UtcNow.AddDays(-2)));
+        await publisher.RunAsync(default);
+        (await writer.ExecuteAsync(activeParts, default)).Should().Be(beforeAudit);
+        (await db.Set<HistoricalResearchPublication>().AsNoTracking().SingleAsync(p => p.ChampionId == champion))
+            .CheckedAtUtc.Should().BeAfter(DateTime.UtcNow.AddMinutes(-1));
 
         var dimensions = new ResearchDimensionReader(db, reader, NullLogger<ResearchDimensionReader>.Instance);
         var options = Options.Create(new HistoricalAnalyticsOptions { Enabled = true });

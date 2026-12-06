@@ -84,13 +84,6 @@ internal sealed class ChampionBuildPathBuilder
             : string.Join(",", sortedBuildItems);
     }
 
-    internal readonly record struct BuildPathParticipantInput(
-        Guid MatchGuid,
-        int ParticipantId,
-        bool Win,
-        int Spell1Id,
-        int Spell2Id);
-
     private readonly record struct BuildPurchaseRow(
         int PurchaseIndex,
         int ItemId,
@@ -122,60 +115,34 @@ internal sealed class ChampionBuildPathBuilder
     /// The fetches join against <paramref name="scopedParticipants"/> on (MatchId, ParticipantId) so
     /// only the queried champion's rows are read — not all 10 participants' rows per match.
     /// </summary>
-    internal async Task<BuildPathSections> ComputeBuildPathSectionsAsync(
-        IQueryable<MatchParticipant> scopedParticipants,
-        IReadOnlyList<BuildPathParticipantInput> participants,
-        CancellationToken ct)
+    internal async Task<BuildPathSections> ComputeBuildPathSectionsAsync(IReadOnlyList<ChampionBuildParticipant> participants,
+        ChampionBuildReadBudget? budget, CancellationToken ct)
     {
-        if (participants.Count == 0)
-            return BuildPathSections.Empty;
-
-        var purchaseRows = await scopedParticipants
-            .Join(
-                _context.MatchParticipantItemPurchases.AsNoTracking(),
-                mp => new { mp.MatchId, mp.ParticipantId },
-                p => new { p.MatchId, p.ParticipantId },
-                (mp, p) => new { p.MatchId, p.ParticipantId, p.PurchaseIndex, p.ItemId, p.TimestampMs, p.Category })
-            .ToListAsync(ct);
-
-        var skillRows = await scopedParticipants
-            .Join(
-                _context.MatchParticipantSkillOrders.AsNoTracking(),
-                mp => new { mp.MatchId, mp.ParticipantId },
-                s => new { s.MatchId, s.ParticipantId },
-                (mp, s) => new { s.MatchId, s.ParticipantId, s.FirstThree, s.MaxOrder })
-            .ToListAsync(ct);
-
-        if (purchaseRows.Count == 0 && skillRows.Count == 0)
-            return BuildPathSections.Empty;
-
-        var purchasesByParticipant = purchaseRows
-            .GroupBy(p => (p.MatchId, p.ParticipantId))
-            .ToDictionary(
-                g => g.Key,
-                g => (IReadOnlyList<BuildPurchaseRow>)g
-                    .OrderBy(x => x.PurchaseIndex)
-                    .Select(x => new BuildPurchaseRow(x.PurchaseIndex, x.ItemId, x.TimestampMs, x.Category))
-                    .ToList());
-
-        var skillByParticipant = skillRows
-            .GroupBy(s => (s.MatchId, s.ParticipantId))
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var samples = participants
-            .Select(p =>
+        var samples = new List<BuildPathSample>(participants.Count);
+        var hasTimeline = false;
+        foreach (var page in participants.Chunk(256))
+        {
+            var ids = page.Select(p => p.Id).ToArray();
+            var keys = _context.MatchParticipants.IgnoreQueryFilters().AsNoTracking().Where(mp => ids.Contains(mp.Id));
+            var purchases = await ChampionBuildReadBudget.ReadAsync(budget, token => keys.Join(
+                _context.MatchParticipantItemPurchases.IgnoreQueryFilters().AsNoTracking(),
+                p => new { p.MatchId, p.ParticipantId }, t => new { t.MatchId, t.ParticipantId },
+                (p, t) => new { p.Id, Purchase = new BuildPurchaseRow(t.PurchaseIndex, t.ItemId, t.TimestampMs, t.Category) })
+                .ToListAsync(token), ct);
+            var skills = await ChampionBuildReadBudget.ReadAsync(budget, token => keys.Join(
+                _context.MatchParticipantSkillOrders.IgnoreQueryFilters().AsNoTracking(),
+                p => new { p.MatchId, p.ParticipantId }, t => new { t.MatchId, t.ParticipantId },
+                (p, t) => new { p.Id, t.FirstThree, t.MaxOrder }).ToDictionaryAsync(x => x.Id, token), ct);
+            hasTimeline |= purchases.Count > 0 || skills.Count > 0;
+            var ordered = purchases.ToLookup(p => p.Id, p => p.Purchase);
+            foreach (var player in page)
             {
-                purchasesByParticipant.TryGetValue((p.MatchGuid, p.ParticipantId), out var purchases);
-                skillByParticipant.TryGetValue((p.MatchGuid, p.ParticipantId), out var skill);
-                return new BuildPathSample(
-                    p.Win,
-                    p.Spell1Id,
-                    p.Spell2Id,
-                    purchases ?? [],
-                    skill?.FirstThree,
-                    skill?.MaxOrder);
-            })
-            .ToList();
+                var skill = skills.GetValueOrDefault(player.Id);
+                samples.Add(new BuildPathSample(player.Win, player.SummonerSpell1Id, player.SummonerSpell2Id,
+                    ordered[player.Id].OrderBy(p => p.PurchaseIndex).ToList(), skill?.FirstThree, skill?.MaxOrder));
+            }
+        }
+        if (!hasTimeline) return BuildPathSections.Empty;
 
         return BuildBuildPathSections(samples);
     }

@@ -73,6 +73,7 @@ export function SummonerProfileClient({
   gameName,
   tagLine,
   initialLookup,
+  splitProfileReads = true,
   initialError,
   initialPage = 1,
   initialQueue = "ALL",
@@ -90,6 +91,7 @@ export function SummonerProfileClient({
   gameName: string;
   tagLine: string;
   initialLookup: SummonerLookupResponse | null;
+  splitProfileReads?: boolean;
   initialError: ApiErrorResponse | null;
   initialPage?: number;
   initialQueue?: string;
@@ -116,6 +118,7 @@ export function SummonerProfileClient({
     gameName,
     tagLine,
     initialLookup,
+    splitProfileReads,
     initialError
   });
   const lookupStatus = lookup.profile ? "lookup_succeeded"
@@ -237,6 +240,8 @@ export function SummonerProfileClient({
             <div className="order-2 min-w-0 xl:order-1">
               <ProfileSidebar
                 profile={lookup.profile}
+                splitProfileReads={splitProfileReads}
+                refreshRevision={lookup.refreshRevision}
                 championStatic={staticData.championStatic}
                 rankedEntries={rankedEntries}
                 unrankedQueues={unrankedQueues}

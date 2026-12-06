@@ -7,6 +7,8 @@ using Microsoft.Extensions.Configuration.Json;
 using Transcendence.Data;
 using Transcendence.Data.Extensions;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Cache;
 using Transcendence.Service.Core.Services.Database;
@@ -307,10 +309,6 @@ builder.Services.AddProjectSyndraRepositories();
 
 var host = builder.Build();
 
-// The Build Lab refresh job is the only consumer of BuildLabTelemetry, so nothing would construct the
-// lazily-resolved singleton before its first run and its series would be missing rather than zero.
-// Resolving it here creates the meter at startup, so a feature-off worker reports a defined 0.
-//
 // The MeterProvider is resolved FIRST. It is otherwise built when the host starts, after this line, and
 // a counter's seeding Add(0) made before any listener exists is simply dropped: on prod the gauges
 // (read by callback, later) exported and both counters were missing, so the error alert's increase()
@@ -344,6 +342,14 @@ if (builder.Configuration.GetValue("Analytics:ClickHouse:PublishOnce", false))
     using var scope = host.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<Transcendence.Service.Core.Services.Analytics.Historical.HistoricalResearchPublisher>()
         .RunAsync(CancellationToken.None);
+    var patch = builder.Configuration["Analytics:Compute:PublishOncePatch"];
+    if (!string.IsNullOrWhiteSpace(patch))
+    {
+        await scope.ServiceProvider.GetRequiredService<ProPlayrateProjection>().RefreshAsync(CancellationToken.None);
+        var snapshots = scope.ServiceProvider.GetRequiredService<IPrecomputedAnalyticsRefresher>();
+        await snapshots.RefreshBuildsAsync(patch, CancellationToken.None);
+        await snapshots.RefreshProSurfacesAsync(patch, CancellationToken.None);
+    }
     return;
 }
 

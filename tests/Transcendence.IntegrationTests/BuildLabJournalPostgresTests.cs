@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -202,6 +203,81 @@ public sealed partial class BuildLabRealPostgresTests
             segments[1].FromSequence.Should().Be(3);
             segments[1].ThroughSequence.Should().Be(3);
             (await verified.Set<BuildLabMergeWork>().AnyAsync(row => row.Patch == patch)).Should().BeFalse();
+        }
+        finally
+        {
+            await ClearJournalTestPatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task Journal_MultipleBlockedChampionsWaitForPublicationThenRetryTheWholePage()
+    {
+        var patch = await SeedPatchAsync(200);
+        var options = JournalOptions(batchSize: 1);
+        options.Value.MaxMatchesPerRun = 1;
+        options.Value.JournalMaxTailBatchesPerChampion = 1;
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        try
+        {
+            await SeedRosterAsync(patch, 0, 1);
+            await SeedRosterAsync(patch, 0, 1);
+            (await RefreshScopedAsync(options)).MatchesCounted.Should().Be(1);
+            Dictionary<int, int> original;
+            await using (var db = NewDb())
+            {
+                original = await BuildLabStorageReader.Cells(db).Where(row => row.Patch == patch)
+                    .GroupBy(row => row.ChampionId).Select(group => new { Champion = group.Key, Games = group.Sum(row => row.Games) })
+                    .ToDictionaryAsync(row => row.Champion, row => row.Games);
+                original.Count.Should().BeGreaterThan(1);
+                var blocked = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance, capacityCache: cache);
+                (await blocked.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).StorageDeferred.Should().BeTrue();
+            }
+            var readmission = new PublishObserver(_ => Task.CompletedTask, "WITH shard_counts AS MATERIALIZED");
+            await using (var db = NewDb(readmission))
+            {
+                var waiting = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance, capacityCache: cache);
+                (await waiting.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(0);
+                readmission.Calls.Should().Be(0);
+                (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(1);
+                var compactor = new BuildLabJournalCompactor(db, options, NullLogger<BuildLabJournalCompactor>.Instance);
+                var resumed = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance,
+                    compactor: compactor, capacityCache: cache);
+                (await resumed.RefreshAsync(AnalyticsProjectionMode.Backfill, CancellationToken.None)).MatchesCounted.Should().Be(1);
+                readmission.Calls.Should().Be(1);
+                (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch)).Should().Be(2);
+                var totals = await BuildLabStorageReader.Cells(db).Where(row => row.Patch == patch)
+                    .GroupBy(row => row.ChampionId).Select(group => new { Champion = group.Key, Games = group.Sum(row => row.Games) })
+                    .ToDictionaryAsync(row => row.Champion, row => row.Games);
+                totals.Should().BeEquivalentTo(original.ToDictionary(pair => pair.Key, pair => pair.Value * 2));
+            }
+        }
+        finally
+        {
+            await ClearJournalTestPatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    public async Task Incremental_CountsFreshArrivalsWhileAdvancingOlderWorkWithinTheSameBudget()
+    {
+        var patch = await SeedPatchAsync(200);
+        var options = JournalOptions(batchSize: 1);
+        options.Value.MaxMatchesPerRun = 8;
+        options.Value.MaxDiscoveryPagesPerRun = 1;
+        var now = DateTime.UtcNow;
+        try
+        {
+            await using var db = NewDb();
+            for (var index = 0; index < 12; index++)
+                AddGame(db, patch, true, Luden, 0, timelineSuccessAt: now.AddMinutes(-20 + index / 60.0));
+            var recent = AddGame(db, patch, true, Luden, 0, timelineSuccessAt: now.AddSeconds(-30)).Id;
+            await db.SaveChangesAsync();
+            var worker = new BuildLabStatsRefresher(db, options, NullLogger<BuildLabStatsRefresher>.Instance);
+            var result = await worker.RefreshAsync(AnalyticsProjectionMode.Incremental, CancellationToken.None);
+            result.MatchesCounted.Should().Be(3);
+            (await db.BuildLabProcessedMatches.AnyAsync(row => row.MatchId == recent)).Should().BeTrue();
+            (await db.BuildLabProcessedMatches.CountAsync(row => row.Patch == patch && row.MatchId != recent)).Should().Be(2);
         }
         finally
         {
@@ -429,7 +505,7 @@ public sealed partial class BuildLabRealPostgresTests
         }
     }
 
-    private sealed class PublishObserver(Func<CancellationToken, Task> action) : DbCommandInterceptor
+    private sealed class PublishObserver(Func<CancellationToken, Task> action, string statement = "INSERT INTO \"BuildLabPublishedCells\"") : DbCommandInterceptor
     {
         private int calls;
         public int Calls => Volatile.Read(ref calls);
@@ -437,10 +513,22 @@ public sealed partial class BuildLabRealPostgresTests
         public override async ValueTask<int> NonQueryExecutedAsync(
             DbCommand command, CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.StartsWith("INSERT INTO \"BuildLabPublishedCells\"", StringComparison.Ordinal) &&
-                Interlocked.CompareExchange(ref calls, 1, 0) == 0)
-                await action(cancellationToken);
+            await ObserveAsync(command, cancellationToken);
             return result;
+        }
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            await ObserveAsync(command, cancellationToken);
+            return result;
+        }
+
+        private async Task ObserveAsync(DbCommand command, CancellationToken ct)
+        {
+            if (command.CommandText.Contains(statement, StringComparison.Ordinal) &&
+                Interlocked.CompareExchange(ref calls, 1, 0) == 0)
+                await action(ct);
         }
     }
 

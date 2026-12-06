@@ -107,7 +107,7 @@ test.describe("request-correlated profile completion", () => {
         result: { profileUpdatedAtUtc: observedAtUtc, recentImportCompletedAtUtc: observedAtUtc }
       }) });
     });
-    await page.route("**/api/trn/public/lol/summoners/na/faker/NA1", (route) => route.fulfill({ json: {
+    await page.route("**/api/trn/public/lol/summoners/na/faker/NA1?includePlayedWith=false", (route) => route.fulfill({ json: {
       ...stored, profile: { ...stored.profile, summonerLevel: stored.profile.summonerLevel + ++profileReads }
     } }));
     await page.route("**/api/trn/public/lol/summoners/*/matches/recent?*", (route) => {

@@ -25,15 +25,21 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
     private readonly TranscendenceContext _context;
     private readonly ChampionAnalyticsComputeOptions _options;
     private readonly ILogger<ChampionBuildComputeService> _logger;
+    private readonly ChampionBuildPartition? _partition;
+    private readonly ChampionBuildReadBudget? _readBudget;
 
     public ChampionBuildComputeService(
         TranscendenceContext context,
         IOptions<ChampionAnalyticsComputeOptions> options,
-        ILogger<ChampionBuildComputeService> logger)
+        ILogger<ChampionBuildComputeService> logger,
+        ChampionBuildPartition? partition = null,
+        ChampionBuildReadBudget? readBudget = null)
     {
         _context = context;
         _options = options.Value;
         _logger = logger;
+        _partition = partition;
+        _readBudget = readBudget;
     }
 
     /// <summary>
@@ -81,9 +87,6 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         // Step 1: Get all match data for this champion/role/patch/tier with items and runes
         var baseQuery = _context.MatchParticipants
             .AsNoTracking()
-            .AsSplitQuery()
-            .Include(mp => mp.Items)
-            .Include(mp => mp.Runes)
             .Where(mp => mp.ChampionId == championId)
             .OnPatch(patch)
             .FromSuccessfulMatches()
@@ -100,22 +103,19 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         if (maxParticipants is { } limit)
             baseQuery = baseQuery.OrderBy(mp => mp.Id).Take(limit + 1);
 
-        var matchData = await baseQuery
-            .Select(mp => new
-            {
-                mp.Win,
-                MatchGuid = mp.Match.Id,
-                mp.ParticipantId,
-                mp.SummonerSpell1Id,
-                mp.SummonerSpell2Id,
-                Items = mp.Items.Select(i => i.ItemId).ToList(),
-                Runes = mp.Runes.Select(r => new StoredRuneSelection(
-                    r.RuneId,
-                    r.SelectionTree,
-                    r.SelectionIndex,
-                    r.StyleId)).ToList()
-            })
-            .ToListAsync(ct);
+        var published = _partition == null ? null : await _partition.ReadAsync(championId, effectiveRole, patch,
+            normalizedQueue, regionFilter, rankTierScope.Tiers, ct);
+        var matchData = published;
+        if (matchData == null)
+        {
+            var inputs = await ChampionBuildReadBudget.ReadAsync(_readBudget, token => baseQuery.Select(mp => new { mp.Id, mp.Win, mp.MatchId, mp.ParticipantId,
+                mp.SummonerSpell1Id, mp.SummonerSpell2Id }).ToListAsync(token), ct);
+            if (maxParticipants is { } cap && inputs.Count > cap) return null;
+            var (items, runes) = await ChampionBuildSelections.ReadAsync(_context, inputs.Select(p => p.Id), 256, ct, _readBudget);
+            matchData = inputs.Select(p => new ChampionBuildParticipant(p.Id, p.Win, p.MatchId, p.ParticipantId,
+                p.SummonerSpell1Id, p.SummonerSpell2Id, items[p.Id].ToList(), runes[p.Id].ToList())).ToList();
+        }
+        matchData.Sort((left, right) => left.Id.CompareTo(right.Id));
 
         if (maxParticipants is { } inputLimit && (matchData.Count == 0 || matchData.Count > inputLimit))
             return null;
@@ -129,7 +129,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
 
         var itemMetadataById = allItemIds.Count == 0
             ? new Dictionary<int, BuildItemMetadata>()
-            : await _context.ItemVersions
+            : await ChampionBuildReadBudget.ReadAsync(_readBudget, token => _context.ItemVersions
                 .AsNoTracking()
                 .Where(iv => iv.PatchVersion == patch && allItemIds.Contains(iv.ItemId))
                 .Select(iv => new
@@ -149,7 +149,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
                         iv.Tags,
                         iv.InStore,
                         iv.PriceTotal),
-                    ct);
+                    token), ct);
 
         var itemMetadataCoverage = allItemIds.Count == 0
             ? 1.0
@@ -206,11 +206,11 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
 
         // Step 3: Get rune metadata for style determination
         var allRuneIds = buildEligibleMatches.SelectMany(m => m.Runes.Select(r => r.RuneId)).Distinct().ToList();
-        var runeMetadata = await _context.RuneVersions
+        var runeMetadata = await ChampionBuildReadBudget.ReadAsync(_readBudget, token => _context.RuneVersions
             .AsNoTracking()
             .Where(rv => allRuneIds.Contains(rv.RuneId) && rv.PatchVersion == patch)
             .Select(rv => new { rv.RuneId, rv.RunePathId, rv.Slot })
-            .ToDictionaryAsync(rv => rv.RuneId, rv => new RuneSelectionMetadata(rv.RunePathId, rv.Slot), ct);
+            .ToDictionaryAsync(rv => rv.RuneId, rv => new RuneSelectionMetadata(rv.RunePathId, rv.Slot), token), ct);
 
         // Step 4: Group by build (items + runes as key)
         var effectiveBuildSampleSize = AnalyticsScopeMath.ResolveEffectiveSampleSize(MinBuildSampleSize, totalGames, floor: 2);
@@ -278,15 +278,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             totalGames > 0 ? (double)build.Games / totalGames : 0
         )).ToList();
 
-        // Sectioned, timing-aware build path (spells, skill order, starters, boots, ordered core
-        // with completion timing, and 4th/5th/6th situational) from the same participants' timeline data.
-        // baseQuery is reused so the timeline fetches join on (MatchId, ParticipantId) and read only
-        // this champion's purchase/skill rows, not all 10 participants per match.
-        var sections = await new ChampionBuildPathBuilder(_context).ComputeBuildPathSectionsAsync(
-            baseQuery,
-            matchData.Select(m => new ChampionBuildPathBuilder.BuildPathParticipantInput(
-                m.MatchGuid, m.ParticipantId, m.Win, m.SummonerSpell1Id, m.SummonerSpell2Id)).ToList(),
-            ct);
+        var sections = await new ChampionBuildPathBuilder(_context).ComputeBuildPathSectionsAsync(matchData, _readBudget, ct);
 
         return new ChampionBuildsResponse(
             championId,

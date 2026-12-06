@@ -73,3 +73,15 @@ excluded. These approximate counts are not unique-user analytics.
 Use lookup success/failure, multi-search and live-probe completion alongside return
 sessions to select future product work. Publish an observation window and sample
 size with any conclusion. Do not invent a usage-based priority before collecting it.
+
+## Ingestion capacity and delivery
+
+The competitive-intelligence dashboard measures three populations separately. Eligible arrivals count the first committed Build Lab timeline for a successful ranked solo match lasting at least five minutes. Commit counters follow the worker lane that inserted the match ledger entry. The exact backlog uses the active and two retained patches in the worker's persisted sample. Its daily net drain divides the fall in backlog by the elapsed time between same-scope samples. The target is 4,501 net matches per hour over 24 hours while sufficient backlog remains.
+
+The five-minute freshness check considers up to 256 of the newest successful timeline captures aged five to sixty minutes and selects eligible active-patch matches from that sample. The sample excludes recaptures of already-counted matches. The numerator includes contributions committed by the five-minute deadline. The dashboard includes the eligible and pending counts and the oldest pending age in the sample. Zero eligible matches leaves the ratio undefined. A patch rollover or a gap between backlog samples can also leave net drain undefined.
+
+Compare successful request p95 and volume for summoner lookup and champion profile with host I/O pressure, PostgreSQL WAL and ClickHouse merge activity over the same interval. Record the deployed revision and any runtime switch changes. Use the public analytical verifier and the signed staging checks to confirm correctness before attributing a speed change to a publication or a scheduling policy.
+
+With `pg_stat_statements` loaded, the sweep exports per-query cumulative shared reads and calls for canonical pro aggregation, compact totals and invalidation work. Compare daily read deltas per completed pro publication at comparable request volume. Keep bootstrap costs in the rollout window and also report steady state. If statement tracking is unavailable the cost panels have no samples.
+
+For active-patch champion builds, compare the number of published champion, role and rank snapshots newer than twelve hours with the number of older snapshots. The all-stale alert holds for an hour and requires at least ten retained rows. For pro play-rate, the tracked-player coverage panel reports complete and pending aggregates before cutover. The release checks also compare overlapping pro and high-elo memberships against fixed expected totals.

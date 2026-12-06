@@ -20,7 +20,7 @@ public class WorkerJobScheduleOptions
     // Matchups are incremental/resumable and must not wait behind the much longer build snapshot sweep.
     public string RefreshChampionMatchupsCron { get; set; } = "*/5 * * * *";
     // Full serialized build responses are expensive and atomically replaced; refresh them less often.
-    public string RefreshChampionBuildSnapshotsCron { get; set; } = "10 */6 * * *";
+    public string RefreshChampionBuildSnapshotsCron { get; set; } = "* * * * *";
     public string RefreshRequestedChampionSectionsCron { get; set; } = "* * * * *";
     // Lightweight roster-backed snapshots run independently so a heavy matchup timeout cannot stale pro surfaces.
     public string RefreshProAnalyticsCron { get; set; } = "20 * * * *";

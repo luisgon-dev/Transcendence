@@ -165,6 +165,7 @@ builder.Services.AddSwaggerGen(options =>
     options.OperationFilter<AuthPolicyOperationFilter>();
     options.DocumentFilter<SecurityReferenceDocumentFilter>();
     options.OperationFilter<ProblemDetailsContentTypeOperationFilter>();
+    options.OperationFilter<DeclaredResponseDescriptions>();
 });
 
 // Infrastructure: DbContext, HTTP, domain services, repositories.

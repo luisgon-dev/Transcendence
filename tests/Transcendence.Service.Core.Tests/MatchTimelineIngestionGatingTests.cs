@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Text.Json;
 using FluentAssertions;
@@ -13,6 +14,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Coaching;
+using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -130,6 +132,69 @@ public class MatchTimelineIngestionGatingTests
             .OrderBy(mark => mark)
             .ToListAsync();
         marks.Should().Equal(1, 2, 3, 4, 5, 6, 15);
+    }
+
+    [Fact]
+    public async Task CoachingRecaptureCountsTheEligibleTimelineOnce()
+    {
+        await using var harness = await BuildLabHarness.CreateAsync();
+        var match = await SeedMatchAsync(harness.Db);
+        using var stub = new RiotApiServiceHttpTests.RiotApiStub { Response = (HttpStatusCode.OK, BuildTimelineJson(match)) };
+        using var listener = new MeterListener();
+        long arrivals = 0;
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == BuildLabTelemetry.MeterName && instrument.Name == "transcendence_buildlab_eligible_timeline_arrivals")
+                meterListener.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "patch" && Equals(tag.Value, match.Patch))
+                    Interlocked.Add(ref arrivals, value);
+        });
+        listener.Start();
+        using var telemetry = new BuildLabTelemetry();
+
+        await BuildJob(harness.Db, stub, true, telemetry: telemetry).IngestMatchTimelineAsync(match.MatchId);
+        await BuildJob(harness.Db, stub, true, coachingEnabled: true, telemetry: telemetry).IngestMatchTimelineAsync(match.MatchId);
+
+        arrivals.Should().Be(1);
+        (await harness.Db.Set<CoachingTimelinePayload>().CountAsync()).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, MatchTimelineFetchStatus.Success, 0)]
+    [InlineData(HttpStatusCode.TooManyRequests, MatchTimelineFetchStatus.PermanentlyFailed, 4)]
+    public async Task LateRiotFailurePreservesConcurrentCompletion(HttpStatusCode response,
+        MatchTimelineFetchStatus status, int retries)
+    {
+        await using var harness = await BuildLabHarness.CreateAsync();
+        var match = await SeedMatchAsync(harness.Db);
+        using var stub = new RiotApiServiceHttpTests.RiotApiStub { Response = (response, null), RetryAfterSeconds = 1 };
+        var rateGate = new Mock<IRiotRateGate>();
+        rateGate.Setup(g => g.AcquireAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(async () =>
+        {
+            await using var writer = harness.NewContext();
+            var state = await writer.MatchTimelineFetchStates.SingleAsync(s => s.MatchId == match.Id);
+            state.Status = status;
+            state.RetryCount = retries;
+            if (status == MatchTimelineFetchStatus.Success)
+            {
+                state.SchemaVersion = MatchTimelineIngestionJob.CurrentTimelineSchemaVersion;
+                state.LastSuccessAtUtc = DateTime.UtcNow;
+            }
+            await writer.SaveChangesAsync();
+            return true;
+        });
+
+        await BuildJob(harness.Db, stub, true, competingGate: rateGate.Object).IngestMatchTimelineAsync(match.MatchId);
+
+        await using var assertions = harness.NewContext();
+        var committed = await assertions.MatchTimelineFetchStates.SingleAsync();
+        committed.Status.Should().Be(status);
+        committed.RetryCount.Should().Be(retries);
+        committed.LastError.Should().BeNull();
     }
 
     [Fact]
@@ -304,7 +369,9 @@ public class MatchTimelineIngestionGatingTests
         TranscendenceContext db,
         RiotApiServiceHttpTests.RiotApiStub stub,
         bool buildLabEnabled,
-        bool coachingEnabled = false)
+        bool coachingEnabled = false,
+        BuildLabTelemetry? telemetry = null,
+        IRiotRateGate? competingGate = null)
     {
         var rateGate = new Mock<IRiotRateGate>();
         rateGate.Setup(gate => gate.AcquireAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -314,10 +381,10 @@ public class MatchTimelineIngestionGatingTests
             db,
             stub.BuildContext(),
             Mock.Of<IBackgroundJobClient>(),
-            rateGate.Object,
+            competingGate ?? rateGate.Object,
             Options.Create(new TimelineIngestionOptions { MinuteMark = 15, FrameIntervalMinutes = 2, CaptureCoachingTimeline = coachingEnabled }),
             Options.Create(new BuildLabOptions { Enabled = buildLabEnabled }),
-            NullLogger<MatchTimelineIngestionJob>.Instance);
+            NullLogger<MatchTimelineIngestionJob>.Instance, telemetry);
     }
 
     private static async Task<DataMatch> SeedMatchAsync(TranscendenceContext db)

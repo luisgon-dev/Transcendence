@@ -151,6 +151,7 @@ services:
       TRN_BACKEND_BASE_URL: http://webapi:8080
       TRN_BACKEND_API_KEY: ${WEB_TRN_BACKEND_API_KEY}
       TRN_FEATURE_BUILD_LAB: ${TRN_FEATURE_BUILD_LAB:-false}
+      TRN_SPLIT_PROFILE_READS: ${TRN_SPLIT_PROFILE_READS:-true}
       TRN_FEATURE_CHAMPION_RECOMMENDATIONS: ${TRN_FEATURE_CHAMPION_RECOMMENDATIONS:-false}
       TRN_FEATURE_BUILD_REFERENCE_LINKS: ${TRN_FEATURE_BUILD_REFERENCE_LINKS:-false}
       # Safe is the production default. Set TRN_ERROR_VERBOSITY=verbose only for a short-lived
@@ -241,6 +242,7 @@ services:
       # without it, so the API would stay dark even while the worker counts.
       Analytics__BuildLab__Enabled: ${BUILD_LAB_ENABLED:-false}
       Analytics__ClickHouse__User: research_reader
+      Analytics__Compute__UseProPlayrateProjection: ${PRO_PLAYRATE_PROJECTION_ENABLED:-false}
       Analytics__ClickHouse__Password: ${CLICKHOUSE_READER_PASSWORD:-}
       <<: *app-env
     ports:
@@ -309,6 +311,7 @@ services:
       Jobs__TimelineIngestion__BackfillQueueSoftCap: ${TIMELINE_QUEUE_SOFT_CAP:-100}
       Jobs__TimelineIngestion__BackfillQueueHardCap: ${TIMELINE_QUEUE_HARD_CAP:-250}
       Analytics__BuildLab__UseContributionJournal: ${BUILD_LAB_USE_JOURNAL:-true}
+      Analytics__BuildLab__CapacityAwareScheduling: ${BUILD_LAB_CAPACITY_AWARE_SCHEDULING:-true}
       Analytics__BuildLab__RetryBackfillOnPressure: ${BUILD_LAB_RETRY_ON_PRESSURE:-true}
       Analytics__Historical__ColumnarEnabled: ${HISTORICAL_COLUMNAR_ENABLED:-true}
       Analytics__BuildLab__MatchBatchSize: ${BUILD_LAB_MATCH_BATCH_SIZE:-25}
@@ -321,6 +324,10 @@ services:
       # dropped value degrades silently to no alerting at all.
       Alerts__Webhook__Url: ${ALERTS_WEBHOOK_URL:-}
       Analytics__ClickHouse__User: research_publisher
+      Analytics__Compute__UseProPlayrateProjection: ${PRO_PLAYRATE_PROJECTION_ENABLED:-false}
+      Analytics__ClickHouse__BuildPartitionChampionId: ${CHAMPION_BUILD_PARTITION_ID:-0}
+      Analytics__ClickHouse__BuildPartitionRole: "${CHAMPION_BUILD_PARTITION_ROLE:-}"
+      Analytics__ClickHouse__BuildPartitionMaxRows: ${CHAMPION_BUILD_PARTITION_MAX_ROWS:-2500}
       Analytics__ClickHouse__Password: ${CLICKHOUSE_PUBLISHER_PASSWORD:-}
       <<: *app-env
     depends_on:

@@ -88,13 +88,13 @@ public class SummonersController(
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> GetByRiotId([FromRoute] string region, [FromRoute] string name,
-        [FromRoute] string tag, CancellationToken ct)
+        [FromRoute] string tag, CancellationToken ct, [FromQuery] bool includePlayedWith = true)
     {
         if (!PlatformRouteParser.TryParse(region, out var platform))
             return BadRequest($"Unsupported region '{region}'. Use a platform like NA1, EUW1, EUN1, KR, etc.");
 
         var lookupStarted = Stopwatch.GetTimestamp();
-        var profile = await summonerProfileService.GetProfileByRiotIdAsync(platform.ToString(), name, tag, ct);
+        var profile = await summonerProfileService.GetProfileByRiotIdAsync(platform.ToString(), name, tag, ct, includePlayedWith);
         if (profile is not null)
         {
             RecordLookup("ready", lookupStarted);
@@ -128,6 +128,13 @@ public class SummonersController(
             Message: "Summoner not found in store. Use the refresh endpoint to queue a background refresh.",
             Poll: pollUrl));
     }
+
+    [HttpGet("{summonerId:guid}/stats/played-with")]
+    [EnableRateLimiting("expensive-read")]
+    [ProducesResponseType(typeof(List<FrequentlyPlayedWithStat>), StatusCodes.Status200OK, Description = "")]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests, Description = "")]
+    public async Task<ActionResult<List<FrequentlyPlayedWithStat>>> GetFrequentPartners(Guid summonerId, CancellationToken ct)
+        => Ok(await summonerProfileService.GetFrequentPartnersAsync(summonerId, ct));
 
     private void RecordLookup(string outcome, long started)
     {

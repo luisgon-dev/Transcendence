@@ -60,10 +60,19 @@ def storage_maintenance():
 
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2) + "\n")
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(json.dumps(value, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def load_manifest(bundle):
@@ -170,35 +179,43 @@ def wait_for_public(base, revision, profile, timeout=90, route=None, api_url=Non
             time.sleep(3)
 
 
-def probe_competitive_intelligence(base):
-    def read(path, payload=None):
+def probe_competitive_intelligence(web_url, api_url):
+    def read(url, payload=None):
         headers = {"Cache-Control": "no-cache"}
         data = None
         if payload is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(payload).encode()
-        request = urllib.request.Request(base.rstrip("/") + path, headers=headers, data=data)
+        request = urllib.request.Request(url, headers=headers, data=data)
         with urllib.request.urlopen(request, timeout=30) as response:
             if response.status != 200:
                 raise RuntimeError("Competitive intelligence staging read failed")
             return json.loads(response.read(2 * 1024 * 1024))
 
-    prefix = "/api/trn/public/lol"
+    prefix = web_url.rstrip("/") + "/api/trn/public/lol"
     draft = read(prefix + "/draft/catalog?rankTier=EMERALD_PLUS&region=NA1&patch=99.1")
     if not draft.get("champions") or draft.get("catalogPatch") != "99.1":
         raise RuntimeError("Seeded draft catalog has no published champion evidence")
-    analysis = read("/api/trn/app/lol/draft/analyze", {
+    analysis = read(web_url.rstrip("/") + "/api/trn/app/lol/draft/analyze", {
         "role": "MIDDLE", "rankTier": "EMERALD_PLUS", "region": "NA1", "patch": "99.1",
         "allies": [{"championId": 89, "role": "UTILITY"}],
         "enemies": [{"championId": 238, "role": "MIDDLE"}], "bans": [], "championPool": [103]})
-    if not any(candidate.get("championId") == 103 and candidate.get("laneMatchup") for candidate in analysis.get("candidates", [])):
+    ahri = next((c for c in analysis.get("candidates", []) if c["championId"] == 103), {})
+    lane = ahri.get("laneMatchup") or {}
+    ally = next((a["observed"] for a in ahri.get("allySynergies", []) if a["partnerChampionId"] == 89), {})
+    observed = lane.get("observed") or {}
+    if (lane.get("partnerChampionId"), observed.get("games"), observed.get("wins"),
+            ally.get("games"), ally.get("wins")) != (238, 180, 135, 150, 110):
         raise RuntimeError("Seeded draft analysis did not return matchup evidence")
     builds = read(prefix + "/draft/build/103?role=MIDDLE&opponentChampionId=238&patch=99.1&region=NA1&rankTier=EMERALD_PLUS")
     lab = builds.get("buildLab") or {}
-    if not lab.get("available") or not any(stage.get("options") for stage in lab.get("stages", [])):
+    first_item = next((s for s in lab.get("stages", []) if s["family"] == "ITEM" and s["stage"] == 1), {})
+    item_counts = {o["actionKey"]: o["games"] for o in first_item.get("options", [])}
+    if not lab.get("available") or first_item.get("scope") != "MATCHUP" or item_counts != {"6655": 130, "3157": 90}:
         raise RuntimeError("Seeded draft build analysis did not return observed choices")
     history = read(prefix + "/analytics/history/103?role=MIDDLE&region=NA1&rankTier=GOLD&window=4")
-    if not any(point.get("patch") == "99.1" and point.get("games") == 50 for point in history.get("trend", [])):
+    cohorts = {p["patch"]: (p["games"], p["wins"], p["provenance"]["recentPreMatch"]) for p in history["trend"]}
+    if cohorts.get("99.1") != (50, 30, 50) or cohorts.get("99.0") != (40, 20, 40):
         raise RuntimeError("Seeded historical research did not return the expected cohort")
     lookup = read(prefix + "/summoners/na/Kronic/NA1")
     summoner = (lookup.get("profile") or {}).get("summonerId")
@@ -209,8 +226,20 @@ def probe_competitive_intelligence(base):
     if not games or coach.get("summonerId") != summoner:
         raise RuntimeError("Seeded coaching report did not return match facts")
     review = read(prefix + f"/summoners/{summoner}/coaching/matches/{games[0]['matchId']}")
-    if review.get("status") != "ready" or not review.get("frames"):
+    frame_times = [f["timestampMs"] for f in review.get("frames", [])]
+    if (review.get("status") != "ready" or review.get("game", {}).get("matchId") != games[0]["matchId"]
+            or review.get("eventCoverageComplete") is not False or frame_times != [0, 600000, 900000, 1500000, 1800000]):
         raise RuntimeError("Seeded coaching review did not return a captured timeline")
+    analytics = api_url.rstrip("/") + "/api/lol/analytics"
+    tier = read(analytics + "/tierlist?patch=99.1&rankTier=ALL&role=MIDDLE&includeLowSample=true")
+    ranks = [(r["championId"], r["rank"], r["grade"], r["games"]) for r in tier["entries"]]
+    if ranks != [(157, 1, "A", 800)] or tier["lowSampleCount"] != 0:
+        raise RuntimeError("Seeded tier board differs from the MIDDLE cohort")
+    for scope, players in (("pro", 2), ("highelo", 2), ("all", 3)):
+        board = read(analytics + f"/pro/champions?patch=99.1&region=NA1&scope={scope}")
+        rows = [(r["championId"], r["games"], r["wins"], r["uniquePlayers"]) for r in board["champions"]]
+        if rows != [(157, 20 * players, 10 * players, players)]:
+            raise RuntimeError(f"Seeded pro play-rate differs for {scope}")
 
 
 class Engine:
@@ -246,6 +275,24 @@ class Engine:
 
     def cid(self, component):
         return self.compose("ps", "-a", "-q", component).strip()
+
+    def participant_index_ready(self, migration):
+        sql = r'''SELECT to_regclass('public."__EFMigrationsHistory"') IS NOT NULL AS has_history \gset
+\if :has_history
+SELECT EXISTS (SELECT FROM public."__EFMigrationsHistory" WHERE "MigrationId" = :'migration')
+   AND EXISTS (SELECT FROM pg_catalog.pg_index
+               WHERE indexrelid = to_regclass('public."IX_MatchParticipants_Puuid"')
+                 AND indrelid = to_regclass('public."MatchParticipants"')
+                 AND indisready AND indisvalid AND indislive);
+\else
+SELECT false;
+\endif
+'''
+        client = 'exec psql -XqAt -v ON_ERROR_STOP=1 -v "migration=$1" -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"'
+        state = self.compose("exec", "-T", "postgres", "sh", "-c", client, "psql", migration, input=sql, timeout=30).strip()
+        if state not in ("t", "f"):
+            raise RuntimeError("Cannot determine participant index migration state")
+        return state == "t"
 
     def inspect(self, component):
         cid = self.cid(component)
@@ -373,17 +420,18 @@ class Engine:
         value["deployed"] = json.loads(current.read_text())["release"] if current.exists() else "legacy"
         write_json(self.state / "status.json", value)
         try:
-            self.export_metrics(phase, value["checkedAt"], current_verified)
+            self.export_metrics(phase, value["checkedAt"], value["deployed"], current_verified)
         except OSError:
             print("Release status saved; metrics exporter directory needs attention", flush=True)
         print(json.dumps(value), flush=True)
 
-    def export_metrics(self, phase, checked_at, current_verified=False):
+    def export_metrics(self, phase, checked_at, deployed, current_verified=False):
         directory = Path(os.environ.get("TRN_RELEASE_TEXTFILE_DIR", self.state / "textfile"))
         directory.mkdir(parents=True, exist_ok=True)
         directory.chmod(0o755)
         temporary = directory / "release.prom.tmp"
         temporary.write_text(
+            f'transcendence_deployed_release_info{{release={json.dumps(deployed)}}} 1\n'
             f'transcendence_release_healthy {int(phase == "healthy" or current_verified)}\n'
             f'transcendence_release_checked_timestamp_seconds {checked_at}\n'
             f'transcendence_release_quarantined {int(phase in ("quarantined", "failed", "rollback_failed"))}\n')
@@ -488,8 +536,12 @@ class Engine:
                 self.wait(["clickhouse"])
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "operational-logs-init")
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "web-cache-init")
+            index_migration = self.manifest.get("participantIndexMigration")
+            migration_timeout = 7500 if index_migration and not self.participant_index_ready(index_migration) else 900
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Database__AutoMigrate=true",
-                         "-e", "Database__MigrateOnly=true", "--name", self.migration_name, "service", timeout=900)
+                         "-e", "Database__MigrateOnly=true", "--name", self.migration_name, "service", timeout=migration_timeout)
+            if index_migration and not self.participant_index_ready(index_migration):
+                raise RuntimeError("The participant index migration did not leave a recorded migration and a valid index")
             self.status("deploying")
             changed = True
             if mode == "blue-green":
@@ -652,6 +704,7 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
         "JWT_ISSUER=release-stage", "JWT_AUDIENCE=release-stage", f"JWT_SIGNING_KEY={token}",
         "JWT_ACCESS_TOKEN_MINUTES=15", "AUTH_BOOTSTRAP_API_KEY=", f"WEB_TRN_BACKEND_API_KEY={token}",
         "TRN_PUBLIC_ORIGIN=http://127.0.0.1", "BUILD_LAB_ENABLED=true", "TRN_FEATURE_BUILD_LAB=true",
+        "PRO_PLAYRATE_PROJECTION_ENABLED=true", "CHAMPION_BUILD_PARTITION_ID=157", "CHAMPION_BUILD_PARTITION_ROLE=MIDDLE",
         "PGADMIN_EMAIL=", "PGADMIN_PASSWORD=")) + "\n")
     env.chmod(0o600)
     project = "trn-stage-" + secrets.token_hex(6)
@@ -705,19 +758,29 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
                       f"VALUES (gen_random_uuid(), 'release-stage', '{key_hash}', '{token[:8]}', false, now(), now() + interval '1 hour');")
         if not legacy_fixture and "clickhouse" in stores:
             engine.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Analytics__ClickHouse__PublishOnce=true",
-                           "service", timeout=120)
+                           "-e", "Analytics__Compute__PublishOncePatch=99.1", "-e", "Analytics__Pressure__Enabled=false",
+                           "service", timeout=300)
             canonical = engine.compose("exec", "-T", "postgres", "psql", "-qAt", "-U", "postgres", "-d", "release_stage",
                 "-c", 'SELECT count(*), sum("Games") FROM historical."ResearchStats" WHERE "ChampionId"=103 AND "Dimension">0 AND "Games">0').strip()
             published = engine.compose("exec", "-T", "clickhouse", "clickhouse-client", "--query",
                 "SELECT concat(toString(count()),'|',toString(sum(Games))) FROM research.slices_v1 WHERE ChampionId=103").strip()
             if canonical != published or published.startswith("0|"):
                 raise RuntimeError("Staged analytical publication differs from PostgreSQL")
+            players = engine.compose("exec", "-T", "postgres", "psql", "-qAt", "-U", "postgres", "-d", "release_stage",
+                "-c", """SELECT count(*) FROM "ProPlayratePlayers" WHERE "Patch"='99.1' AND "Counts" IS NOT NULL""").strip()
+            builds = engine.compose("exec", "-T", "clickhouse", "clickhouse-client", "--query",
+                "SELECT count(), uniqExact(Id), sum(toUInt8(Win)) FROM research.build_participants_v1 "
+                "WHERE ChampionId=157 AND Role='MIDDLE' AND Patch='99.1' FORMAT TSV").strip()
+            if players != "3" or builds != "800\t800\t400":
+                raise RuntimeError("Staged pro memberships or champion build partition differ from the seeded corpus")
         engine.compose("up", "-d", "--no-deps", "--no-build", "webapi", "web")
         engine.wait(["webapi", "web"])
         port = engine.compose("port", "web", "3000").strip().rsplit(":", 1)[1]
-        wait_for_public(f"http://127.0.0.1:{port}", engine.manifest["revision"], "/lol/summoners/na/faker-NA1", timeout)
+        web_url = f"http://127.0.0.1:{port}"
+        wait_for_public(web_url, engine.manifest["revision"], "/lol/summoners/na/faker-NA1", timeout)
         if not legacy_fixture:
-            probe_competitive_intelligence(f"http://127.0.0.1:{port}")
+            api_port = engine.compose("port", "webapi", "8080").strip().rsplit(":", 1)[1]
+            probe_competitive_intelligence(web_url, f"http://127.0.0.1:{api_port}")
         engine.attest_running(["webapi", "web"])
     except Exception:
         engine.diagnostics()
@@ -851,7 +914,8 @@ def retain_releases(state, retain):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("apply", "stage", "status", "retry", "recover"))
+    parser.add_argument("action", choices=("apply", "stage", "status", "retry", "recover", "capacity", "recover-capacity"))
+    parser.add_argument("--set-capacity", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--state", type=Path, default=Path("/var/lib/transcendence-release"))
     parser.add_argument("--env-file", type=Path, default=Path("/root/transcendence/.env"))
@@ -888,6 +952,18 @@ def main():
 
 def apply_locked(args):
     engine = Engine(args.bundle, args.state, args.env_file)
+    capacity_transaction = args.state / "capacity-transaction.json"
+    if capacity_transaction.exists() and args.action != "recover-capacity":
+        raise RuntimeError("Recover the interrupted capacity change before deploying")
+    if args.action in ("capacity", "recover-capacity"):
+        from release_capacity import change_capacity
+        if list((args.state / "attempts").glob("release-*/transaction.json")):
+            raise RuntimeError("Recover the interrupted release before changing capacity switches")
+        with storage_maintenance() as acquired:
+            if not acquired:
+                raise RuntimeError("Storage maintenance is active. Retry the capacity change when it finishes.")
+            change_capacity(engine, args, write_json, wait_for_public)
+        return
     if args.action == "recover":
         engine.recover()
         return

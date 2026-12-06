@@ -97,6 +97,38 @@ public sealed partial class BuildLabRealPostgresTests
 
     [Fact]
     [Trait("Category", "LiveReplay")]
+    public async Task Journal_MergesOverlappingProductionKeysAcrossBoundedPages()
+    {
+        var fixture = Environment.GetEnvironmentVariable("TRANSCENDENCE_BUILDLAB_LIVE_REPLAY_CSV")
+            ?? Path.Combine(AppContext.BaseDirectory, "Fixtures", "build-lab-16.23.csv");
+        var source = ReadLiveCells(fixture).Take(80).ToArray();
+        var patch = await SeedPatchAsync(200);
+        var options = JournalOptions();
+        options.Value.JournalCompactionMaxMergeRows = 16;
+        try
+        {
+            BuildLabCompactionResult? last = null;
+            for (var pass = 0; pass < 3; pass++)
+            {
+                await WriteLiveCellsAsync(patch, source, true, options.Value);
+                last = await DrainCompactionAsync(options, patch);
+            }
+            last!.MergePages.Should().BeGreaterThan(1);
+            last.SegmentsMerged.Should().BePositive();
+            await using var db = NewDb();
+            await AssertLiveCellsAsync(db, patch, source.Select(cell => cell with
+            {
+                Games = cell.Games * 3, Wins = cell.Wins * 3, TimingSecondsSum = cell.TimingSecondsSum * 3
+            }).ToArray());
+        }
+        finally
+        {
+            await ClearJournalTestPatchAsync(patch);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "LiveReplay")]
     public async Task Journal_FullChampionResumesAfterHardPressureAndOneSoftPressureSlice()
     {
         var cells = ReadLiveCells(Path.Combine(AppContext.BaseDirectory, "Fixtures", "build-lab-16.23.csv"));

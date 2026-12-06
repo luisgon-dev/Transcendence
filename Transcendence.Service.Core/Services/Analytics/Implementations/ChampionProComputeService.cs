@@ -20,13 +20,16 @@ public sealed class ChampionProComputeService : IChampionProComputeService
 {
     private readonly TranscendenceContext _context;
     private readonly ChampionAnalyticsComputeOptions _options;
+    private readonly ProPlayrateProjection? _projection;
 
     public ChampionProComputeService(
         TranscendenceContext context,
-        IOptions<ChampionAnalyticsComputeOptions> options)
+        IOptions<ChampionAnalyticsComputeOptions> options,
+        ProPlayrateProjection? projection = null)
     {
         _context = context;
         _options = options.Value;
+        _projection = projection;
     }
 
     public async Task<ChampionProBuildsResponse> ComputeProBuildsAsync(
@@ -79,9 +82,6 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         if (trackedPuuids.Count == 0)
             return new ChampionProBuildsResponse(championId, patch, normalizedRole, normalizedRegion, normalizedScope, [], [], []);
 
-        // Filter participants by summoner id, not the denormalized Puuid: MatchParticipants indexes
-        // SummonerId but not Puuid, so the Puuid test heap-fetched every row the champion ever had
-        // in this role (43K buffers for Ahri mid on prod, against 1.4K this way).
         var trackedSummonerIds = await _context.Summoners
             .AsNoTracking()
             .Where(summoner => trackedPuuids.Contains(summoner.Puuid))
@@ -377,6 +377,7 @@ public sealed class ChampionProComputeService : IChampionProComputeService
                 row.UniquePlayers))
             .OrderByDescending(c => c.Games)
             .ThenByDescending(c => c.WinRate)
+            .ThenBy(c => c.ChampionId)
             .ToList();
 
         return new ProChampionPlayrateResponse(patch, normalizedRegion, normalizedScope, champions);
@@ -473,6 +474,8 @@ public sealed class ChampionProComputeService : IChampionProComputeService
             }
         }
 
+        if (_projection != null && await _projection.ReadAsync(patch, ct) is { } players)
+            return ProPlayrateProjection.Aggregate(players, region, scope, patch);
         return await ComputeProChampionPlayrateAsync(region, scope, patch, ct);
     }
 }

@@ -135,7 +135,6 @@ public class AnalyticsRefreshJobIsolationTests
         var job = new RefreshChampionBuildSnapshotsJob(
             harness.Db,
             harness.Refresher.Object,
-            harness.Analytics.Object,
             NullLogger<RefreshChampionBuildSnapshotsJob>.Instance);
 
         await job.ExecuteAsync(CancellationToken.None);

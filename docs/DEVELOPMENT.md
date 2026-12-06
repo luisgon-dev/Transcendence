@@ -768,7 +768,9 @@ Environment variables Compose supplies:
 | Variable | Consumed by |
 | --- | --- |
 | `BUILD_LAB_ENABLED` | `Analytics__BuildLab__Enabled` on the **worker** (the refresh, timeline extras + the effective timeline schema version) *and* the **WebAPI** (serving — without it the API answers "not enabled" even while the worker counts) — one switch |
+| `BUILD_LAB_CAPACITY_AWARE_SCHEDULING` | Worker switch for the five-minute fresh lane, multi-champion capacity relief and early compaction priority. Defaults to `true`. Set to `false` to use the prior discovery and single-shard relief policy. |
 | `BUILD_LAB_RETRY_ON_PRESSURE` | Set to `false` on the worker to suppress new and pending pressure retries. Regular refreshes keep their normal schedule. |
+| `TRN_SPLIT_PROFILE_READS` | Web profile reads default to `true`. Set `false` and recreate the web container to serve full summoner and champion profile responses, including their embedded sections. |
 | `TRN_FEATURE_BUILD_LAB`, `TRN_FEATURE_CHAMPION_RECOMMENDATIONS`, `TRN_FEATURE_BUILD_REFERENCE_LINKS` | web; independently expose each consumer surface once the active patch has been counted |
 
 Compose also supplies `BUILD_LAB_MATCH_BATCH_SIZE`, `BUILD_LAB_MAX_MATCHES_PER_RUN`,
@@ -846,8 +848,7 @@ one-worker `analytics-batch` pool; response warming has a separate one-worker `a
   `pg_index.indisready` and `pg_index.indisvalid` for this index. The concurrent build still consumes
   I/O and WAL on the retained match table; measure source-page throughput and foreground latency
   after it finishes rather than treating DDL pressure as a steady-state analytics regression.
-- `refresh-champion-build-snapshots` atomically replaces serialized champion build responses
-  (`Jobs:Schedule:RefreshChampionBuildSnapshotsCron`, default `10 */6 * * *`).
+- `refresh-champion-build-snapshots` advances due scopes each minute on its existing Hangfire schedule. Each champion and role publishes all-region ALL and EMERALD_PLUS responses in one transaction. Successful scopes become due again after six hours. A failed scope retains its prior responses and moves behind older work.
 - `refresh-build-resource-analytics` retains its independent schedule on `analytics-batch`.
 - `refresh-pro-analytics` retains its independent schedule on `analytics-warm`.
 - `refresh-requested-champion-sections` runs on `analytics-warm` every minute by default.
@@ -1430,3 +1431,29 @@ The one-shot command publishes one bounded pass from an already migrated Postgre
 ### Production-derived Build Lab replay
 
 The backend suite copies the versioned patch 16.23 aggregate fixture into the integration-test output. Use `dotnet test tests/Transcendence.IntegrationTests --filter Category=LiveReplay` with Docker running. The 425 rows were sampled from published champion 103 and 81 cells on December 2, 2026 UTC. They contain public gameplay aggregate dimensions and counts. The pressure replay uses production host full-I/O observations of 63.90%, 45.24% and 10.99% to cover hard, soft and normal conditions. The source-parity test also accepts an explicit `TRANSCENDENCE_BUILDLAB_LIVE_REPLAY_CSV` path. Missing input fails the test.
+
+### Verify public analytics against live data
+
+Run the bounded six-feature check for a published patch against the normal API. It checks tier ranks and low-sample filtering, pro cohort sizes and ordering, observed draft roles, historical rank provenance, build-stage scopes, and the coaching dashboard and captured timeline for the selected public profile.
+
+```sh
+python3 scripts/ops/release_analytics_checks.py --api https://api.kronic.one/api/lol --patch 16.23
+```
+
+For candidate/reference parity, point both instances at identical isolated source data and add `--reference-api http://127.0.0.1:8081/api/lol`. The command returns a nonzero exit code for different evidence or a failed invariant. Each feature reports its observation count and a digest. The CLI accepts `--profile REGION NAME TAG` and `--champion ID`. The independent seeded release probe checks expected counts, wins, cohort overlap, draft partners, build actions, tier ranks and coaching frame times.
+
+## Pro play-rate and champion-build rollout
+
+Set `PRO_PLAYRATE_PROJECTION_ENABLED=true` for the API and worker after migration. For the bounded ClickHouse canary, set `CHAMPION_BUILD_PARTITION_ID=98`, `CHAMPION_BUILD_PARTITION_ROLE=MIDDLE` and `CHAMPION_BUILD_PARTITION_MAX_ROWS=2500` on the worker. The defaults use canonical reads. The two switches are independent. A snapshot with more eligible rows than the configured limit uses canonical computation for that generation.
+
+Use the worker's normal migrate-only command to build `IX_MatchParticipants_Puuid` concurrently. The tables and index have separate EF migrations. The index migration receives a two-hour database command budget. Inspect `pg_stat_progress_create_index` for progress. If a build is interrupted, rerunning migrate-only detects an unrecorded index on the participant table, removes it concurrently and retries the index migration. The previously committed tables and their data survive. If the index becomes invalid after the migration is recorded, repair it with `REINDEX INDEX CONCURRENTLY public."IX_MatchParticipants_Puuid"` and confirm `pg_index.indisvalid` before promotion.
+
+The minutely historical publication job drains the transactional pro change inbox. Keep its schedule active while match writers are running. Bootstrap prepares up to 16 players per pass under normal pressure. Pressure, ingestion and maintenance windows affect the elapsed time. Compare deltas in PostgreSQL shared blocks, hits and WAL during both bootstrap and normal publication. Include source capture, inbox acknowledgement and player recomputation. Use `transcendence_pro_playrate_publications_total` grouped by `source` to count completed publications. Compare ClickHouse replacement and merge I/O separately.
+
+Switching the projection flag off or the champion ID back to zero restores canonical reads while retaining checkpoints. Before reactivating after a **binary rollback** to a writer that predates transactional change capture, pause projection reads and clear the cached counts with `UPDATE "ProPlayratePlayers" SET "Counts"=NULL WHERE "Counts" IS NOT NULL`. The worker then rebuilds from canonical participants. Champion build publication checks the actual canonical content hash at every scheduled refresh and replaces any stale generation.
+
+The data-platform integration test replays anonymized patch 16.23 production records from seven tracked accounts and 48 Shen middle games against PostgreSQL 18 and the pinned ClickHouse release. It covers roster and regional changes, the legacy ranked queue representation, early surrender eligibility, a corrected win, item replacement, overlapping membership, partition loss and an interrupted online index migration.
+
+The pro projection admits one indexed player rebuild per pass under soft pressure and defers rebuilding under hard pressure. It rebuilds up to 16 players per pass when the backfill gate admits normal work. All admissions share the storage maintenance lease.
+
+`Analytics:Precompute:BuildPairsPerRun` defaults to 8. `BuildMaxRunSeconds` allows 45 seconds to admit new scopes. `BuildRefreshMinutes` defaults to 360. Cohorts above `BuildLargePairGames` (2,500) may finish their current pair within `BuildLargePairMaxSeconds` (600). Individual large-cohort database reads still use the shared lease and database command timeout. Sustained pressure or an interrupted large pair can extend coverage beyond six hours. Use `BUILD_VOLUME_REPLAY_ROWS=68172` with the `CapturedRankedCohortMatchesBothStoresAcrossCorrections` integration test to exercise the largest cohort measured on patch 16.23.

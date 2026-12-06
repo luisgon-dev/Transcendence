@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 
+const splitProfileReads = process.env.TRN_SPLIT_PROFILE_READS !== "false";
 const earlier = "16.22";
 const active = "16.23";
 const now = "2026-11-19T06:30:06Z";
@@ -16,6 +17,8 @@ const championId = 51;
 let published = false;
 let buildsReady = false;
 const profileRequests = [];
+const sectionRequests = [];
+let releaseSections;
 const buildLabRequests = [];
 const runeDescription = "Takedowns restore 5% of your missing health and grant an additional 20 gold.";
 const buildLabCoverage = {
@@ -86,10 +89,14 @@ function fixture(url) {
       grade: data ? { ...grade(patch), rankScope: rankTier } : null,
       buildsState: patch === active && !buildsReady ? "Preparing" : "Ready",
       matchupsState: "Ready",
-      recommendation: buildsReady ? { available: true, coverage: buildLabCoverage } : null,
+      recommendation: !splitProfileReads && buildsReady ? { available: true, coverage: buildLabCoverage } : null,
       builds: { championId, role, rankTier, region, patch, queueFamily, builds: [], globalCoreItems: [] },
       matchups: { championId, role, rankTier, region, patch, queueFamily, counters: [], favorableMatchups: [], allMatchups: [] }
     };
+  }
+  if (url.pathname === "/api/lol/analytics/champions/51/profile/sections") {
+    sectionRequests.push(url.searchParams);
+    return { synergies: null, recommendation: buildsReady ? { available: true, coverage: buildLabCoverage } : null };
   }
   if (url.pathname === "/api/lol/analytics/build-lab/51") {
     buildLabRequests.push(new URLSearchParams(url.search));
@@ -118,8 +125,9 @@ async function boundServer(handler) {
   return server;
 }
 
-const backend = await boundServer((req, res) => {
+const backend = await boundServer(async (req, res) => {
   const response = fixture(new URL(req.url, "http://127.0.0.1"));
+  if (releaseSections && req.url.includes("/profile/sections?")) await releaseSections.promise;
   res.writeHead(response === undefined ? 404 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   res.end(JSON.stringify(response ?? {}));
 });
@@ -198,11 +206,11 @@ try {
   await filter.selectOption("");
   await expect(page.getByText("63.4%", { exact: true }).first()).toBeVisible();
   await expect(oldBanner).toHaveCount(0);
-  await expect(page.getByRole("status").getByText("Builds are being calculated for these filters.")).toBeVisible();
+  await expect(page.getByRole("status").getByText("Builds for these filters are still being calculated.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Matchups", exact: true })).toBeVisible();
   buildsReady = true;
   await page.getByRole("button", { name: "Check again", exact: true }).click();
-  await expect(page.getByText("There are not enough games for these filters yet.")).toBeVisible();
+  await expect(page.getByText("Too few games match these filters. Try changing the patch, rank, or region.")).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Tier List", exact: true }).first().click();
   await expect(page.locator("table").getByText("63.40%", { exact: true })).toBeVisible();
   await expect(page.getByText("This page is taking too long to load.", { exact: true })).toHaveCount(0);
@@ -211,7 +219,7 @@ try {
   await rank.click();
   await page.getByRole("option", { name: "Master+", exact: true }).click();
   await expect(page).toHaveURL(/rankTier=MASTER_PLUS/);
-  await page.getByRole("link", { name: "Bottom", exact: true }).click();
+  await page.getByRole("link", { name: "Bot", exact: true }).click();
   await expect(page).toHaveURL(/role=BOTTOM&rankTier=MASTER_PLUS/);
   await page.goBack();
   await expect(rank).toHaveText("Master+");
@@ -223,7 +231,21 @@ try {
   await allRankChampion.click();
   await expect(page).toHaveURL(/\/lol\/champions\/51\?[^#]*rankTier=all/);
 
-  await page.goto(`${origin}/lol/champions/51?role=UTILITY&region=NA1&patch=${active}`);
+  if (splitProfileReads) releaseSections = Promise.withResolvers();
+  await page.goto(`${origin}/lol/champions/51?role=UTILITY&region=NA1&patch=${active}`, { waitUntil: "commit" });
+  await expect(page.getByRole("heading", { name: "Matchups", exact: true })).toBeVisible();
+  if (splitProfileReads) {
+    await expect(page.getByRole("link", { name: "Explore in Build Lab" })).toHaveCount(0);
+    await expect.poll(() => sectionRequests.some(params => params.get("patch") === active &&
+      params.get("role") === "UTILITY" && params.get("region") === "NA1")).toBe(true);
+    assert(profileRequests.every(params => params.get("includeOptionalSections") === "false"));
+    releaseSections.resolve();
+    releaseSections = undefined;
+  } else {
+    assert(profileRequests.every(params => !params.has("includeOptionalSections")));
+    assert.equal(sectionRequests.length, 0);
+  }
+  await expect(page.getByRole("link", { name: "Explore in Build Lab" })).toBeVisible();
   await rank.click();
   await page.getByRole("option", { name: "Master+", exact: true }).click();
   await expect(page).toHaveURL(/rankTier=MASTER_PLUS/);
@@ -239,7 +261,7 @@ try {
   assert(buildLabRequests.some(params => params.get("role") === "UTILITY" && params.get("patch") === active && params.get("region") === "NA1"));
   await page.goto(`${origin}/lol/builds/51`);
   const buildRole = page.getByRole("combobox", { name: "Role", exact: true });
-  await expect(buildRole).toHaveText("Bottom");
+  await expect(buildRole).toHaveText("Bot");
   await buildRole.click();
   await page.getByRole("option", { name: "Jungle", exact: true }).click();
   await expect(page).toHaveURL(/role=JUNGLE/);

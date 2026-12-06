@@ -52,18 +52,22 @@ public class SummonerProfileServiceTests
         var cache = provider.GetRequiredService<HybridCache>();
         var service = new SummonerProfileService(repository.Object, stats.Object, history.Object, cache);
 
+        var compact = await service.GetProfileByRiotIdAsync("NA1", "Kronic", "NA1", includePlayedWith: false);
+        compact!.FrequentlyPlayedWith.Should().BeNull();
+        stats.Verify(x => x.GetPlayedWithAsync(summoner.Id, 100, 6, It.IsAny<CancellationToken>()), Times.Never);
+
         var profile = await service.GetProfileByRiotIdAsync("NA1", "Kronic", "NA1");
 
         profile.Should().NotBeNull();
-        profile!.StatsAge!.FetchedAt.Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(latest).UtcDateTime);
-        // Strict mock: building a recent-matches page (items, runes, team scores) would throw here.
-        history.Verify(x => x.GetLatestMatchDateAsync(summoner.Id, It.IsAny<CancellationToken>()), Times.Once);
+        profile!.FrequentlyPlayedWith.Should().BeEmpty();
+        profile.StatsAge!.FetchedAt.Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(latest).UtcDateTime);
+        history.Verify(x => x.GetLatestMatchDateAsync(summoner.Id, It.IsAny<CancellationToken>()), Times.Exactly(2));
 
         await service.GetProfileByRiotIdAsync("NA1", "Kronic", "NA1");
-        history.Verify(x => x.GetLatestMatchDateAsync(summoner.Id, It.IsAny<CancellationToken>()), Times.Once);
+        history.Verify(x => x.GetLatestMatchDateAsync(summoner.Id, It.IsAny<CancellationToken>()), Times.Exactly(2));
         await cache.RemoveByTagAsync($"summoner-stats:{summoner.Id}");
         await service.GetProfileByRiotIdAsync("NA1", "Kronic", "NA1");
-        history.Verify(x => x.GetLatestMatchDateAsync(summoner.Id, It.IsAny<CancellationToken>()), Times.Exactly(2));
+        history.Verify(x => x.GetLatestMatchDateAsync(summoner.Id, It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
     [Fact]

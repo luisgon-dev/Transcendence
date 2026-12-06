@@ -7,7 +7,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "30s",
   "time": {
     "from": "now-24h",
@@ -582,6 +582,606 @@
           }
         }
       ]
+    },
+    {
+      "id": 14,
+      "title": "Historical net drain over 24 hours",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 46
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "3600 * (transcendence_buildlab_scoped_backlog_matches offset 24h - transcendence_buildlab_scoped_backlog_matches) / (transcendence_buildlab_scoped_backlog_sample_seconds - transcendence_buildlab_scoped_backlog_sample_seconds offset 24h) and ((transcendence_buildlab_scoped_backlog_sample_seconds - transcendence_buildlab_scoped_backlog_sample_seconds offset 24h) > 79200) and ((transcendence_buildlab_scoped_backlog_sample_seconds - transcendence_buildlab_scoped_backlog_sample_seconds offset 24h) < 93600) and (time() - transcendence_buildlab_scoped_backlog_sample_seconds < 10800)",
+          "legendFormat": "{{scope}} net matches/hour",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "vector(4501)",
+          "legendFormat": "target matches/hour",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Compares exact backlog observations for the same patch scope. A point requires samples 22–26 hours apart and a latest observation under three hours old."
+    },
+    {
+      "id": 15,
+      "title": "Build Lab work in the last hour",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 46
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (patch) (increase(transcendence_buildlab_eligible_timeline_arrivals_total[1h]))",
+          "legendFormat": "eligible arrivals {{patch}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (lane) (increase(transcendence_buildlab_committed_matches_total[1h]))",
+          "legendFormat": "commits {{lane}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Newly eligible timeline captures and ledger commits during the last hour. Counts cover different steps of ingestion."
+    },
+    {
+      "id": 16,
+      "title": "Active patch counted within five minutes",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 54
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transcendence_buildlab_recent_sample{result=\"within_five_minutes\"} / ignoring(result) (transcendence_buildlab_recent_sample{result=\"eligible\"} > 0)",
+          "legendFormat": "on time",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Eligible matches among the 256 newest successful timeline captures aged five to sixty minutes. A zero denominator produces a gap."
+    },
+    {
+      "id": 17,
+      "title": "Recent eligible timeline sample",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 54
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transcendence_buildlab_recent_sample",
+          "legendFormat": "{{result}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Includes eligible, still pending and completed within five minutes. A late completion leaves the pending count without joining the on-time count."
+    },
+    {
+      "id": 18,
+      "title": "Oldest pending match in recent sample",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 62
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transcendence_buildlab_recent_oldest_pending_sample_seconds",
+          "legendFormat": "sample age",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "The oldest pending eligible match within this bounded recent sample. Zero means the sample has no pending matches."
+    },
+    {
+      "id": 19,
+      "title": "Journal admission and compaction in the last hour",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 62
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (mode,result) (increase(transcendence_buildlab_journal_admission_total[1h]))",
+          "legendFormat": "pages {{mode}} {{result}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (operation,kind) (increase(transcendence_buildlab_compaction_rows_total[1h]))",
+          "legendFormat": "rows {{operation}} {{kind}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Page admission and rows consolidated or reclaimed identify pressure that prevents commits."
+    },
+    {
+      "id": 20,
+      "title": "Database write and merge activity",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 70
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(transcendence_postgres_wal_bytes_total[15m])",
+          "legendFormat": "PostgreSQL WAL",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "rate(ClickHouseProfileEvents_MergedUncompressedBytes{job=\"transcendence-clickhouse\"}[15m])",
+          "legendFormat": "ClickHouse merged uncompressed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "rate(ClickHouseProfileEvents_OSWriteBytes{job=\"transcendence-clickhouse\"}[15m])",
+          "legendFormat": "ClickHouse OS writes",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Logical WAL and merge bytes and operating-system writes are separate measures of work on shared storage."
+    },
+    {
+      "id": 21,
+      "title": "Lookup and champion profile p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 70
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le,http_route) (rate(http_server_request_duration_seconds_bucket{job=\"transcendence-webapi\",http_route=~\"api/lol/summoners/.*name.*tag.*|api/lol/analytics/champions/.*profile\",http_response_status_code=~\"2..\"}[1h])))",
+          "legendFormat": "{{http_route}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Successful requests in the last hour. Evaluate volume alongside wall-clock percentiles."
+    },
+    {
+      "id": 22,
+      "title": "Lookup and profile volume",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 78
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (http_route) (increase(http_server_request_duration_seconds_count{job=\"transcendence-webapi\",http_route=~\"api/lol/summoners/.*name.*tag.*|api/lol/analytics/champions/.*profile\",http_response_status_code=~\"2..\"}[1h]))",
+          "legendFormat": "{{http_route}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Request count in the same window as route p95."
+    },
+    {
+      "id": 23,
+      "title": "Deployed release",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 78
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transcendence_deployed_release_info == 1",
+          "legendFormat": "{{release}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Signed release recorded as current by the deployment controller."
+    },
+    {
+      "id": 24,
+      "title": "Pro play-rate PostgreSQL block reads",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 86
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (family) (increase(transcendence_pro_playrate_shared_blocks_read_total[1h]))",
+          "legendFormat": "{{family}} blocks",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (source) (increase(transcendence_pro_playrate_publications_total[1h]))",
+          "legendFormat": "{{source}} publications",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Shared blocks read by matching canonical and projection SQL in the last hour, including projection maintenance and bootstrap. Publication counts identify the active source."
+    },
+    {
+      "id": 25,
+      "title": "Pro play-rate read cost per publication",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 86
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(transcendence_pro_playrate_shared_blocks_read_total[24h])) / (sum(increase(transcendence_pro_playrate_publications_total[24h])) > 0)",
+          "legendFormat": "blocks/publication",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Compare equivalent traffic windows. Matching API requests contribute to the numerator. PostgreSQL shared-block reads can be served from the operating-system cache."
+    },
+    {
+      "id": 26,
+      "title": "Current-patch build publication coverage",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 94
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transcendence_champion_build_snapshot_rows",
+          "legendFormat": "{{state}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Champion, role and rank snapshots updated within twelve hours and older snapshots."
+    },
+    {
+      "id": 27,
+      "title": "Current-patch pro projection coverage",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 94
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transcendence_pro_playrate_roster_players",
+          "legendFormat": "{{state}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "description": "Distinct active tracked players with a complete or pending aggregate on the active patch."
     }
   ]
 }

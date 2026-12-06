@@ -87,11 +87,20 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     public DbSet<AdminAuditEvent> AdminAuditEvents { get; set; }
     public DbSet<LiveGameSnapshot> LiveGameSnapshots { get; set; }
 
-    public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        if (Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+            ProPlayrateChanges.Capture(ChangeTracker, Set<ProPlayrateChange>());
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        if (Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+            ProPlayrateChanges.Capture(ChangeTracker, Set<ProPlayrateChange>());
         try
         {
-            return await base.SaveChangesAsync(cancellationToken);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
         catch (DbUpdateConcurrencyException exception)
         {
@@ -100,7 +109,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
             // One bounded retry: a second collision is allowed to fail fast and be retried by the
             // surrounding job. Only LastActiveAtUtc is mergeable; profile fields never silently win.
-            return await base.SaveChangesAsync(cancellationToken);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
     }
 
@@ -151,6 +160,11 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<ProPlayrateChange>().ToTable("ProPlayrateChanges").HasKey(x => x.Id);
+        modelBuilder.Entity<ProPlayratePlayer>().ToTable("ProPlayratePlayers").HasKey(x => new { x.Patch, x.Puuid });
+        modelBuilder.Entity<MatchParticipant>().HasIndex(p => p.Puuid)
+            .HasFilter("\"Puuid\" IS NOT NULL")
+            .HasAnnotation("Npgsql:CreatedConcurrently", true);
         CoachingModelConfiguration.ConfigureCoaching(modelBuilder);
         HistoricalAnalyticsModelConfiguration.ConfigureHistoricalAnalytics(modelBuilder);
         modelBuilder.ConfigureBuildLabThroughput();
@@ -997,6 +1011,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<ChampionBuildRefreshScope>().HasKey(x => new { x.Patch, x.ChampionId, x.Role });
         modelBuilder.Entity<ChampionBuildSnapshot>(entity =>
         {
             entity.HasKey(x => x.Id);

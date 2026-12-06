@@ -280,6 +280,18 @@ Operational implication:
   - Alert on lock growth pressure: `growth.expired` rising across multiple cleanup runs while `growth.deleted_last_run` stays flat or near zero.
   - Alert on cleanup degradation: repeated `refresh_lock.cleanup` outcomes of `failed`/`canceled`, or `outcome=completed` runs where `stopped_by_batch_cap=true` persists with rising expired backlog.
 
+### Public profile reads
+
+The summoner page requests identity, rank and season stats first. Its partner list loads when the
+sidebar approaches the viewport. The partner endpoint and full profile share the same tagged
+stats cache. Static catalogs load independently through the browser's cacheable static-data routes.
+
+The champion page shares one core profile request across its hero and analytics sections. After
+publication resolves, it streams the partner and recommendation panels using the effective patch
+and role and the request's rank, region and queue. A slow optional read leaves the hero, win rates,
+build breakdown and matchups available. Setting `TRN_SPLIT_PROFILE_READS=false` on the web service
+restores aggregate reads and uses their embedded sections in both journeys.
+
 ### Continuous Analytics Ingestion
 
 - Champion analytics ingestion now runs continuously in low-priority mode to keep growing current-patch data.
@@ -978,6 +990,26 @@ The matchup discovery index `IX_Matches_MatchupDiscovery` leads with `(Patch, Ma
 
 ### Journal capacity and serving-path telemetry
 
-A rejected Build Lab page returns its blocking champion IDs after its transaction rolls back. A refresh can compact one blocking shard within its remaining budget. A single-blocker page retries after publication and still passes its normal pressure check. Other retained patches continue when a page remains blocked. Scheduled compaction processes capacity-critical shards first. It can spend one bounded slice under soft pressure. Both paths retain the hard foreground, storage lease, manifest and transaction checks.
+Build Lab gives up to half of its existing overlap allowance to a five-minute active-patch lane. The overlap and chronological cursors continue discovering older or late sources. Journal admission allocates every champion in the staged match batch before inserting cells. If one champion lacks capacity, the ledger, counters and cursor roll back together. For up to three minutes the worker can recognize an identical blocked page by its candidate IDs and the published sequence of its blocking champions. It rechecks their heads before repeating the match reads.
+
+An in-budget refresh can publish multiple blocked champions before retrying the page. Each additional slice spends part of the existing discovery-page allowance and requires a healthy backfill pressure check. Under soft pressure only one relief slice is allowed. Other discovery cursors and patches keep their own place. The compactor prioritizes a champion when its tail has less than one-quarter of its batch capacity left. Consolidation reads two bounded ordered slices on PostgreSQL and returns the last composite key and counts after writing the page. Both the manifest swap and retired-cell cleanup retain their existing transaction and maintenance limits.
 
 Summoner lookups record the identity, cache assembly or reuse, season stats, latest match, teammates, mastery and refresh-progress stages. Slow successful lookups log the stages with their request trace ID. Historical research records fallback dimension query time and source counts. New research revisions use PostgreSQL time-ordered UUIDs so the health sweep can measure the age of the oldest pending source revision.
+
+### Shared ClickHouse publication budget
+
+Bulk ClickHouse publishers share the PostgreSQL transaction advisory lock and the storage maintenance slice. The historical publisher checks foreground pressure before starting. Under soft pressure it admits one bounded champion partition. Under hard pressure it yields. A stale daily audit compares the bounded canonical rows with the readable partition. An exact match advances the check timestamp without a replacement write. Changed revisions take priority over routine audits. Read selection continues to require the published revision.
+
+## Active-patch analytical projections
+
+The pro play-rate worker stores the ranked solo games and wins for each tracked PUUID, patch, champion and role in PostgreSQL. The roster supplies current platform, pro and high-elo membership. A single roster snapshot yields all three publications, including distinct player counts for overlapping scopes. Source writes enqueue affected identities in the same transaction as changes to match eligibility, player identity, champion, role or result. Raw archive pruning invalidates its patch in the prune transaction. A reader uses canonical data while a relevant change is pending or a member's first snapshot is incomplete.
+
+The existing historical publication job acknowledges up to 2,048 changes per minute. It recomputes up to 16 dirty or newly tracked players on the active patch under the shared storage lease and backfill pressure budget. PostgreSQL row-version age prioritizes older dirty players. Repeated invalidations preserve their place. The indexed participant identity preserves the existing denormalized PUUID semantics even for corrected or incomplete summoner links. The worker continues acknowledging source changes with projected reads disabled so retained player checkpoints can be resumed.
+
+A scheduled champion-build refresh can select one ranked solo champion and role for ClickHouse. PostgreSQL supplies bounded participant identities, current solo rank membership, regional scope, spells, ordered items and rune slots in one repeatable-read snapshot. The worker hashes those rows, verifies the staged partition, replaces the visible partition and verifies the published hash. ClickHouse filters that generation by region and rank for each computation. The worker verifies each selected scope before using it. Shared publication locking serializes replacements with historical research writes. Timeline, static metadata and sample rules use the existing build computation. The API serves the complete PostgreSQL response snapshot after the worker commits its refresh. A lost generation, scope mismatch, pressure deferral or oversized scope uses the canonical path.
+
+Matchups and synergies use opponent and allied participants from the same match. Tier lists require population denominators, bans and grades across champions. Build-resource statistics count each match in their processed-match ledger and maintain population totals alongside individual item and rune counts. Pro builds retain tracked identities and select a bounded recent-match window. These inputs extend beyond the single champion and role published to ClickHouse. Their existing aggregate and snapshot readers remain the serving paths.
+
+The build worker checks one indexed role/tier atom for a new tabular generation. When the generation changes, a short statement reconciles the durable work queue against the committed atoms. The worker claims due champion/role pairs, prioritizes the configured ClickHouse canary, and commits both all-region rank responses together. Each claim has a unique identifier so a superseded attempt cannot publish. Ineligible pairs retire on their next slice. API and warm-cache readers key the two materialized global ranks by their current snapshot identity. Deleted pairs retain a revision for the fallback cache. An in-flight reader writing an older response therefore writes to its own earlier cache key. Runs rotate through the least recently attempted scopes and retain usable answers when a read times out.
+
+Large cohorts receive a longer computation window. Their item, rune, purchase and skill reads use indexed pages of 256 participants under separate pressure checks and storage leases. A run admits at most one large cohort. The next claim resumes at the scope boundary after a process restart. Input pages exist in worker memory only.

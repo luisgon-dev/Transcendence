@@ -8,7 +8,7 @@ using Transcendence.Data.Models.LoL.Analytics;
 namespace Transcendence.Service.Core.Services.Analytics.Historical;
 
 public sealed class HistoricalResearchPublisher(TranscendenceContext db, ResearchClickHouse store, ILogger<HistoricalResearchPublisher> logger,
-    IStorageMaintenanceSliceGate? gate = null)
+    IStorageMaintenanceSliceGate? gate = null, IAnalyticsPressureGate? pressure = null)
 {
     private const int Version = HistoricalParticipantFact.CurrentSchemaVersion;
 
@@ -19,10 +19,15 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
         budget.CancelAfter(TimeSpan.FromSeconds(45));
         try
         {
+            if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, budget.Token)) return;
             await StorageMaintenanceSlices.RunAsync(gate, "research-bootstrap", SeedExistingChampionsAsync, budget.Token);
             await StorageMaintenanceSlices.RunAsync(gate, "research-inventory", ReconcileStoreAsync, budget.Token);
             for (var index = 0; index < store.ShardsPerRun; index++)
+            {
+                if (pressure != null && !await pressure.CanContinueAsync(
+                    index == 0 ? AnalyticsProjectionMode.Incremental : AnalyticsProjectionMode.Backfill, budget.Token)) break;
                 if (!await StorageMaintenanceSlices.RunAsync(gate, "research-publish", PublishNextAsync, budget.Token)) break;
+            }
         }
         catch (StorageMaintenanceDeferredException)
         {
@@ -68,15 +73,14 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
     private async Task<bool> PublishNextAsync(CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var acquired = await db.Database.SqlQueryRaw<bool>(
-            "SELECT pg_try_advisory_xact_lock(1463942901, 17291) AS \"Value\"").SingleAsync(ct);
-        if (!acquired) return false;
+        if (!await ClickHousePublicationBudget.TryAcquireAsync(db, ct)) return false;
         var publications = db.Set<HistoricalResearchPublication>();
         var auditBefore = DateTime.UtcNow.AddDays(-1);
         var retryBefore = DateTime.UtcNow.AddSeconds(-30);
         var shard = await publications.AsNoTracking().Where(p => p.SchemaVersion == Version && p.ChampionId > 0 &&
                 (p.CheckedAtUtc == null || (p.PublishedRevision != p.Revision && p.CheckedAtUtc < retryBefore) || p.CheckedAtUtc < auditBefore))
-            .OrderBy(p => p.CheckedAtUtc ?? DateTime.MinValue).ThenBy(p => p.ChampionId).FirstOrDefaultAsync(ct);
+            .OrderBy(p => p.Revision == p.PublishedRevision).ThenBy(p => p.CheckedAtUtc ?? DateTime.MinValue)
+            .ThenBy(p => p.ChampionId).FirstOrDefaultAsync(ct);
         if (shard == null) return false;
 
         var rows = await db.Set<HistoricalResearchStat>().AsNoTracking()
@@ -99,6 +103,18 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
 
         var parameters = new Dictionary<string, string> { ["champion"] = shard.ChampionId.ToString(CultureInfo.InvariantCulture) };
         const string partition = "{champion:Int32}";
+        if (shard.PublishedRevision == shard.Revision && shard.PublishedRows == rows.Count)
+        {
+            parameters["limit"] = (rows.Count + 1).ToString(CultureInfo.InvariantCulture);
+            var published = ResearchClickHouse.ReadRows<ResearchSlice>(await store.ExecuteAsync(
+                "SELECT * FROM research.slices_v1 WHERE ChampionId=" + partition + " LIMIT {limit:UInt32} FORMAT JSONEachRow", ct, parameters));
+            if (published.Count == rows.Count && published.ToHashSet().SetEquals(rows))
+            {
+                await target.ExecuteUpdateAsync(s => s.SetProperty(p => p.CheckedAtUtc, checkedAt), ct);
+                await transaction.CommitAsync(ct);
+                return true;
+            }
+        }
         await store.ExecuteAsync("ALTER TABLE research.stage_v1 DROP PARTITION " + partition, ct, parameters);
         if (rows.Count > 0)
         {

@@ -172,6 +172,46 @@ configuration contain credentials and remain mode 0600 under a private directory
 Only owned retention tags/old slot containers are eligible for cleanup; there is
 no global image/volume prune.
 
+## Changing capacity switches on the accepted release
+
+Run the installed release controller as root on the production host. Source the same host settings
+used by the deployment service so the command shares its maintenance locks and public probes.
+
+```bash
+set -a
+. /etc/transcendence-release.conf
+set +a
+state=/var/lib/transcendence-release
+bundle=$(readlink -f "$state/current")
+python3 "$bundle/scripts/ops/release_deploy.py" capacity --bundle "$bundle" \
+  --set-capacity TRN_SPLIT_PROFILE_READS=false
+```
+
+Set the switch back to `true` to resume split reads. The command discovers the active slot,
+checks its release digest and readiness, and recreates only affected services. It verifies the
+complete effective container environment and both public release probes before recording the
+change in the application env file. Recreating the only active web or API container can interrupt its requests until readiness returns. For a planned promotion, place the selected switches in the application env file before the signed blue-green deployment so the candidate starts with them while the previous slot serves traffic. Use `--env-file`, `--base-url`, `--api-url` and
+`--profile-path` when the installation uses values other than the production defaults.
+
+| Application setting | Accepted value | Recreated services |
+| --- | --- | --- |
+| `TRN_SPLIT_PROFILE_READS` | `true` or `false` | Active web |
+| `PRO_PLAYRATE_PROJECTION_ENABLED` | `true` or `false` | Worker and active API |
+| `BUILD_LAB_CAPACITY_AWARE_SCHEDULING` | `true` or `false` | Worker |
+| `CHAMPION_BUILD_PARTITION_ID`, `CHAMPION_BUILD_PARTITION_ROLE`, `CHAMPION_BUILD_PARTITION_MAX_ROWS` | Champion ID and lane such as `103` and `MIDDLE`, with a row cap of 1 through 20000. ID `0` disables this partition. | Worker |
+
+Repeat `--set-capacity` in one command to adopt related settings together. Set the role and
+champion ID together when first enabling a partition. Each success records the time, previous
+values and new values under `attempts/<release>/capacity-history/`. Those previous values can
+be supplied to the same command to reverse a successful change. The retained `deployed.json`,
+active `candidate.json` for blue-green and `/root/transcendence/.env` reflect the adopted values.
+
+A failed readiness or environment check restores the original slot configuration, containers and
+env file, then verifies the public revision. If interrupted, run
+`python3 "$bundle/scripts/ops/release_deploy.py" recover-capacity --bundle "$bundle"` with
+the same host settings and path overrides. Keep the private `capacity-transaction.json` in place
+until recovery succeeds. A pending capacity transaction blocks further promotions.
+
 ## Optional blue-green web/API routing
 
 Replacement deployment is the default. Blue-green requires explicit adoption of
@@ -432,6 +472,8 @@ during normal serving.
 
 The competitive-intelligence release includes new Grafana dashboard and alert provisioning files in its signed bundle. After the application release is healthy, sync `config/monitoring/grafana/dashboards/competitive-intelligence.json` and `config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml` to the existing monitoring stack. Confirm historical and coaching last-success gauges, processed-match counters, archive replay failures and dirty-benchmark age at the actual worker metrics target. Initial historical coverage grows incrementally and should not be presented as fully backfilled until its reported archive coverage confirms that.
 
+Install the signed `scripts/ops/build-lab-capacity.sql` at `/root/deploy/build-lab-capacity.sql` before replacing `/root/deploy/data-health-sweep.sh` with its signed counterpart. The existing data-health timer runs both queries. After reloading the competitive-intelligence dashboard and alert rules, verify `transcendence_capacity_probe_failure == 0`, the recent eligible sample, and the deployed release label. Confirm both recent counts and patch-scoped backlog observations before interpreting rates.
+
 The release and backup services write textfile metrics into the existing
 `/var/lib/transcendence-perf/textfile` collector directory. Override with
 `TRN_RELEASE_TEXTFILE_DIR` only if node-exporter mounts that same directory.
@@ -526,3 +568,13 @@ read-only application verification uses the configured backup command timeout.
 ### Recovery evidence collection
 
 On the trusted recovery host, set `TRN_OFFHOST_RESTORE_RECEIPT_DIR` to a precreated private evidence directory on the backup share, outside the encrypted restic repository. Mount the same directory read-only to the observer where possible. After database identity checks, application queries and cleanup, a successful native restore writes an atomic timestamp for its verified source hostname. Production reads `/mnt/transcendence-backups/verified-recovery/<source-host>.prom`; override the path with `TRN_OFFHOST_RESTORE_RECEIPT` when installing the data-health unit elsewhere. Missing evidence or evidence older than 100 days alerts. Keep the decryption credential outside this shared directory.
+
+## Online index adoption
+
+The signed release records the EF migration for `public."IX_MatchParticipants_Puuid"` and includes `scripts/ops/transcendence-release.service`. Before the first production adoption, install this service unit from the verified bundle, run `systemctl daemon-reload`, and confirm `systemctl show transcendence-release.service -p TimeoutStartUSec` reports three hours.
+
+Before starting the production migration worker, the controller checks the EF history row and the index on `public."MatchParticipants"`. A pending migration or missing or invalid index gives the worker 7,500 seconds. Once the migration is recorded and the index is ready and valid, production migrations use the ordinary 900-second timeout. Earlier signed releases retain their original migration contract. Disposable staging builds the index on an empty participant table before loading its fixtures and keeps its 900-second migration timeout.
+
+The existing web and API containers continue serving during the concurrent build. Monitor `pg_stat_progress_create_index` for progress. The controller checks the history row and index again before changing the active application or route. If this check fails, it records diagnostics and verifies the previously accepted release at its existing route. Inspect the migration and index state before retrying.
+
+The isolated stage activates pro projection and the champion 157 middle-lane build partition on patch 99.1. Its one-shot worker uses the real publishers and verifies three complete tracked-player totals and 800 unique champion-build participants with 400 wins. The fixture's one-shot process disables host pressure sampling inside the resource-limited disposable stage. Production publishers retain their pressure and maintenance gates.

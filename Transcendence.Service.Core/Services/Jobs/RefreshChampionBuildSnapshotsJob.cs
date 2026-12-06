@@ -8,18 +8,17 @@ namespace Transcendence.Service.Core.Services.Jobs;
 
 /// <summary>
 /// Refreshes serialized champion build responses independently from tabular and matchup analytics.
-/// The current snapshot set remains readable until the refresher atomically replaces the patch.
 /// </summary>
 [DisableConcurrentExecution(timeoutInSeconds: 2 * 60 * 60)]
 [AutomaticRetry(Attempts = 0)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork(SliceManaged = true)]
 public sealed class RefreshChampionBuildSnapshotsJob(
     TranscendenceContext db,
     IPrecomputedAnalyticsRefresher refresher,
-    IChampionAnalyticsService analyticsService,
     ILogger<RefreshChampionBuildSnapshotsJob> logger)
 {
     [Queue(HangfireQueues.AnalyticsBatch)]
+    [CoalesceAnalyticsRun]
     public async Task ExecuteAsync(CancellationToken ct)
     {
         var patch = await db.Patches
@@ -34,17 +33,7 @@ public sealed class RefreshChampionBuildSnapshotsJob(
         }
 
         var stopwatch = Stopwatch.StartNew();
-        int rows;
-        try
-        {
-            rows = await refresher.RefreshBuildsAsync(patch, ct);
-        }
-        finally
-        {
-            await analyticsService.InvalidateAnalyticsCacheForPatchAsync(
-                patch,
-                CancellationToken.None);
-        }
+        var rows = await refresher.RefreshBuildsAsync(patch, ct);
 
         logger.LogInformation(
             "Champion build snapshot refresh patch {Patch} completed in {ElapsedMs}ms: {Rows} snapshots.",

@@ -36,6 +36,20 @@ describe("request-correlated summoner refresh", () => {
     expect(result.current.accepted?.message).toContain("Profile and recent matches updated");
   });
 
+  it("reuses the full lookup during a refresh when split reads are disabled", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      requests.push(path);
+      if (path.endsWith("/refresh")) return response(accepted);
+      if (path.includes("/operations/")) return response(refreshStatus());
+      return response(initialLookup);
+    }));
+    const { result } = renderHook(() => useSummonerRefreshPolling({ ...props, splitProfileReads: false }));
+    await act(async () => { await result.current.queueRefresh(); });
+    expect(requests.at(-1)).toBe("/api/trn/public/lol/summoners/na/Kronic/NA1");
+  });
+
   it("reports partial imports and still reloads the persisted results", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/refresh")
       ? response(accepted) : String(input).includes("/operations/")

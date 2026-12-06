@@ -5,6 +5,11 @@ public sealed class PrecomputedAnalyticsOptions
     public int MatchupSourceMatchBatchSize { get; set; } = 250;
     public int MatchupChampionBatchSize { get; set; } = 8;
     public int CommandTimeoutSeconds { get; set; } = 45;
+    public int BuildPairsPerRun { get; set; } = 8;
+    public int BuildMaxRunSeconds { get; set; } = 45;
+    public int BuildRefreshMinutes { get; set; } = 360;
+    public int BuildLargePairGames { get; set; } = 2500;
+    public int BuildLargePairMaxSeconds { get; set; } = 600;
     public int MaxGenerationResumeAttempts { get; set; } = 3;
     public int RetainedMatchupGenerations { get; set; } = 2;
     public int MatchupMaxRunSeconds { get; set; } = 180;

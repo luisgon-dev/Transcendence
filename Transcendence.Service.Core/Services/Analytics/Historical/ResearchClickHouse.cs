@@ -12,6 +12,9 @@ public sealed class ResearchClickHouseOptions
     public string Password { get; set; } = "";
     public int MaxShardRows { get; set; } = 50000;
     public int ShardsPerRun { get; set; } = 12;
+    public int BuildPartitionChampionId { get; set; }
+    public string BuildPartitionRole { get; set; } = "";
+    public int BuildPartitionMaxRows { get; set; } = 2500;
 }
 
 public sealed class ResearchClickHouse(HttpClient client, IOptions<ResearchClickHouseOptions> configuration)

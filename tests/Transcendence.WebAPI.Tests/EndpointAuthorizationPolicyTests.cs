@@ -57,6 +57,7 @@ public sealed class EndpointAuthorizationPolicyTests
         "GET api/lol/static/{version}/spells",
         // Champion analytics reads.
         "GET api/lol/analytics/champions/{championId}/profile",
+        "GET api/lol/analytics/champions/{championId}/profile/sections",
         "GET api/lol/analytics/champions/{championId}/synergies",
         "GET api/lol/analytics/champions/{championId}/winrates",
         "GET api/lol/analytics/champions/{championId}/builds",
@@ -78,6 +79,7 @@ public sealed class EndpointAuthorizationPolicyTests
         "GET api/lol/summoners/{summonerId:guid}/stats/champions",
         "GET api/lol/summoners/{summonerId:guid}/stats/roles",
         "GET api/lol/summoners/{summonerId:guid}/stats/rank-history",
+        "GET api/lol/summoners/{summonerId:guid}/stats/played-with",
         "GET api/lol/summoners/{summonerId:guid}/matches/recent",
         "GET api/lol/summoners/{summonerId:guid}/matches/{matchId}",
         "GET api/lol/summoners/{summonerId:guid}/matches/{matchId}/timeline",

@@ -10,7 +10,9 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Historical;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Database;
@@ -25,6 +27,12 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
     private sealed record Rune(int RuneId, RuneSelectionTree Tree, int Index, int Style);
     private sealed record Input(int Player, bool Pro, bool HighElo, string RosterRegion, int Champion, string Role, bool Win,
         string Region, int Spell1, int Spell2, int[] Items, Rune[] Runes, string[]? Tiers = null);
+
+    private sealed class BootstrapPressure(bool allowIncremental) : IAnalyticsPressureGate
+    {
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(allowIncremental && mode == AnalyticsProjectionMode.Incremental);
+    }
 
     [Fact]
     public async Task CapturedRankedCohortMatchesBothStoresAcrossCorrections()
@@ -88,6 +96,13 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
         var computeOptions = Options.Create(new ChampionAnalyticsComputeOptions { UseProPlayrateProjection = true });
         var pro = new ChampionProComputeService(db, computeOptions);
         var projection = new ProPlayrateProjection(db, computeOptions);
+        var prepared = db.Set<ProPlayratePlayer>().Where(p => p.Patch == patch.Version && p.Counts != null);
+        await new ProPlayrateProjection(db, computeOptions, new BootstrapPressure(false)).RefreshAsync(default);
+        (await prepared.CountAsync()).Should().Be(0);
+        await new ProPlayrateProjection(db, computeOptions, new BootstrapPressure(true)).RefreshAsync(default);
+        (await prepared.CountAsync()).Should().Be(1);
+        (await projection.ReadAsync(patch.Version, default)).Should().BeNull();
+
         async Task CompareRosterAsync()
         {
             for (var i = 0; i < 20 && await projection.ReadAsync(patch.Version, default) == null; i++)

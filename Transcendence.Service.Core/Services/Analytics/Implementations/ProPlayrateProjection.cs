@@ -21,9 +21,14 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
     {
         if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return;
         await StorageMaintenanceSlices.RunAsync(gate, "pro-playrate-invalidation", InvalidateAsync, ct);
-        if (!configuration.Value.UseProPlayrateProjection ||
-            pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
-        await StorageMaintenanceSlices.RunAsync(gate, "pro-playrate-players", RefreshPageAsync, ct);
+        if (!configuration.Value.UseProPlayrateProjection) return;
+        var pageSize = PlayerPage;
+        if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
+        {
+            if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct)) return;
+            pageSize = 1;
+        }
+        await StorageMaintenanceSlices.RunAsync(gate, "pro-playrate-players", token => RefreshPageAsync(pageSize, token), ct);
     }
 
     private static Task<bool> LockAsync(TranscendenceContext db, CancellationToken ct) =>
@@ -50,7 +55,7 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
         await transaction.CommitAsync(ct);
     }
 
-    private async Task RefreshPageAsync(CancellationToken ct)
+    private async Task RefreshPageAsync(int pageSize, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         if (!await LockAsync(db, ct)) return;
@@ -67,7 +72,7 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
             SELECT p."Puuid" AS "Value" FROM "ProPlayratePlayers" p
             WHERE p."Patch"={patch} AND p."Counts" IS NULL AND EXISTS (
                 SELECT 1 FROM "TrackedProSummoners" r WHERE r."Puuid"=p."Puuid" AND r."IsActive" AND (r."IsPro" OR r."IsHighEloOtp"))
-            ORDER BY age(p.xmin) DESC,p."Puuid" LIMIT {PlayerPage}
+            ORDER BY age(p.xmin) DESC,p."Puuid" LIMIT {pageSize}
             """).ToArrayAsync(ct);
         if (keys.Length > 0)
         {

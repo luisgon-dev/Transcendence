@@ -190,7 +190,7 @@ python3 "$bundle/scripts/ops/release_deploy.py" capacity --bundle "$bundle" \
 Set the switch back to `true` to resume split reads. The command discovers the active slot,
 checks its release digest and readiness, and recreates only affected services. It verifies the
 complete effective container environment and both public release probes before recording the
-change in the application env file. Use `--env-file`, `--base-url`, `--api-url` and
+change in the application env file. Recreating the only active web or API container can interrupt its requests until readiness returns. For a planned promotion, place the selected switches in the application env file before the signed blue-green deployment so the candidate starts with them while the previous slot serves traffic. Use `--env-file`, `--base-url`, `--api-url` and
 `--profile-path` when the installation uses values other than the production defaults.
 
 | Application setting | Accepted value | Recreated services |

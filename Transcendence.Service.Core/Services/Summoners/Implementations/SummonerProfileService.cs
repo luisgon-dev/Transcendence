@@ -81,7 +81,8 @@ public sealed class SummonerProfileService(
         string platformRegion,
         string gameName,
         string tagLine,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool includePlayedWith = true)
     {
         var started = Stopwatch.GetTimestamp();
         Summoner? summoner;
@@ -102,11 +103,11 @@ public sealed class SummonerProfileService(
         var cacheStarted = Stopwatch.GetTimestamp();
         var built = false;
         var profile = await cache.GetOrCreateAsync(
-            $"summoner-profile:v1:{summoner.Id}:{summoner.UpdatedAt.Ticks}",
+            $"summoner-profile:v2:{summoner.Id}:{summoner.UpdatedAt.Ticks}:{includePlayedWith}",
             async cancel =>
             {
                 built = true;
-                return await BuildProfileAsync(summoner, cancel);
+                return await BuildProfileAsync(summoner, includePlayedWith, cancel);
             },
             ProfileCacheOptions,
             tags: [$"summoner-stats:{summoner.Id}"],
@@ -115,7 +116,21 @@ public sealed class SummonerProfileService(
         return profile;
     }
 
-    private async Task<SummonerProfileResponse> BuildProfileAsync(Summoner summoner, CancellationToken ct)
+    public async Task<List<FrequentlyPlayedWithStat>> GetFrequentPartnersAsync(Guid summonerId, CancellationToken ct)
+    {
+        var partners = await MeasureStageAsync("played_with", () => statsService.GetPlayedWithAsync(summonerId, 100, 6, ct));
+        return partners.Select(p => new FrequentlyPlayedWithStat
+        {
+            SummonerId = p.SummonerId,
+            GameName = p.GameName ?? string.Empty,
+            TagLine = p.TagLine ?? string.Empty,
+            GamesTogether = p.GamesTogether,
+            SameTeamGames = p.SameTeamGames,
+            SameTeamWins = p.SameTeamWins
+        }).ToList();
+    }
+
+    private async Task<SummonerProfileResponse> BuildProfileAsync(Summoner summoner, bool includePlayedWith, CancellationToken ct)
     {
 
         var soloRank = summoner.Ranks
@@ -134,7 +149,7 @@ public sealed class SummonerProfileService(
         // prod those three queries were ~75% of a cold profile's database time, and nearly every
         // profile read is cold because crawlers fetch each summoner once.
         var mostRecentMatchDate = await MeasureStageAsync("latest_match", () => matchHistoryService.GetLatestMatchDateAsync(summoner.Id, ct));
-        var playedWith = await MeasureStageAsync("played_with", () => statsService.GetPlayedWithAsync(summoner.Id, 100, 6, ct));
+        var playedWith = includePlayedWith ? await GetFrequentPartnersAsync(summoner.Id, ct) : null;
         var mastery = await MeasureStageAsync("mastery", () => statsService.GetTopMasteryAsync(summoner.Id, 6, ct));
         var overview = activeSeasonStats.Overview;
 
@@ -210,15 +225,7 @@ public sealed class SummonerProfileService(
                 CoverageStatus = activeSeasonStats.FullHistory.CoverageStatus,
                 ClassifierVersion = activeSeasonStats.FullHistory.ClassifierVersion
             },
-            FrequentlyPlayedWith = playedWith.Select(p => new FrequentlyPlayedWithStat
-            {
-                SummonerId = p.SummonerId,
-                GameName = p.GameName ?? string.Empty,
-                TagLine = p.TagLine ?? string.Empty,
-                GamesTogether = p.GamesTogether,
-                SameTeamGames = p.SameTeamGames,
-                SameTeamWins = p.SameTeamWins
-            }).ToList(),
+            FrequentlyPlayedWith = playedWith,
             TopMastery = mastery.Select(m => new ChampionMasteryStat
             {
                 ChampionId = m.ChampionId,

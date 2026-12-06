@@ -15,7 +15,10 @@ public interface ISummonerProfileService
         string platformRegion,
         string gameName,
         string tagLine,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        bool includePlayedWith = true);
+
+    Task<List<FrequentlyPlayedWithStat>> GetFrequentPartnersAsync(Guid summonerId, CancellationToken ct);
 }
 
 public sealed record SummonerSearchCandidateDto(

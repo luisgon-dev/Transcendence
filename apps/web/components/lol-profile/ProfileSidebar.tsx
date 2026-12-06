@@ -1,5 +1,9 @@
 import Image from "next/image";
 import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+
+import { fetchAndConsumeWithTimeout } from "@/lib/fetchWithTimeout";
+import { buildLolPublicSummonerByIdPath } from "@/lib/lolPublicApi";
 
 import { LiveGameCard } from "@/components/LiveGameCard";
 import { Card } from "@/components/ui/Card";
@@ -14,6 +18,7 @@ import { championIconUrl } from "@/lib/staticData";
 import {
   rankColorClass,
   type ChampionStatic,
+  type PlayedWithEntry,
   type RankHistoryEntry,
   type RankInfo,
   type SummonerProfileResponse
@@ -40,6 +45,8 @@ function SectionHeading({ children, aside }: { children: React.ReactNode; aside?
 export function ProfileSidebar({
   profile,
   championStatic,
+  refreshRevision,
+  splitProfileReads,
   rankedEntries,
   unrankedQueues,
   rankHistory,
@@ -49,6 +56,8 @@ export function ProfileSidebar({
 }: {
   profile: SummonerProfileResponse;
   championStatic: ChampionStatic | null;
+  refreshRevision: number;
+  splitProfileReads: boolean;
   rankedEntries: RankedEntry[];
   unrankedQueues: string[];
   rankHistory: RankHistoryEntry[] | null;
@@ -249,36 +258,104 @@ export function ProfileSidebar({
         </Card>
       ) : null}
 
-      {(profile.frequentlyPlayedWith?.length ?? 0) > 0 ? (
-        <Card className="profile-section-card p-5">
-          <SectionHeading>Played with</SectionHeading>
-          <div className="mt-2 grid">
-            {profile.frequentlyPlayedWith!.map((mate) => {
-              // Only show a same-team win-rate once the sample is meaningful (avoids "100% · 1 game" noise).
-              const wr = mate.sameTeamGames >= 2 ? (mate.sameTeamWins / mate.sameTeamGames) * 100 : null;
-              return (
-                <Link
-                  key={mate.summonerId}
-                  href={`/lol/summoners/${region}/${encodeRiotIdPath({ gameName: mate.gameName, tagLine: mate.tagLine })}`}
-                  className={LIST_ROW}
-                >
-                  <span className="grid min-w-0 flex-1">
-                    <span className="truncate text-sm font-medium text-fg group-hover:text-primary">
-                      {mate.gameName}
-                      <span className="text-muted">#{mate.tagLine}</span>
-                    </span>
-                    <span className="type-caption text-muted">
-                      {mate.gamesTogether} {plural(mate.gamesTogether, "game")} together
-                      {mate.sameTeamGames > 0 ? ` · ${mate.sameTeamGames} on the same team` : ""}
-                    </span>
-                  </span>
-                  {wr != null ? <DataBar value={wr} games={mate.sameTeamGames} /> : null}
-                </Link>
-              );
-            })}
-          </div>
-        </Card>
-      ) : null}
+      <FrequentPartners
+        key={`${profile.summonerId}:${refreshRevision}`}
+        summonerId={profile.summonerId}
+        initial={profile.frequentlyPlayedWith ?? (splitProfileReads ? null : [])}
+        region={region}
+      />
     </aside>
+  );
+}
+
+function FrequentPartners({ summonerId, initial, region }: {
+  summonerId?: string;
+  initial?: PlayedWithEntry[] | null;
+  region: string;
+}) {
+  const sentinel = useRef<HTMLDivElement>(null);
+  const [partners, setPartners] = useState(initial);
+  const [visible, setVisible] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (initial || !summonerId || !sentinel.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setVisible(true);
+      }
+    }, { rootMargin: "160px" });
+    observer.observe(sentinel.current);
+    return () => observer.disconnect();
+  }, [initial, summonerId]);
+
+  useEffect(() => {
+    if (!visible || initial || !summonerId) return;
+    const controller = new AbortController();
+    void fetchAndConsumeWithTimeout(
+      `${buildLolPublicSummonerByIdPath(summonerId)}/stats/played-with`,
+      { signal: controller.signal },
+      async response => {
+        if (!response.ok) throw new Error("Frequent partners unavailable");
+        return await response.json() as PlayedWithEntry[];
+      },
+      { timeoutMs: 12_000 }
+    ).then(result => {
+      if (!controller.signal.aborted) setPartners(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [visible, initial, summonerId, attempt]);
+
+  if (!partners && summonerId) {
+    return (
+      <div ref={sentinel} role="region" aria-label="Frequent partners" className="min-h-px">
+        {failed ? (
+          <button type="button" className="text-sm text-primary hover:underline" onClick={() => {
+            setFailed(false);
+            setAttempt(value => value + 1);
+          }}>
+            Retry loading frequent partners
+          </button>
+        ) : visible ? <span role="status" className="type-caption text-muted">Loading frequent partners…</span> : null}
+      </div>
+    );
+  }
+  if (!partners?.length) return null;
+  return (
+    <Card className="profile-section-card p-5">
+      <SectionHeading>Played with</SectionHeading>
+      <div className="mt-2 grid">
+        {partners.map((mate) => {
+          const wr = mate.sameTeamGames >= 2 ? (mate.sameTeamWins / mate.sameTeamGames) * 100 : null;
+          return (
+            <Link
+              key={mate.summonerId}
+              href={`/lol/summoners/${region}/${encodeRiotIdPath({ gameName: mate.gameName, tagLine: mate.tagLine })}`}
+              className={LIST_ROW}
+            >
+              <span className="grid min-w-0 flex-1">
+                <span className="truncate text-sm font-medium text-fg group-hover:text-primary">
+                  {mate.gameName}
+                  <span className="text-muted">#{mate.tagLine}</span>
+                </span>
+                <span className="type-caption text-muted">
+                  {mate.gamesTogether} {plural(mate.gamesTogether, "game")} together
+                  {mate.sameTeamGames > 0 ? ` · ${mate.sameTeamGames} on the same team` : ""}
+                </span>
+              </span>
+              {wr != null ? <DataBar value={wr} games={mate.sameTeamGames} /> : null}
+            </Link>
+          );
+        })}
+      </div>
+    </Card>
   );
 }

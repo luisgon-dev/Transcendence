@@ -59,6 +59,17 @@ type ChampionProfileAnalyticsResponse = components["schemas"]["ChampionProfileAn
   trend?: ChampionTrend | null;
   recommendation?: ChampionRecommendationSummary | null;
 };
+type ProfileSections = Pick<ChampionProfileAnalyticsResponse, "recommendation" | "synergies">;
+
+async function ProfileSection({ sections, children }: {
+  sections: Promise<ProfileSections | null>;
+  children: (value: ProfileSections | null) => React.ReactNode;
+}) {
+  return children(await sections);
+}
+
+const loadBuildAssets = cache(() => Promise.all([fetchItemMap(), fetchRunesReforged(), fetchSummonerSpellMap()]));
+
 type MatchupEntryDto = components["schemas"]["MatchupEntryDto"];
 type ChampionSearchParams = {
   role?: string;
@@ -156,8 +167,9 @@ function pickBestEntry(
  * The hero and analytics sections share the same request-time publication.
  */
 const loadChampionData = cache(async (championId: number, sp: ChampionSearchParams) => {
-  const { activeRegion, activeRegionLabel, options: regionOptions } =
-    await resolveAnalyticsRegion(sp.region);
+  const [{ activeRegion, activeRegionLabel, options: regionOptions }, flags] = await Promise.all([
+    resolveAnalyticsRegion(sp.region), analyticsFeatureFlags()
+  ]);
 
   const activeQueue = normalizeAnalyticsQueue(sp.queue);
   const queueOption = analyticsQueueOption(activeQueue);
@@ -173,15 +185,34 @@ const loadChampionData = cache(async (championId: number, sp: ChampionSearchPara
   if (selectedPatch) winrateQuery.set("patch", selectedPatch);
   if (explicitRole) winrateQuery.set("role", explicitRole);
   if (activeQueue !== "solo") winrateQuery.set("queue", activeQueue);
-  const profileQuery = winrateQuery.toString() ? `?${winrateQuery.toString()}` : "";
+  const profileQuery = new URLSearchParams(winrateQuery);
+  if (flags.splitProfileReads) profileQuery.set("includeOptionalSections", "false");
 
   const [patchOptions, profileRes] = await Promise.all([
     fetchPublishedAnalyticsPatches(activeQueue, normalizedRankTier),
     fetchBackendJson<ChampionProfileAnalyticsResponse>(
-      `${getBackendBaseUrl()}/api/lol/analytics/champions/${championId}/profile${profileQuery}`,
+      `${getBackendBaseUrl()}/api/lol/analytics/champions/${championId}/profile${profileQuery.size ? `?${profileQuery}` : ""}`,
       { cache: "no-store" }
     )
   ]);
+
+  const profile = profileRes.ok ? profileRes.body : null;
+  const extrasQuery = new URLSearchParams(winrateQuery);
+  const patch = profile?.patchSelection?.effectivePatch;
+  const role = normalizeRole(profile?.effectiveRole);
+  const loadSections = async (): Promise<ProfileSections | null> => {
+    if (!flags.splitProfileReads)
+      return { synergies: profile?.synergies, recommendation: flags.championRecommendations ? profile?.recommendation : null };
+    if (!queueOption.hasRoles || profile?.patchSelection?.state !== "Ready" || !patch || !role) return null;
+    extrasQuery.set("patch", patch);
+    extrasQuery.set("role", role);
+    extrasQuery.set("includeRecommendation", String(flags.championRecommendations));
+    const result = await fetchBackendJson<ProfileSections>(
+      `${getBackendBaseUrl()}/api/lol/analytics/champions/${championId}/profile/sections?${extrasQuery}`,
+      { cache: "no-store" }
+    );
+    return result.ok ? result.body : null;
+  };
 
   return {
     activeRegion,
@@ -193,7 +224,9 @@ const loadChampionData = cache(async (championId: number, sp: ChampionSearchPara
     normalizedRankTier,
     selectedPatch,
     patchOptions,
-    profileRes
+    profileRes,
+    flags,
+    sections: loadSections()
   };
 });
 
@@ -402,14 +435,16 @@ async function ChampionHeroMeta({
       <div className="-mt-2 flex flex-wrap items-center gap-2 text-xs">
         {queueOption.hasRoles ? (
           <>
-            {profile.synergies ? (
+            <Suspense fallback={null}>
+              <ProfileSection sections={data.sections}>{extra => extra?.synergies ? (
               <Link
                 href="#synergies"
                 className="rounded-lg border border-border/60 bg-surface-2/50 px-2.5 py-1 font-medium text-fg/80 transition-colors hover:bg-surface-2/80"
               >
                 Partners
               </Link>
-            ) : null}
+              ) : null}</ProfileSection>
+            </Suspense>
             <Link
               href="#matchups"
               className="rounded-lg border border-border/60 bg-surface-2/50 px-2.5 py-1 font-medium text-fg/80 transition-colors hover:bg-surface-2/80"
@@ -503,12 +538,10 @@ async function ChampionSections({
   const builds = profile.builds ?? null;
   const matchups = profile.matchups ?? null;
   const trend = profile.trend ?? null;
-  const synergies = profile.synergies ?? null;
-  const recommendation = profile.recommendation ?? null;
-  const flags = await analyticsFeatureFlags();
-  const hasBuildAssets = Boolean(builds?.builds?.length || (flags.championRecommendations && recommendation?.available));
+  const flags = data.flags;
+  const hasBuildAssets = Boolean(builds?.builds?.length);
   const [itemStatic, runeStatic, spellStatic] = hasBuildAssets
-    ? await Promise.all([fetchItemMap(), fetchRunesReforged(), fetchSummonerSpellMap()])
+    ? await loadBuildAssets()
     : [
         { version, items: {} },
         { version, trees: [], runeById: {}, styleById: {}, runeSortById: {} },
@@ -566,40 +599,45 @@ async function ChampionSections({
   if (activeQueue !== "solo") linkParams.set("queue", activeQueue);
   const linkQuery = linkParams.toString();
 
-  const showRecommendation =
-    flags.championRecommendations && queueOption.hasRoles && Boolean(recommendation);
-  // Only a publishable generation earns the answer-first summary. Without one the page keeps the
-  // full descriptive build experience below, unchanged.
-  const recommendationLive = showRecommendation && recommendation?.available === true;
   const buildLabHref = buildLabChampionHref(championId, { role: effectiveRole, patch: selectedPatch, region: activeRegion });
 
   return (
     <>
-      {showRecommendation && recommendation ? (
-        <ChampionRecommendation
-          recommendation={recommendation}
-          championId={championId}
-          role={effectiveRole}
-          patch={selectedPatch}
-          region={activeRegion}
-          pageRankTier={normalizedRankTier ?? "ALL"}
-          itemVersion={itemVersion}
-          items={items}
-          runeById={runeById}
-          spellVersion={spellStatic.version}
-          spells={spellStatic.spells}
-        />
-      ) : null}
+      <Suspense fallback={null}>
+        <ProfileSection sections={data.sections}>{async extra => {
+          const [assets, runes, spells] = extra?.recommendation?.available && !hasBuildAssets
+            ? await loadBuildAssets() : [itemStatic, runeStatic, spellStatic];
+          return (
+            <>
+              {extra?.recommendation ? (
+                <ChampionRecommendation
+                  recommendation={extra.recommendation}
+                  championId={championId}
+                  role={effectiveRole}
+                  patch={selectedPatch}
+                  region={activeRegion}
+                  pageRankTier={normalizedRankTier ?? "ALL"}
+                  itemVersion={assets.version}
+                  items={assets.items}
+                  runeById={runes.runeById}
+                  spellVersion={spells.version}
+                  spells={spells.spells}
+                />
+              ) : null}
 
-      {queueOption.hasRoles ? (
-        <ChampionSynergyPanel
-          championName={champName}
-          synergies={synergies}
-          champions={champions}
-          version={version}
-          linkQuery={linkQuery}
-        />
-      ) : null}
+              {queueOption.hasRoles ? (
+                <ChampionSynergyPanel
+                  championName={champName}
+                  synergies={extra?.synergies ?? null}
+                  champions={champions}
+                  version={version}
+                  linkQuery={linkQuery}
+                />
+              ) : null}
+            </>
+          );
+        }}</ProfileSection>
+      </Suspense>
 
       {/* ── Win rate by rank — compact strip. Keeps the per-rank win-rate signal (with the
              DataBar's sample-size whisker) without a full table pushing the builds below the
@@ -679,53 +717,54 @@ async function ChampionSections({
                 minGames={buildMinGames}
               />
 
-              {/* Global core items restate the sectioned core path above, so they only earn their
-                  place when no adjusted recommendation is published. */}
-              {globalCoreItems.length > 0 && !recommendationLive ? (
-                <ItemBuildDisplay
-                  allItems={[]}
-                  coreItems={globalCoreItems}
-                  situationalItems={[]}
-                  version={itemVersion}
-                  items={items}
-                />
-              ) : null}
+              <Suspense fallback={null}>
+                <ProfileSection sections={data.sections}>{extra => (
+                  <>
+                    {globalCoreItems.length > 0 && !extra?.recommendation?.available ? (
+                      <ItemBuildDisplay
+                        allItems={[]}
+                        coreItems={globalCoreItems}
+                        situationalItems={[]}
+                        version={itemVersion}
+                        items={items}
+                      />
+                    ) : null}
 
-              {/* With a published recommendation the per-variant deep dive is redundant here: it
-                  collapses to one disclosure and full comparison happens in Build Lab. Without one,
-                  the descriptive experience stays exactly as it was. */}
-              {recommendationLive ? (
-                <details className="group rounded-lg border border-border/60 bg-surface-2/30">
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 [&::-webkit-details-marker]:hidden">
-                    <span className="flex items-center gap-2 text-sm font-semibold text-fg">
-                      <ChevronGlyph />
-                      Builds seen in ranked · {buildRows.length}
-                    </span>
-                    <span className="type-note text-muted">Raw win rates</span>
-                  </summary>
-                  <div className="border-t border-border/40 p-3">
-                    <BuildVariants
-                      rows={buildRows}
-                      itemVersion={itemVersion}
-                      items={items}
-                      runeTrees={runeTrees}
-                      runeById={runeById}
-                      styleById={styleById}
-                      openFirst={false}
-                    />
-                  </div>
-                </details>
-              ) : (
-                <BuildVariants
-                  rows={buildRows}
-                  itemVersion={itemVersion}
-                  items={items}
-                  runeTrees={runeTrees}
-                  runeById={runeById}
-                  styleById={styleById}
-                  openFirst
-                />
-              )}
+                    {extra?.recommendation?.available ? (
+                      <details className="group rounded-lg border border-border/60 bg-surface-2/30">
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 [&::-webkit-details-marker]:hidden">
+                          <span className="flex items-center gap-2 text-sm font-semibold text-fg">
+                            <ChevronGlyph />
+                            Builds seen in ranked · {buildRows.length}
+                          </span>
+                          <span className="type-note text-muted">Raw win rates</span>
+                        </summary>
+                        <div className="border-t border-border/40 p-3">
+                          <BuildVariants
+                            rows={buildRows}
+                            itemVersion={itemVersion}
+                            items={items}
+                            runeTrees={runeTrees}
+                            runeById={runeById}
+                            styleById={styleById}
+                            openFirst={false}
+                          />
+                        </div>
+                      </details>
+                    ) : (
+                      <BuildVariants
+                        rows={buildRows}
+                        itemVersion={itemVersion}
+                        items={items}
+                        runeTrees={runeTrees}
+                        runeById={runeById}
+                        styleById={styleById}
+                        openFirst
+                      />
+                    )}
+                  </>
+                )}</ProfileSection>
+              </Suspense>
             </div>
           )}
         </Card>

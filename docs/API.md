@@ -74,6 +74,7 @@ This is a navigational summary; the OpenAPI spec is the source of truth.
 - `GET /api/lol/summoners/search`
 - `POST /api/lol/summoners/multi-search` (`AppOnly`)
 - `POST /api/lol/summoners/{region}/{name}/{tag}/refresh` (`UserOnly`)
+- `GET /api/lol/summoners/{summonerId}/stats/played-with` returns up to six frequent partners from the most recent 100 retained matches.
 - `GET /api/lol/summoners/{summonerId}/stats/overview`
 - `GET /api/lol/summoners/{summonerId}/stats/champions`
 - `GET /api/lol/summoners/{summonerId}/stats/roles`
@@ -91,6 +92,7 @@ Default stats scope:
 - `GET /api/lol/summoners/{region}/{name}/{tag}` uses the active season for profile overview and champion stats. When a signed-in manual refresh has produced full-history facts, those profile stats use the durable active-season aggregate; otherwise they fall back to retained match detail currently present in the database.
 - `matches/recent` defaults to full stored history and can be filtered by queue metadata.
 - `stats/rank-history` is app-observed history from stored snapshots. Riot League-V4 exposes current league entries, not an official per-account past-season rank history endpoint. The web profile converts tier + division + LP into a monotonic ladder-points series so promotions do not look like LP resets, labels it as observed (not per-game Riot history), and appends the current rank only when it differs from the latest snapshot.
+- A Riot ID lookup with `includePlayedWith=false` skips partner aggregation and returns a null `frequentlyPlayedWith`. The default includes partners. The standalone partner endpoint uses the same data and ordering.
 - Profile champion entries (`topChampions[]`, `topMastery[]`) carry `championId` only; champion display names are resolved client-side from static (DDragon) data, so `championId` is the single source of truth.
 
 Profile responses include additional season/history metadata:
@@ -416,6 +418,10 @@ not outrank supported pairings. The same `synergies` payload is included by the 
   `recommendation`, and the page's `patchSelection`. `buildsState` and `matchupsState` independently
   report `Ready`, `Preparing`, or `Unavailable`. Each section can carry its own computed timestamp.
   A completed empty snapshot is `Ready`. A published snapshot remains visible while a fresher one runs.
+- Set `includeOptionalSections=false` to skip synergy and recommendation reads and return null for those two fields.
+  Fetch them with `GET /api/lol/analytics/champions/{championId}/profile/sections` using the profile's
+  effective `patch` and `role` and the same `queue`, `region`, and `rankTier`. This route serves published
+  data for that patch. Set `includeRecommendation=false` to request only synergies.
 - `synergies` is available for scopes with a durable snapshot. The profile's synergy and Build Lab
   recommendation lookups share a two-second wait budget. The standalone synergy endpoint keeps its
   existing behavior.

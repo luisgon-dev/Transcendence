@@ -280,6 +280,18 @@ Operational implication:
   - Alert on lock growth pressure: `growth.expired` rising across multiple cleanup runs while `growth.deleted_last_run` stays flat or near zero.
   - Alert on cleanup degradation: repeated `refresh_lock.cleanup` outcomes of `failed`/`canceled`, or `outcome=completed` runs where `stopped_by_batch_cap=true` persists with rising expired backlog.
 
+### Public profile reads
+
+The summoner page requests identity, rank and season stats first. Its partner list loads when the
+sidebar approaches the viewport. The partner endpoint and full profile share the same tagged
+stats cache. Static catalogs load independently through the browser's cacheable static-data routes.
+
+The champion page shares one core profile request across its hero and analytics sections. After
+publication resolves, it streams the partner and recommendation panels using the effective patch
+and role and the request's rank, region and queue. A slow optional read leaves the hero, win rates,
+build breakdown and matchups available. Setting `TRN_SPLIT_PROFILE_READS=false` on the web service
+restores aggregate reads and uses their embedded sections in both journeys.
+
 ### Continuous Analytics Ingestion
 
 - Champion analytics ingestion now runs continuously in low-priority mode to keep growing current-patch data.

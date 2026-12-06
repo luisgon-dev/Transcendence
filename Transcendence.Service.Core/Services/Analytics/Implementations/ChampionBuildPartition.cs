@@ -57,7 +57,7 @@ public sealed class ChampionBuildPartition(TranscendenceContext db, ResearchClic
     private async Task<Publication?> PublishAsync(int championId, string role, string patch, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        if (!await db.Database.SqlQueryRaw<bool>("SELECT pg_try_advisory_xact_lock(1463942901,17291) AS \"Value\"").SingleAsync(ct))
+        if (!await ClickHousePublicationBudget.TryAcquireAsync(db, ct))
             return null;
         var limit = Math.Clamp(settings.Value.BuildPartitionMaxRows, 1, 20000);
         var participants = await db.MatchParticipants.AsNoTracking().OnPatch(patch).FromSuccessfulMatches().InRankedSoloQueue()

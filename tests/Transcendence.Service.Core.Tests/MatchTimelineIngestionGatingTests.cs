@@ -163,20 +163,27 @@ public class MatchTimelineIngestionGatingTests
         (await harness.Db.Set<CoachingTimelinePayload>().CountAsync()).Should().Be(1);
     }
 
-    [Fact]
-    public async Task LateRiotFailurePreservesAnotherWorkersCommittedTimeline()
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, MatchTimelineFetchStatus.Success, 0)]
+    [InlineData(HttpStatusCode.TooManyRequests, MatchTimelineFetchStatus.PermanentlyFailed, 4)]
+    public async Task LateRiotFailurePreservesConcurrentCompletion(HttpStatusCode response,
+        MatchTimelineFetchStatus status, int retries)
     {
         await using var harness = await BuildLabHarness.CreateAsync();
         var match = await SeedMatchAsync(harness.Db);
-        using var stub = new RiotApiServiceHttpTests.RiotApiStub { Response = (HttpStatusCode.Forbidden, null) };
+        using var stub = new RiotApiServiceHttpTests.RiotApiStub { Response = (response, null), RetryAfterSeconds = 1 };
         var rateGate = new Mock<IRiotRateGate>();
         rateGate.Setup(g => g.AcquireAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(async () =>
         {
             await using var writer = harness.NewContext();
             var state = await writer.MatchTimelineFetchStates.SingleAsync(s => s.MatchId == match.Id);
-            state.Status = MatchTimelineFetchStatus.Success;
-            state.SchemaVersion = MatchTimelineIngestionJob.CurrentTimelineSchemaVersion;
-            state.LastSuccessAtUtc = DateTime.UtcNow;
+            state.Status = status;
+            state.RetryCount = retries;
+            if (status == MatchTimelineFetchStatus.Success)
+            {
+                state.SchemaVersion = MatchTimelineIngestionJob.CurrentTimelineSchemaVersion;
+                state.LastSuccessAtUtc = DateTime.UtcNow;
+            }
             await writer.SaveChangesAsync();
             return true;
         });
@@ -185,8 +192,8 @@ public class MatchTimelineIngestionGatingTests
 
         await using var assertions = harness.NewContext();
         var committed = await assertions.MatchTimelineFetchStates.SingleAsync();
-        committed.Status.Should().Be(MatchTimelineFetchStatus.Success);
-        committed.RetryCount.Should().Be(0);
+        committed.Status.Should().Be(status);
+        committed.RetryCount.Should().Be(retries);
         committed.LastError.Should().BeNull();
     }
 

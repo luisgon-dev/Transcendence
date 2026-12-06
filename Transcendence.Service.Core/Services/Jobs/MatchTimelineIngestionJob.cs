@@ -268,7 +268,9 @@ public class MatchTimelineIngestionJob(
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await LockMatchAsync(match.MatchId, ct);
         var current = await db.MatchTimelineFetchStates.IgnoreQueryFilters().SingleAsync(s => s.MatchId == match.Id, ct);
-        if (current.LastSuccessAtUtc != previousSuccess || await db.MatchArchiveEntries.AnyAsync(e => e.MatchId == match.Id, ct))
+        if (current.LastSuccessAtUtc != previousSuccess ||
+            (current.Status == MatchTimelineFetchStatus.PermanentlyFailed && current.RetryCount >= maxRetryAttempts) ||
+            await db.MatchArchiveEntries.AnyAsync(e => e.MatchId == match.Id, ct))
             return null;
 
         if (!rateLimited)

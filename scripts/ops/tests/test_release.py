@@ -409,11 +409,19 @@ class DeploymentTests(ReleaseFixture):
                 response.status = 200
                 response.read.return_value = json.dumps(value).encode()
                 yield response
-        with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads)):
-            deploy.probe_competitive_intelligence('https://example.com')
+        web, api = 'https://web.example.com', 'https://api.example.com'
+        with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads)) as request:
+            deploy.probe_competitive_intelligence(web, api)
+        paths = [call.args[0].full_url.partition('?')[0] for call in request.call_args_list]
+        self.assertEqual(paths, [
+            f'{web}/api/trn/public/lol/draft/catalog', f'{web}/api/trn/app/lol/draft/analyze',
+            f'{web}/api/trn/public/lol/draft/build/103', f'{web}/api/trn/public/lol/analytics/history/103',
+            f'{web}/api/trn/public/lol/summoners/na/Kronic/NA1', f'{web}/api/trn/public/lol/summoners/{player}/coaching',
+            f'{web}/api/trn/public/lol/summoners/{player}/coaching/matches/NA1_FIXTURE', f'{api}/api/lol/analytics/tierlist',
+            *[f'{api}/api/lol/analytics/pro/champions'] * 3])
         with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads[:6] + [{'status': 'summaryOnly', 'frames': []}])):
             with self.assertRaisesRegex(RuntimeError, 'captured timeline'):
-                deploy.probe_competitive_intelligence('https://example.com')
+                deploy.probe_competitive_intelligence(web, api)
 
     def test_asset_failure_reports_only_known_failed_checks(self):
         home = MagicMock()

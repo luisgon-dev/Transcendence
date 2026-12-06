@@ -170,24 +170,24 @@ def wait_for_public(base, revision, profile, timeout=90, route=None, api_url=Non
             time.sleep(3)
 
 
-def probe_competitive_intelligence(base):
-    def read(path, payload=None):
+def probe_competitive_intelligence(web_url, api_url):
+    def read(url, payload=None):
         headers = {"Cache-Control": "no-cache"}
         data = None
         if payload is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(payload).encode()
-        request = urllib.request.Request(base.rstrip("/") + path, headers=headers, data=data)
+        request = urllib.request.Request(url, headers=headers, data=data)
         with urllib.request.urlopen(request, timeout=30) as response:
             if response.status != 200:
                 raise RuntimeError("Competitive intelligence staging read failed")
             return json.loads(response.read(2 * 1024 * 1024))
 
-    prefix = "/api/trn/public/lol"
+    prefix = web_url.rstrip("/") + "/api/trn/public/lol"
     draft = read(prefix + "/draft/catalog?rankTier=EMERALD_PLUS&region=NA1&patch=99.1")
     if not draft.get("champions") or draft.get("catalogPatch") != "99.1":
         raise RuntimeError("Seeded draft catalog has no published champion evidence")
-    analysis = read("/api/trn/app/lol/draft/analyze", {
+    analysis = read(web_url.rstrip("/") + "/api/trn/app/lol/draft/analyze", {
         "role": "MIDDLE", "rankTier": "EMERALD_PLUS", "region": "NA1", "patch": "99.1",
         "allies": [{"championId": 89, "role": "UTILITY"}],
         "enemies": [{"championId": 238, "role": "MIDDLE"}], "bans": [], "championPool": [103]})
@@ -221,12 +221,13 @@ def probe_competitive_intelligence(base):
     if (review.get("status") != "ready" or review.get("game", {}).get("matchId") != games[0]["matchId"]
             or review.get("eventCoverageComplete") is not False or frame_times != [0, 600000, 900000, 1500000, 1800000]):
         raise RuntimeError("Seeded coaching review did not return a captured timeline")
-    tier = read(prefix + "/analytics/tierlist?patch=99.1&rankTier=ALL&role=MIDDLE&includeLowSample=true")
+    analytics = api_url.rstrip("/") + "/api/lol/analytics"
+    tier = read(analytics + "/tierlist?patch=99.1&rankTier=ALL&role=MIDDLE&includeLowSample=true")
     ranks = [(r["championId"], r["rank"], r["grade"], r["games"]) for r in tier["entries"]]
     if ranks != [(157, 1, "A", 800)] or tier["lowSampleCount"] != 0:
         raise RuntimeError("Seeded tier board differs from the MIDDLE cohort")
     for scope, players in (("pro", 2), ("highelo", 2), ("all", 3)):
-        board = read(prefix + f"/analytics/pro/champions?patch=99.1&region=NA1&scope={scope}")
+        board = read(analytics + f"/pro/champions?patch=99.1&region=NA1&scope={scope}")
         rows = [(r["championId"], r["games"], r["wins"], r["uniquePlayers"]) for r in board["champions"]]
         if rows != [(157, 20 * players, 10 * players, players)]:
             raise RuntimeError(f"Seeded pro play-rate differs for {scope}")
@@ -735,9 +736,11 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
         engine.compose("up", "-d", "--no-deps", "--no-build", "webapi", "web")
         engine.wait(["webapi", "web"])
         port = engine.compose("port", "web", "3000").strip().rsplit(":", 1)[1]
-        wait_for_public(f"http://127.0.0.1:{port}", engine.manifest["revision"], "/lol/summoners/na/faker-NA1", timeout)
+        web_url = f"http://127.0.0.1:{port}"
+        wait_for_public(web_url, engine.manifest["revision"], "/lol/summoners/na/faker-NA1", timeout)
         if not legacy_fixture:
-            probe_competitive_intelligence(f"http://127.0.0.1:{port}")
+            api_port = engine.compose("port", "webapi", "8080").strip().rsplit(":", 1)[1]
+            probe_competitive_intelligence(web_url, f"http://127.0.0.1:{api_port}")
         engine.attest_running(["webapi", "web"])
     except Exception:
         engine.diagnostics()

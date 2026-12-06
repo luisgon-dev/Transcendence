@@ -287,6 +287,14 @@ jobs:
           cat .performance-artifacts/web.log
           exit 1
 
+      - name: Check seeded analytical cohorts through web and API
+        run: |
+          python3 -I - <<'PY'
+          import runpy
+          release = runpy.run_path("scripts/ops/release_deploy.py")
+          release["probe_competitive_intelligence"]("http://127.0.0.1:3000", "http://127.0.0.1:8080")
+          PY
+
       - name: Frontend lab budgets
         run: pnpm perf:web:ci
 

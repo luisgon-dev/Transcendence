@@ -25,15 +25,18 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
     private readonly TranscendenceContext _context;
     private readonly ChampionAnalyticsComputeOptions _options;
     private readonly ILogger<ChampionBuildComputeService> _logger;
+    private readonly ChampionBuildPartition? _partition;
 
     public ChampionBuildComputeService(
         TranscendenceContext context,
         IOptions<ChampionAnalyticsComputeOptions> options,
-        ILogger<ChampionBuildComputeService> logger)
+        ILogger<ChampionBuildComputeService> logger,
+        ChampionBuildPartition? partition = null)
     {
         _context = context;
         _options = options.Value;
         _logger = logger;
+        _partition = partition;
     }
 
     /// <summary>
@@ -100,22 +103,18 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         if (maxParticipants is { } limit)
             baseQuery = baseQuery.OrderBy(mp => mp.Id).Take(limit + 1);
 
-        var matchData = await baseQuery
-            .Select(mp => new
-            {
-                mp.Win,
-                MatchGuid = mp.Match.Id,
-                mp.ParticipantId,
-                mp.SummonerSpell1Id,
-                mp.SummonerSpell2Id,
-                Items = mp.Items.Select(i => i.ItemId).ToList(),
-                Runes = mp.Runes.Select(r => new StoredRuneSelection(
+        var published = _partition == null ? null : await _partition.ReadAsync(championId, effectiveRole, patch,
+            normalizedQueue, regionFilter, rankTierScope.Tiers, ct);
+        var matchData = published ?? await baseQuery
+            .Select(mp => new ChampionBuildParticipant(mp.Id, mp.Win, mp.MatchId, mp.ParticipantId, mp.SummonerSpell1Id, mp.SummonerSpell2Id,
+                mp.Items.OrderBy(i => i.SlotIndex).Select(i => i.ItemId).ToList(),
+                mp.Runes.OrderBy(r => r.SelectionTree).ThenBy(r => r.SelectionIndex).ThenBy(r => r.RuneId).Select(r => new StoredRuneSelection(
                     r.RuneId,
                     r.SelectionTree,
                     r.SelectionIndex,
-                    r.StyleId)).ToList()
-            })
+                    r.StyleId)).ToList()))
             .ToListAsync(ct);
+        matchData.Sort((left, right) => left.Id.CompareTo(right.Id));
 
         if (maxParticipants is { } inputLimit && (matchData.Count == 0 || matchData.Count > inputLimit))
             return null;
@@ -282,8 +281,14 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         // with completion timing, and 4th/5th/6th situational) from the same participants' timeline data.
         // baseQuery is reused so the timeline fetches join on (MatchId, ParticipantId) and read only
         // this champion's purchase/skill rows, not all 10 participants per match.
+        var timelineParticipants = baseQuery;
+        if (published != null)
+        {
+            var selectedIds = published.Select(p => p.Id).ToArray();
+            timelineParticipants = _context.MatchParticipants.AsNoTracking().Where(p => selectedIds.Contains(p.Id));
+        }
         var sections = await new ChampionBuildPathBuilder(_context).ComputeBuildPathSectionsAsync(
-            baseQuery,
+            timelineParticipants,
             matchData.Select(m => new ChampionBuildPathBuilder.BuildPathParticipantInput(
                 m.MatchGuid, m.ParticipantId, m.Win, m.SummonerSpell1Id, m.SummonerSpell2Id)).ToList(),
             ct);

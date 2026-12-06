@@ -2,6 +2,8 @@ namespace Transcendence.Service.Core.Services.Analytics.Models;
 
 public class ChampionAnalyticsComputeOptions
 {
+    public bool UseProPlayrateProjection { get; set; }
+
     public int MinimumGamesRequired { get; set; } = 100;
     public int MaturingPatchMinimumGamesRequired { get; set; } = 70;
     public int EarlyPatchMinimumGamesRequired { get; set; } = 40;

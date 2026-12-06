@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130060806_MatchupPatchDiscoveryIndex";
+    public override string LastMigrationId => "20261206055652_IndexProPlayrateParticipants";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -3458,6 +3458,46 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.ToTable("RankObservations", "historical");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ProPlayrateChange", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("MatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Players")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("RemovedPatch")
+                    .HasColumnType("text");
+
+                b.Property<bool>("ResolveParticipants")
+                    .HasColumnType("boolean");
+
+                b.HasKey("Id");
+
+                b.ToTable("ProPlayrateChanges");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ProPlayratePlayer", b =>
+            {
+                b.Property<string>("Patch")
+                    .HasColumnType("text");
+
+                b.Property<string>("Puuid")
+                    .HasColumnType("text");
+
+                b.Property<string>("Counts")
+                    .HasColumnType("text");
+
+                b.HasKey("Patch", "Puuid");
+
+                b.ToTable("ProPlayratePlayers");
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ScopeMatchCountStat", b =>
             {
                 b.Property<Guid>("Id")
@@ -3691,6 +3731,10 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .HasColumnType("boolean");
 
                 b.HasKey("Id");
+
+                b.HasIndex("Puuid")
+                    .HasFilter("\"Puuid\" IS NOT NULL")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                 b.HasIndex("SummonerId");
 

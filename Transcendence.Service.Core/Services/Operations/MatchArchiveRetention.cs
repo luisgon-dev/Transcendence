@@ -262,6 +262,10 @@ public sealed class MatchArchiveRetention(
                     await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"Patches\" IN SHARE MODE", ct);
                     if ((await ProtectedPatchesAsync(ct)).Contains(chunk.Patch)) return;
                     await db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).ExecuteDeleteAsync(ct);
+                    db.Set<ProPlayrateChange>().Add(new ProPlayrateChange
+                    {
+                        Id = Guid.CreateVersion7(), RemovedPatch = chunk.Patch
+                    });
                     await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id && ids.Contains(x.MatchId)).ExecuteDeleteAsync(ct);
                     if (chunk.LegacySource)
                         await db.Database.ExecuteSqlRawAsync("DELETE FROM _patch_archive_pending WHERE \"Id\"=ANY({0})", new object[] { ids.ToArray() }, ct);

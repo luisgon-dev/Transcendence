@@ -191,14 +191,22 @@ def probe_competitive_intelligence(base):
         "role": "MIDDLE", "rankTier": "EMERALD_PLUS", "region": "NA1", "patch": "99.1",
         "allies": [{"championId": 89, "role": "UTILITY"}],
         "enemies": [{"championId": 238, "role": "MIDDLE"}], "bans": [], "championPool": [103]})
-    if not any(candidate.get("championId") == 103 and candidate.get("laneMatchup") for candidate in analysis.get("candidates", [])):
+    ahri = next((c for c in analysis.get("candidates", []) if c["championId"] == 103), {})
+    lane = ahri.get("laneMatchup") or {}
+    ally = next((a["observed"] for a in ahri.get("allySynergies", []) if a["partnerChampionId"] == 89), {})
+    observed = lane.get("observed") or {}
+    if (lane.get("partnerChampionId"), observed.get("games"), observed.get("wins"),
+            ally.get("games"), ally.get("wins")) != (238, 180, 135, 150, 110):
         raise RuntimeError("Seeded draft analysis did not return matchup evidence")
     builds = read(prefix + "/draft/build/103?role=MIDDLE&opponentChampionId=238&patch=99.1&region=NA1&rankTier=EMERALD_PLUS")
     lab = builds.get("buildLab") or {}
-    if not lab.get("available") or not any(stage.get("options") for stage in lab.get("stages", [])):
+    first_item = next((s for s in lab.get("stages", []) if s["family"] == "ITEM" and s["stage"] == 1), {})
+    item_counts = {o["actionKey"]: o["games"] for o in first_item.get("options", [])}
+    if not lab.get("available") or first_item.get("scope") != "MATCHUP" or item_counts != {"6655": 130, "3157": 90}:
         raise RuntimeError("Seeded draft build analysis did not return observed choices")
     history = read(prefix + "/analytics/history/103?role=MIDDLE&region=NA1&rankTier=GOLD&window=4")
-    if not any(point.get("patch") == "99.1" and point.get("games") == 50 for point in history.get("trend", [])):
+    cohorts = {p["patch"]: (p["games"], p["wins"], p["provenance"]["recentPreMatch"]) for p in history["trend"]}
+    if cohorts.get("99.1") != (50, 30, 50) or cohorts.get("99.0") != (40, 20, 40):
         raise RuntimeError("Seeded historical research did not return the expected cohort")
     lookup = read(prefix + "/summoners/na/Kronic/NA1")
     summoner = (lookup.get("profile") or {}).get("summonerId")
@@ -209,8 +217,19 @@ def probe_competitive_intelligence(base):
     if not games or coach.get("summonerId") != summoner:
         raise RuntimeError("Seeded coaching report did not return match facts")
     review = read(prefix + f"/summoners/{summoner}/coaching/matches/{games[0]['matchId']}")
-    if review.get("status") != "ready" or not review.get("frames"):
+    frame_times = [f["timestampMs"] for f in review.get("frames", [])]
+    if (review.get("status") != "ready" or review.get("game", {}).get("matchId") != games[0]["matchId"]
+            or review.get("eventCoverageComplete") is not False or frame_times != [0, 600000, 900000, 1500000, 1800000]):
         raise RuntimeError("Seeded coaching review did not return a captured timeline")
+    tier = read(prefix + "/analytics/tierlist?patch=99.1&rankTier=ALL&role=MIDDLE&includeLowSample=true")
+    ranks = [(r["championId"], r["rank"], r["grade"], r["games"]) for r in tier["entries"]]
+    if ranks != [(157, 1, "A", 800)] or tier["lowSampleCount"] != 0:
+        raise RuntimeError("Seeded tier board differs from the MIDDLE cohort")
+    for scope, players in (("pro", 2), ("highelo", 2), ("all", 3)):
+        board = read(prefix + f"/analytics/pro/champions?patch=99.1&region=NA1&scope={scope}")
+        rows = [(r["championId"], r["games"], r["wins"], r["uniquePlayers"]) for r in board["champions"]]
+        if rows != [(157, 20 * players, 10 * players, players)]:
+            raise RuntimeError(f"Seeded pro play-rate differs for {scope}")
 
 
 class Engine:
@@ -373,17 +392,18 @@ class Engine:
         value["deployed"] = json.loads(current.read_text())["release"] if current.exists() else "legacy"
         write_json(self.state / "status.json", value)
         try:
-            self.export_metrics(phase, value["checkedAt"], current_verified)
+            self.export_metrics(phase, value["checkedAt"], value["deployed"], current_verified)
         except OSError:
             print("Release status saved; metrics exporter directory needs attention", flush=True)
         print(json.dumps(value), flush=True)
 
-    def export_metrics(self, phase, checked_at, current_verified=False):
+    def export_metrics(self, phase, checked_at, deployed, current_verified=False):
         directory = Path(os.environ.get("TRN_RELEASE_TEXTFILE_DIR", self.state / "textfile"))
         directory.mkdir(parents=True, exist_ok=True)
         directory.chmod(0o755)
         temporary = directory / "release.prom.tmp"
         temporary.write_text(
+            f'transcendence_deployed_release_info{{release={json.dumps(deployed)}}} 1\n'
             f'transcendence_release_healthy {int(phase == "healthy" or current_verified)}\n'
             f'transcendence_release_checked_timestamp_seconds {checked_at}\n'
             f'transcendence_release_quarantined {int(phase in ("quarantined", "failed", "rollback_failed"))}\n')

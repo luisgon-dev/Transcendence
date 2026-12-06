@@ -30,6 +30,7 @@ def build(revision, records, output):
               ROOT / "config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml",
               ROOT / "config/monitoring/grafana/provisioning/alerting/deployment.yml"]
     paths += sorted((ROOT / "scripts/ops").glob("release_*.py"))
+    paths += [ROOT / "scripts/ops/data-health-sweep.sh", ROOT / "scripts/ops/build-lab-capacity.sql"]
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.service"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.timer"))
     paths += [ROOT / "scripts/ops/transcendence-restore-drill.service",

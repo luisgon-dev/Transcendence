@@ -392,12 +392,15 @@ class DeploymentTests(ReleaseFixture):
         player = '11111111-1111-4111-8111-111111111111'
         payloads = [
             {'champions': [{'championId': 103}], 'catalogPatch': '99.1'},
-            {'candidates': [{'championId': 103, 'laneMatchup': {'games': 50}}]},
-            {'buildLab': {'available': True, 'stages': [{'options': [{'actionKey': '6655'}]}]}},
-            {'trend': [{'patch': '99.1', 'games': 50}]},
+            {'candidates': [{'championId': 103, 'laneMatchup': {'partnerChampionId': 238, 'observed': {'games': 180, 'wins': 135}}, 'allySynergies': [{'partnerChampionId': 89, 'observed': {'games': 150, 'wins': 110}}]}]},
+            {'buildLab': {'available': True, 'stages': [{'family': 'ITEM', 'stage': 1, 'scope': 'MATCHUP', 'options': [{'actionKey': '6655', 'games': 130}, {'actionKey': '3157', 'games': 90}]}]}},
+            {'trend': [{'patch': '99.1', 'games': 50, 'wins': 30, 'provenance': {'recentPreMatch': 50}}, {'patch': '99.0', 'games': 40, 'wins': 20, 'provenance': {'recentPreMatch': 40}}]},
             {'status': 'ready', 'profile': {'summonerId': player}},
             {'summonerId': player, 'recentGames': [{'matchId': 'NA1_FIXTURE'}]},
-            {'status': 'ready', 'frames': [{'timestampMs': 900000}]}
+            {'status': 'ready', 'game': {'matchId': 'NA1_FIXTURE'}, 'eventCoverageComplete': False,
+             'frames': [{'timestampMs': t} for t in (0, 600000, 900000, 1500000, 1800000)]},
+            {'entries': [{'championId': 157, 'rank': 1, 'grade': 'A', 'games': 800}], 'lowSampleCount': 0},
+            *[{'champions': [{'championId': 157, 'games': 20*p, 'wins': 10*p, 'uniquePlayers': p}]} for p in (2, 2, 3)]
         ]
         def responses(values):
             for value in values:
@@ -408,7 +411,7 @@ class DeploymentTests(ReleaseFixture):
                 yield response
         with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads)):
             deploy.probe_competitive_intelligence('https://example.com')
-        with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads[:-1] + [{'status': 'summaryOnly', 'frames': []}])):
+        with patch.object(deploy.urllib.request, 'urlopen', side_effect=responses(payloads[:6] + [{'status': 'summaryOnly', 'frames': []}])):
             with self.assertRaisesRegex(RuntimeError, 'captured timeline'):
                 deploy.probe_competitive_intelligence('https://example.com')
 

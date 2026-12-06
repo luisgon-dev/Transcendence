@@ -10,6 +10,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Coaching;
+using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
 using DataMatch = Transcendence.Data.Models.LoL.Match.Match;
@@ -23,7 +24,8 @@ public class MatchTimelineIngestionJob(
     IRiotRateGate rateGate,
     IOptions<TimelineIngestionOptions> options,
     IOptions<BuildLabOptions> buildLabOptions,
-    ILogger<MatchTimelineIngestionJob> logger)
+    ILogger<MatchTimelineIngestionJob> logger,
+    BuildLabTelemetry? telemetry = null)
 {
     /// <summary>
     /// What every ingest captures regardless of configuration: ordered item purchases + skill orders.
@@ -125,6 +127,7 @@ public class MatchTimelineIngestionJob(
             return;
         }
 
+        var enteredBuildLabCohort = false;
         try
         {
             // Pace under the per-region Riot budget; if it's exhausted, leave this match for the next
@@ -135,7 +138,7 @@ public class MatchTimelineIngestionJob(
                 return;
             }
 
-            state.LastAttemptAtUtc = DateTime.UtcNow;
+            var attemptedAtUtc = DateTime.UtcNow;
 
             var timeline = await riotApiContext.Api.MatchV5()
                 .GetTimelineAsync(regionalRoute, matchId, ct);
@@ -177,6 +180,14 @@ public class MatchTimelineIngestionJob(
             if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
                 return;
 
+            await db.Entry(state).ReloadAsync(ct);
+            if (state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion &&
+                (!needsCoachingCapture || await db.Set<CoachingTimelinePayload>().AnyAsync(
+                    x => x.MatchId == match.Id && x.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion, ct)))
+                return;
+
+            var hadBuildLabTimeline = state.SchemaVersion >= CurrentTimelineSchemaVersion && state.LastSuccessAtUtc.HasValue;
+            state.LastAttemptAtUtc = attemptedAtUtc;
             await ReconcileSnapshotsAsync(db, match.Id, snapshots, ct);
 
             // Derive and stage the ordered build path (item purchases + skill orders) from the same
@@ -202,6 +213,8 @@ public class MatchTimelineIngestionJob(
 
             await db.SaveChangesAsync(ct);
             await writeTx.CommitAsync(ct);
+            enteredBuildLabCohort = !hadBuildLabTimeline && state.SchemaVersion >= CurrentTimelineSchemaVersion &&
+                                    match.Status == FetchStatus.Success && match.Duration >= 300;
         }
         catch (OperationCanceledException)
         {
@@ -248,6 +261,8 @@ public class MatchTimelineIngestionJob(
                     TimeSpan.FromSeconds(delaySeconds));
             }
         }
+        if (enteredBuildLabCohort && !string.IsNullOrWhiteSpace(match.Patch))
+            telemetry?.RecordEligibleTimelineArrival(match.Patch);
     }
 
     public static IReadOnlyList<int> BuildMinuteMarks(int durationSeconds, int intervalMinutes, int anchorMark)

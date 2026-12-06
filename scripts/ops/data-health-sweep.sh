@@ -55,6 +55,15 @@ fi
 # A failed database check must not discard completed page probes and leave yesterday's gauges
 # looking healthy. Missing snapshot ages are explicitly covered by this independent failure gauge.
 printf 'transcendence_snapshot_probe_failure %s\n' "$snapshot_failed" >>"$metrics"
+capacity_failed=0
+if timeout --signal=TERM --kill-after=1 8 docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=500 -c application_name=transcendence-capacity' \
+  "${PG_CONTAINER:-transcendence-postgres}" psql -X -U "${PG_USER:-postgres}" -d "${PG_DB:-transcendence}" -At -v ON_ERROR_STOP=1 \
+  <"$(dirname "${BASH_SOURCE[0]}")/build-lab-capacity.sql" >"${scratch}/capacity.prom"; then
+  cat "${scratch}/capacity.prom" >>"$metrics"
+else
+  capacity_failed=1
+fi
+printf 'transcendence_capacity_probe_failure %s\n' "$capacity_failed" >>"$metrics"
 receipt=${TRN_OFFHOST_RESTORE_RECEIPT:-/mnt/transcendence-backups/verified-recovery/$(hostname).prom}
 if receipt_timestamp=$(timeout --kill-after=1 3 awk -v now="$(date +%s)" '
   NR == 1 && NF == 2 && $1 == "transcendence_offhost_restore_last_success_timestamp_seconds" && $2 ~ /^[0-9]+$/ && $2 > 0 && $2 <= now { value=$2 }

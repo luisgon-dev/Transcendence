@@ -135,15 +135,14 @@ counting.
 
 ### Full-response checks and durable snapshot ages
 
-Install `scripts/ops/transcendence-data-health.{service,timer}` and `data-health-sweep.sh` on the
-Docker host. Every five minutes it publishes full streamed response time and fallback failures for
+Install `scripts/ops/transcendence-data-health.{service,timer}` and install `build-lab-capacity.sql` beside `data-health-sweep.sh` on the Docker host. Every five minutes it publishes full streamed response time and fallback failures for
 leaderboards, Ahri and Kronic, plus snapshot ages and full I/O pressure, to the existing node-exporter
 textfile mount. This complements browser Web Vitals and the nightly bounded Lighthouse runner.
 HTTP reads have an outer 14-second timeout in addition to curl's 12-second deadline. The database
 read has a five-second statement budget and an outer eight-second timeout. A database probe failure
 publishes `transcendence_snapshot_probe_failure=1` and retains current page results; it does not
 publish partial snapshot ages or freeze the complete metrics file. The page-data alert covers this
-gauge too. The systemd unit allows 75 seconds for the bounded checks and shutdown margin.
+gauge too. The capacity query has its own five-second statement budget and eight-second outer deadline. A failure sets `transcendence_capacity_probe_failure` and preserves successful page and snapshot checks. The systemd unit allows 75 seconds for the bounded checks and shutdown margin.
 The provisioned rules warn on missing probes, repeated backend fallbacks, leaderboard age above
 thirty minutes (or absent snapshots), and default synergy age above eight hours (or absent snapshots).
 Two rules watch ingestion from outside the worker, because the in-worker ingestion-health alert runs on

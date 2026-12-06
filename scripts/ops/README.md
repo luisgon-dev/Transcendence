@@ -383,6 +383,7 @@ priority can starve the probe's own executable/file reads on a saturated HDD and
 75-second service deadline even when the HTTP/database checks are individually bounded.
 
 ```bash
+install -D -m 0644 build-lab-capacity.sql /root/deploy/build-lab-capacity.sql
 install -D -m 0755 data-health-sweep.sh /root/deploy/data-health-sweep.sh
 install -D -m 0644 transcendence-data-health.service /etc/systemd/system/transcendence-data-health.service
 install -D -m 0644 transcendence-data-health.timer /etc/systemd/system/transcendence-data-health.timer

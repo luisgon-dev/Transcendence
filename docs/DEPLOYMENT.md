@@ -432,6 +432,8 @@ during normal serving.
 
 The competitive-intelligence release includes new Grafana dashboard and alert provisioning files in its signed bundle. After the application release is healthy, sync `config/monitoring/grafana/dashboards/competitive-intelligence.json` and `config/monitoring/grafana/provisioning/alerting/competitive-intelligence.yml` to the existing monitoring stack. Confirm historical and coaching last-success gauges, processed-match counters, archive replay failures and dirty-benchmark age at the actual worker metrics target. Initial historical coverage grows incrementally and should not be presented as fully backfilled until its reported archive coverage confirms that.
 
+Install the signed `scripts/ops/build-lab-capacity.sql` at `/root/deploy/build-lab-capacity.sql` before replacing `/root/deploy/data-health-sweep.sh` with its signed counterpart. The existing data-health timer runs both queries. After reloading the competitive-intelligence dashboard and alert rules, verify `transcendence_capacity_probe_failure == 0`, the recent eligible sample, and the deployed release label. Confirm both recent counts and patch-scoped backlog observations before interpreting rates.
+
 The release and backup services write textfile metrics into the existing
 `/var/lib/transcendence-perf/textfile` collector directory. Override with
 `TRN_RELEASE_TEXTFILE_DIR` only if node-exporter mounts that same directory.

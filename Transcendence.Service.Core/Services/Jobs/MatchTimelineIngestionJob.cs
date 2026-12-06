@@ -127,6 +127,7 @@ public class MatchTimelineIngestionJob(
             return;
         }
 
+        var previousSuccess = state.LastSuccessAtUtc;
         var enteredBuildLabCohort = false;
         try
         {
@@ -172,11 +173,7 @@ public class MatchTimelineIngestionJob(
                 throw new InvalidOperationException("No participant snapshots could be derived from timeline frames.");
 
             await using var writeTx = await db.Database.BeginTransactionAsync(ct);
-            if (db.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
-            {
-                await db.Database.ExecuteSqlAsync(
-                    $"SELECT pg_advisory_xact_lock(hashtextextended({matchId}, 0))", ct);
-            }
+            await LockMatchAsync(matchId, ct);
             if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
                 return;
 
@@ -223,11 +220,9 @@ public class MatchTimelineIngestionJob(
         catch (Exception ex) when (RiotRateLimitHandling.TryGetRetryAfter(ex, out var retryAfter))
         {
             rateGate.Pause(regionalRoute.ToString(), retryAfter);
-            state.LastAttemptAtUtc = DateTime.UtcNow;
-            state.LastError = "Deferred: Riot returned 429; honoring Retry-After.";
-            state.SourcePatch = match.Patch;
-            state.Status = MatchTimelineFetchStatus.TemporaryFailure;
-            await db.SaveChangesAsync(ct);
+            if (await RecordFailureAsync(match, previousSuccess, "Deferred: Riot returned 429; honoring Retry-After.",
+                    maxRetryAttempts, rateLimited: true, ct) is null)
+                return;
 
             backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
                 job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None),
@@ -240,29 +235,53 @@ public class MatchTimelineIngestionJob(
         }
         catch (Exception ex)
         {
-            state.RetryCount++;
-            state.LastAttemptAtUtc = DateTime.UtcNow;
-            state.LastError = ex.Message.Length > 1024 ? ex.Message[..1024] : ex.Message;
-            state.SourcePatch = match.Patch;
-            state.Status = state.RetryCount >= maxRetryAttempts
-                ? MatchTimelineFetchStatus.PermanentlyFailed
-                : MatchTimelineFetchStatus.TemporaryFailure;
-
-            await db.SaveChangesAsync(ct);
+            var failure = await RecordFailureAsync(match, previousSuccess, ex.Message, maxRetryAttempts, rateLimited: false, ct);
+            if (failure == null)
+                return;
 
             logger.LogWarning(ex, "[Timeline] Failed to ingest timeline for {MatchId}. Attempt {Attempt}/{Max}.",
-                matchId, state.RetryCount, maxRetryAttempts);
+                matchId, failure.RetryCount, maxRetryAttempts);
 
-            if (state.Status == MatchTimelineFetchStatus.TemporaryFailure)
+            if (failure.Status == MatchTimelineFetchStatus.TemporaryFailure)
             {
-                var delaySeconds = Math.Min(300, (int)Math.Pow(2, Math.Max(0, state.RetryCount - 1)) * 30);
+                var delaySeconds = Math.Min(300, (int)Math.Pow(2, Math.Max(0, failure.RetryCount - 1)) * 30);
                 backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
                     job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None),
                     TimeSpan.FromSeconds(delaySeconds));
             }
         }
+
         if (enteredBuildLabCohort && !string.IsNullOrWhiteSpace(match.Patch))
             telemetry?.RecordEligibleTimelineArrival(match.Patch);
+    }
+
+    private async Task LockMatchAsync(string matchId, CancellationToken ct)
+    {
+        if (db.Database.IsNpgsql())
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({matchId}, 0))", ct);
+    }
+
+    private async Task<MatchTimelineFetchState?> RecordFailureAsync(DataMatch match, DateTime? previousSuccess,
+        string message, int maxRetryAttempts, bool rateLimited, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockMatchAsync(match.MatchId, ct);
+        var current = await db.MatchTimelineFetchStates.IgnoreQueryFilters().SingleAsync(s => s.MatchId == match.Id, ct);
+        if (current.LastSuccessAtUtc != previousSuccess || await db.MatchArchiveEntries.AnyAsync(e => e.MatchId == match.Id, ct))
+            return null;
+
+        if (!rateLimited)
+            current.RetryCount++;
+        current.LastAttemptAtUtc = DateTime.UtcNow;
+        current.LastError = message.Length > 1024 ? message[..1024] : message;
+        current.SourcePatch = match.Patch;
+        current.Status = !rateLimited && current.RetryCount >= maxRetryAttempts
+            ? MatchTimelineFetchStatus.PermanentlyFailed
+            : MatchTimelineFetchStatus.TemporaryFailure;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return current;
     }
 
     public static IReadOnlyList<int> BuildMinuteMarks(int durationSeconds, int intervalMinutes, int anchorMark)

@@ -1431,3 +1431,13 @@ The one-shot command publishes one bounded pass from an already migrated Postgre
 ### Production-derived Build Lab replay
 
 The backend suite copies the versioned patch 16.23 aggregate fixture into the integration-test output. Use `dotnet test tests/Transcendence.IntegrationTests --filter Category=LiveReplay` with Docker running. The 425 rows were sampled from published champion 103 and 81 cells on December 2, 2026 UTC. They contain public gameplay aggregate dimensions and counts. The pressure replay uses production host full-I/O observations of 63.90%, 45.24% and 10.99% to cover hard, soft and normal conditions. The source-parity test also accepts an explicit `TRANSCENDENCE_BUILDLAB_LIVE_REPLAY_CSV` path. Missing input fails the test.
+
+### Verify public analytics against live data
+
+Run the bounded six-feature check for a published patch against the normal API. It checks tier ranks and low-sample filtering, pro cohort sizes and ordering, observed draft roles, historical rank provenance, build-stage scopes, and the coaching dashboard and captured timeline for the selected public profile.
+
+```sh
+python3 scripts/ops/release_analytics_checks.py --api https://api.kronic.one/api/lol --patch 16.23
+```
+
+For candidate/reference parity, point both instances at identical isolated source data and add `--reference-api http://127.0.0.1:8081/api/lol`. The command returns a nonzero exit code for different evidence or a failed invariant. Each feature reports its observation count and a digest. The CLI accepts `--profile REGION NAME TAG` and `--champion ID`. The independent seeded release probe checks expected counts, wins, cohort overlap, draft partners, build actions, tier ranks and coaching frame times.

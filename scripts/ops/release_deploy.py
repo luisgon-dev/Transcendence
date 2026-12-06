@@ -267,6 +267,24 @@ class Engine:
     def cid(self, component):
         return self.compose("ps", "-a", "-q", component).strip()
 
+    def participant_index_ready(self, migration):
+        sql = r'''SELECT to_regclass('public."__EFMigrationsHistory"') IS NOT NULL AS has_history \gset
+\if :has_history
+SELECT EXISTS (SELECT FROM public."__EFMigrationsHistory" WHERE "MigrationId" = :'migration')
+   AND EXISTS (SELECT FROM pg_catalog.pg_index
+               WHERE indexrelid = to_regclass('public."IX_MatchParticipants_Puuid"')
+                 AND indrelid = to_regclass('public."MatchParticipants"')
+                 AND indisready AND indisvalid AND indislive);
+\else
+SELECT false;
+\endif
+'''
+        client = 'exec psql -XqAt -v ON_ERROR_STOP=1 -v "migration=$1" -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"'
+        state = self.compose("exec", "-T", "postgres", "sh", "-c", client, "psql", migration, input=sql, timeout=30).strip()
+        if state not in ("t", "f"):
+            raise RuntimeError("Cannot determine participant index migration state")
+        return state == "t"
+
     def inspect(self, component):
         cid = self.cid(component)
         if not cid:
@@ -509,8 +527,12 @@ class Engine:
                 self.wait(["clickhouse"])
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "operational-logs-init")
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "web-cache-init")
+            index_migration = self.manifest.get("participantIndexMigration")
+            migration_timeout = 7500 if index_migration and not self.participant_index_ready(index_migration) else 900
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Database__AutoMigrate=true",
-                         "-e", "Database__MigrateOnly=true", "--name", self.migration_name, "service", timeout=900)
+                         "-e", "Database__MigrateOnly=true", "--name", self.migration_name, "service", timeout=migration_timeout)
+            if index_migration and not self.participant_index_ready(index_migration):
+                raise RuntimeError("The participant index migration did not leave a recorded migration and a valid index")
             self.status("deploying")
             changed = True
             if mode == "blue-green":

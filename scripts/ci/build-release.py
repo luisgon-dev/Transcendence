@@ -31,6 +31,7 @@ def build(revision, records, output):
               ROOT / "config/monitoring/grafana/provisioning/alerting/deployment.yml"]
     paths += sorted((ROOT / "scripts/ops").glob("release_*.py"))
     paths += [ROOT / "scripts/ops/data-health-sweep.sh", ROOT / "scripts/ops/build-lab-capacity.sql"]
+    paths += [ROOT / "scripts/ops/transcendence-release.service"]
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.service"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.timer"))
     paths += [ROOT / "scripts/ops/transcendence-restore-drill.service",
@@ -40,6 +41,9 @@ def build(revision, records, output):
              for p in paths if p.is_file()}
     manifest = dict(schema=1, release=f"release-{revision}", revision=revision,
                     images=images, files=files, databaseRollback="application-only", buildLabStorageProtocol=1)
+    participant_migration = next((ROOT / "Transcendence.Service/Migrations").glob("*_IndexProPlayrateParticipants.cs"), None)
+    if participant_migration:
+        manifest["participantIndexMigration"] = participant_migration.stem
     output.mkdir(parents=True, exist_ok=True)
     (output / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
     with tarfile.open(output / "release.tgz", "w:gz") as archive:

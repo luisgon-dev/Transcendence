@@ -130,10 +130,24 @@ class ContractTests(ReleaseFixture):
         self.assertNotEqual(environment['WEB_IMAGE'], 'untrusted:main')
 
     def test_complete_bundle_round_trips_and_corruption_is_rejected(self):
-        self.assertEqual(deploy.load_manifest(self.bundle)['revision'], SHA)
+        manifest = deploy.load_manifest(self.bundle)
+        self.assertEqual(manifest['revision'], SHA)
+        unit = 'scripts/ops/transcendence-release.service'
+        self.assertIn(unit, manifest['files'])
+        self.assertIn('TimeoutStartSec=3h', (self.bundle / unit).read_text().splitlines())
         (self.bundle / 'compose.yml').write_text('changed configuration')
         with self.assertRaisesRegex(ValueError, 'checksum'):
             deploy.load_manifest(self.bundle)
+
+    def test_only_bundles_containing_the_online_index_declare_its_migration(self):
+        source = self.root / 'source'
+        migrations = source / 'Transcendence.Service/Migrations'
+        migrations.mkdir(parents=True)
+        with patch.object(builder, 'ROOT', source):
+            self.assertNotIn('participantIndexMigration', builder.build(SHA, self.records, self.output))
+            migration = migrations / '20261206055652_IndexProPlayrateParticipants.cs'
+            migration.touch()
+            self.assertEqual(builder.build(SHA, self.records, self.output)['participantIndexMigration'], migration.stem)
 
     def test_incomplete_or_mixed_revision_cannot_become_a_release(self):
         path = self.records / 'web.json'
@@ -199,12 +213,15 @@ class FakeEngine(deploy.Engine):
     def compose(self, *args, **kwargs):
         if args[0] == 'config':
             return json.dumps(self.config)
+        if args[0] == 'exec' and 'pg_catalog.pg_index' in kwargs.get('input', ''):
+            return 't\n'
         if args[0] == 'up':
             self.events.append('replace:' + args[-1])
             if self.fail == args[-1]:
                 raise RuntimeError('injected replacement failure')
         elif 'Database__MigrateOnly=true' in args:
             self.events.append('migrate')
+            self.migration_timeout = kwargs['timeout']
             if self.fail == 'migrate':
                 raise RuntimeError('injected migration failure')
         return ''
@@ -262,6 +279,42 @@ class DeploymentTests(ReleaseFixture):
             if engine.fail == 'probe':
                 probe.side_effect = RuntimeError('wrong release served')
             engine.apply('https://example.com', '/profile', **kwargs)
+
+    def test_production_migration_budget_tracks_online_index_adoption(self):
+        migration = '20261206055652_IndexProPlayrateParticipants'
+        for marker, ready, seconds in ((migration, False, 7500), (migration, True, 900), (None, False, 900)):
+            with self.subTest(marker=marker, ready=ready):
+                engine = FakeEngine(self)
+                if marker:
+                    engine.manifest['participantIndexMigration'] = marker
+                else:
+                    engine.manifest.pop('participantIndexMigration', None)
+                with patch.object(engine, 'participant_index_ready', side_effect=[ready, True]) as inspect:
+                    self.apply(engine)
+                self.assertEqual(engine.migration_timeout, seconds)
+                self.assertEqual([call.args for call in inspect.call_args_list], [(migration,), (migration,)] if marker else [])
+                (self.state / 'current.json').unlink()
+                (self.state / 'current').unlink()
+
+    def test_invalid_participant_index_keeps_previous_blue_green_release(self):
+        engine = FakeEngine(self)
+        engine.manifest['participantIndexMigration'] = '20261206055652_IndexProPlayrateParticipants'
+        prior_revision = 'c' * 40
+        prior = dict(release='release-' + prior_revision, config=str(self.root / 'prior.json'), candidate='prior-slot', mode='blue-green')
+        deploy.write_json(self.state / 'current.json', prior)
+        deploy.write_json(Path(prior['config']), self.config())
+        (self.state / 'current').symlink_to(self.root / prior['release'], target_is_directory=True)
+        traffic = self.root / 'traffic.yml'
+        traffic.write_text('prior-slot')
+        with patch.object(engine, 'participant_index_ready', return_value=False), patch.object(deploy, 'wait_for_public') as probe:
+            with self.assertRaisesRegex(RuntimeError, 'valid index'):
+                self.apply(engine, mode='blue-green', traffic_file=traffic, network='production-network')
+        self.assertEqual(traffic.read_text(), 'prior-slot')
+        self.assertFalse(any(event.startswith(('replace:', 'rollback:')) for event in engine.events))
+        self.assertEqual((self.state / 'current').readlink(), self.root / prior['release'])
+        self.assertEqual(json.loads((self.state / 'current.json').read_text()), prior)
+        self.assertEqual(json.loads(Path(prior['config']).read_text()), self.config())
+        probe.assert_called_once_with('https://example.com', prior_revision, '/profile', route='prior-slot', api_url=None)
 
     def test_success_is_committed_only_after_all_services_and_public_checks(self):
         engine = FakeEngine(self)

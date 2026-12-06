@@ -528,3 +528,11 @@ read-only application verification uses the configured backup command timeout.
 ### Recovery evidence collection
 
 On the trusted recovery host, set `TRN_OFFHOST_RESTORE_RECEIPT_DIR` to a precreated private evidence directory on the backup share, outside the encrypted restic repository. Mount the same directory read-only to the observer where possible. After database identity checks, application queries and cleanup, a successful native restore writes an atomic timestamp for its verified source hostname. Production reads `/mnt/transcendence-backups/verified-recovery/<source-host>.prom`; override the path with `TRN_OFFHOST_RESTORE_RECEIPT` when installing the data-health unit elsewhere. Missing evidence or evidence older than 100 days alerts. Keep the decryption credential outside this shared directory.
+
+## Online index adoption
+
+The signed release records the EF migration for `public."IX_MatchParticipants_Puuid"` and includes `scripts/ops/transcendence-release.service`. Before the first production adoption, install this service unit from the verified bundle, run `systemctl daemon-reload`, and confirm `systemctl show transcendence-release.service -p TimeoutStartUSec` reports three hours.
+
+Before starting the production migration worker, the controller checks the EF history row and the index on `public."MatchParticipants"`. A pending migration or missing or invalid index gives the worker 7,500 seconds. Once the migration is recorded and the index is ready and valid, production migrations use the ordinary 900-second timeout. Earlier signed releases retain their original migration contract. Disposable staging builds the index on an empty participant table before loading its fixtures and keeps its 900-second migration timeout.
+
+The existing web and API containers continue serving during the concurrent build. Monitor `pg_stat_progress_create_index` for progress. The controller checks the history row and index again before changing the active application or route. If this check fails, it records diagnostics and verifies the previously accepted release at its existing route. Inspect the migration and index state before retrying.

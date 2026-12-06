@@ -11,6 +11,7 @@ WITH recent AS MATERIALIZED (
     JOIN "Matches" m ON m."Id" = r."MatchId"
     LEFT JOIN "BuildLabProcessedMatches" ledger ON ledger."MatchId" = r."MatchId"
     WHERE r."SchemaVersion" >= 2 AND m."Status" = 1 AND m."Duration" >= 300
+      AND (ledger."ProcessedAtUtc" IS NULL OR ledger."ProcessedAtUtc" >= r."LastSuccessAtUtc")
       AND (m."QueueId" = 420 OR (m."QueueId" = 0 AND m."QueueType" = '420'))
       AND m."Patch" = (SELECT "Version" FROM "Patches" WHERE "IsActive" ORDER BY "ReleaseDate" DESC, "Version" DESC LIMIT 1)
 ), backlog AS (

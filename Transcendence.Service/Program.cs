@@ -7,6 +7,8 @@ using Microsoft.Extensions.Configuration.Json;
 using Transcendence.Data;
 using Transcendence.Data.Extensions;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Cache;
 using Transcendence.Service.Core.Services.Database;
@@ -340,6 +342,14 @@ if (builder.Configuration.GetValue("Analytics:ClickHouse:PublishOnce", false))
     using var scope = host.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<Transcendence.Service.Core.Services.Analytics.Historical.HistoricalResearchPublisher>()
         .RunAsync(CancellationToken.None);
+    var patch = builder.Configuration["Analytics:Compute:PublishOncePatch"];
+    if (!string.IsNullOrWhiteSpace(patch))
+    {
+        await scope.ServiceProvider.GetRequiredService<ProPlayrateProjection>().RefreshAsync(CancellationToken.None);
+        var snapshots = scope.ServiceProvider.GetRequiredService<IPrecomputedAnalyticsRefresher>();
+        await snapshots.RefreshBuildsAsync(patch, CancellationToken.None);
+        await snapshots.RefreshProSurfacesAsync(patch, CancellationToken.None);
+    }
     return;
 }
 

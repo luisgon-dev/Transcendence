@@ -695,6 +695,7 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
         "JWT_ISSUER=release-stage", "JWT_AUDIENCE=release-stage", f"JWT_SIGNING_KEY={token}",
         "JWT_ACCESS_TOKEN_MINUTES=15", "AUTH_BOOTSTRAP_API_KEY=", f"WEB_TRN_BACKEND_API_KEY={token}",
         "TRN_PUBLIC_ORIGIN=http://127.0.0.1", "BUILD_LAB_ENABLED=true", "TRN_FEATURE_BUILD_LAB=true",
+        "PRO_PLAYRATE_PROJECTION_ENABLED=true", "CHAMPION_BUILD_PARTITION_ID=157", "CHAMPION_BUILD_PARTITION_ROLE=MIDDLE",
         "PGADMIN_EMAIL=", "PGADMIN_PASSWORD=")) + "\n")
     env.chmod(0o600)
     project = "trn-stage-" + secrets.token_hex(6)
@@ -748,13 +749,21 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
                       f"VALUES (gen_random_uuid(), 'release-stage', '{key_hash}', '{token[:8]}', false, now(), now() + interval '1 hour');")
         if not legacy_fixture and "clickhouse" in stores:
             engine.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Analytics__ClickHouse__PublishOnce=true",
-                           "service", timeout=120)
+                           "-e", "Analytics__Compute__PublishOncePatch=99.1", "-e", "Analytics__Pressure__Enabled=false",
+                           "service", timeout=300)
             canonical = engine.compose("exec", "-T", "postgres", "psql", "-qAt", "-U", "postgres", "-d", "release_stage",
                 "-c", 'SELECT count(*), sum("Games") FROM historical."ResearchStats" WHERE "ChampionId"=103 AND "Dimension">0 AND "Games">0').strip()
             published = engine.compose("exec", "-T", "clickhouse", "clickhouse-client", "--query",
                 "SELECT concat(toString(count()),'|',toString(sum(Games))) FROM research.slices_v1 WHERE ChampionId=103").strip()
             if canonical != published or published.startswith("0|"):
                 raise RuntimeError("Staged analytical publication differs from PostgreSQL")
+            players = engine.compose("exec", "-T", "postgres", "psql", "-qAt", "-U", "postgres", "-d", "release_stage",
+                "-c", """SELECT count(*) FROM "ProPlayratePlayers" WHERE "Patch"='99.1' AND "Counts" IS NOT NULL""").strip()
+            builds = engine.compose("exec", "-T", "clickhouse", "clickhouse-client", "--query",
+                "SELECT count(), uniqExact(Id), sum(toUInt8(Win)) FROM research.build_participants_v1 "
+                "WHERE ChampionId=157 AND Role='MIDDLE' AND Patch='99.1' FORMAT TSV").strip()
+            if players != "3" or builds != "800\t800\t400":
+                raise RuntimeError("Staged pro memberships or champion build partition differ from the seeded corpus")
         engine.compose("up", "-d", "--no-deps", "--no-build", "webapi", "web")
         engine.wait(["webapi", "web"])
         port = engine.compose("port", "web", "3000").strip().rsplit(":", 1)[1]

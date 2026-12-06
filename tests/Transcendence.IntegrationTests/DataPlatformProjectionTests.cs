@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Xunit.Abstractions;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
@@ -21,7 +22,7 @@ using Transcendence.Service.Core.Services.RiotApi;
 namespace Transcendence.IntegrationTests;
 
 [Collection(PostgresIntegrationCollection.Name)]
-public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixture)
+public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixture, ITestOutputHelper output)
 {
     private static readonly string Root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
     private sealed record Rune(int RuneId, RuneSelectionTree Tree, int Index, int Style);
@@ -181,6 +182,10 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
             await partition.WithPublicationAsync(98, "MIDDLE", patch.Version, async () =>
                 (await partition.ReadAsync(98, "MIDDLE", patch.Version, QueueCatalog.QueueFamilyRankedSoloDuo, null, null, default))
                     .Should().BeNull(), default);
+            await ChampionBuildVolumeReplay.RunAsync(db, patch.Version, output);
+            settings.Value.BuildPartitionMaxRows = 2500;
+            await ChampionBuildScheduleReplay.VerifyAsync(fixture.ConnectionString, patch.Version, store, settings,
+                fixture.Factory.Services);
         }
         finally
         {

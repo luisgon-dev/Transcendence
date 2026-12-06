@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206055652_IndexProPlayrateParticipants";
+    public override string LastMigrationId => "20261206063520_ChampionBuildRefreshScopes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2006,6 +2006,37 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("ChampionBanScopeStats");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildRefreshScope", b =>
+            {
+                b.Property<string>("Patch")
+                    .HasColumnType("text");
+
+                b.Property<int>("ChampionId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Role")
+                    .HasColumnType("text");
+
+                b.Property<Guid>("AttemptId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime>("AttemptedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("CompletedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("EligibleGames")
+                    .HasColumnType("integer");
+
+                b.Property<Guid>("PublishedRevision")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Patch", "ChampionId", "Role");
+
+                b.ToTable("ChampionBuildRefreshScope");
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildSnapshot", b =>

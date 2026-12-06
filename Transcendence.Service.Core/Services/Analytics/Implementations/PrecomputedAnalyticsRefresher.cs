@@ -60,6 +60,8 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     private readonly IStorageMaintenanceSliceGate? _storageGate;
     private readonly ProPlayrateProjection? _proProjection;
     private readonly ChampionBuildPartition? _buildPartition;
+    private readonly IAnalyticsPressureGate? _buildPressure;
+    private readonly ChampionBuildReadBudget? _buildReadBudget;
 
     public PrecomputedAnalyticsRefresher(
         TranscendenceContext context,
@@ -71,7 +73,9 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         PrecomputedAnalyticsTelemetry? telemetry = null,
         IStorageMaintenanceSliceGate? storageGate = null,
         ProPlayrateProjection? proProjection = null,
-        ChampionBuildPartition? buildPartition = null)
+        ChampionBuildPartition? buildPartition = null,
+        IAnalyticsPressureGate? buildPressure = null,
+        ChampionBuildReadBudget? buildReadBudget = null)
     {
         _context = context;
         _buildService = buildService;
@@ -79,6 +83,8 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         _storageGate = storageGate;
         _proProjection = proProjection;
         _buildPartition = buildPartition;
+        _buildPressure = buildPressure;
+        _buildReadBudget = buildReadBudget;
         _tieringOptions = tieringOptions.Value;
         _precomputedOptions = precomputedOptions?.Value ?? new PrecomputedAnalyticsOptions();
         _telemetry = telemetry;
@@ -230,63 +236,6 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
             patch, roleTierRows.Count, scopeMatchRows.Count, banRows.Count, gradeRows.Count);
 
         return new PrecomputedAnalyticsRefreshResult(roleTierRows.Count, scopeMatchRows.Count, banRows.Count, gradeRows.Count);
-    }
-
-    // ---- ChampionMatchupStat: resumable immutable generations over narrow durable lane-pair facts ----
-
-    public async Task<int> RefreshBuildsAsync(string patch, CancellationToken ct)
-    {
-        var computedAt = DateTime.UtcNow;
-
-        // Played (champion, role) pairs with enough games to produce a build (mirrors the build sample floor).
-        var pairs = await _context.ChampionRoleTierStats
-            .AsNoTracking()
-            .Where(x => x.Patch == patch && x.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo)
-            .GroupBy(x => new { x.ChampionId, x.Role })
-            .Select(g => new { g.Key.ChampionId, g.Key.Role, Games = g.Sum(x => x.Games) })
-            .Where(x => x.Games >= MinBuildGames)
-            .ToListAsync(ct);
-
-        // Compute every (pair, scope) response first (reads), then replace the patch's rows transactionally.
-        var rows = new List<ChampionBuildSnapshot>(pairs.Count * BuildScopes.Length);
-        async Task ComputePairAsync(int championId, string role)
-        {
-            foreach (var (scope, rankTier) in BuildScopes)
-            {
-                var response = await _buildService.ComputeBuildsAsync(
-                    championId, role, rankTier, region: null, patch, ct);
-
-                rows.Add(new ChampionBuildSnapshot
-                {
-                    Patch = patch,
-                    ChampionId = championId,
-                    Role = role,
-                    RankScope = scope,
-                    Payload = BuildSnapshotSerialization.Serialize(response),
-                    ComputedAtUtc = computedAt
-                });
-            }
-        }
-
-        foreach (var pair in pairs)
-        {
-            if (_buildPartition == null)
-                await ComputePairAsync(pair.ChampionId, pair.Role);
-            else
-                await _buildPartition.WithPublicationAsync(pair.ChampionId, pair.Role, patch,
-                    () => ComputePairAsync(pair.ChampionId, pair.Role), ct);
-        }
-
-        await ExecuteInTransactionIfNeededAsync(async () =>
-        {
-            await _context.ChampionBuildSnapshots.Where(x => x.Patch == patch).ExecuteDeleteAsync(ct);
-            _context.ChampionBuildSnapshots.AddRange(rows);
-            await _context.SaveChangesAsync(ct);
-        }, ct);
-
-        _logger.LogInformation("Precompute refresh (builds) patch {Patch}: {Rows} snapshots ({Pairs} champion-roles)",
-            patch, rows.Count, pairs.Count);
-        return rows.Count;
     }
 
     // ---- AnalyticsResponseSnapshot: durable pro-builds + pro-playrate responses (all-region) ----

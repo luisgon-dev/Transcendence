@@ -1011,6 +1011,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<ChampionBuildRefreshScope>().HasKey(x => new { x.Patch, x.ChampionId, x.Role });
         modelBuilder.Entity<ChampionBuildSnapshot>(entity =>
         {
             entity.HasKey(x => x.Id);

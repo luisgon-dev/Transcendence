@@ -240,7 +240,7 @@ the worker verifies registration (3 attempts) and fails if a mandatory job is mi
 | `refresh-precomputed-analytics` | `30 * * * *` | Tier grades and tabular core |
 | `refresh-champion-matchups` | `35 * * * *` | |
 | `refresh-build-resource-analytics` | `40 * * * *` | Build Atlas |
-| `refresh-champion-build-snapshots` | `10 */6 * * *` | |
+| `refresh-champion-build-snapshots` | `* * * * *` | Advances due champion/role snapshots with a six-hour refresh interval. |
 | `refresh-dataset-stats` | `*/5 * * * *` | Public dataset stats snapshot; one grouped pass over `Matches` |
 | `high-elo-profile-refresh` | `0 */2 * * *` | Apex crawl |
 | `pro-roster-discovery` | `15 3 * * *` | Leaguepedia |

@@ -17,6 +17,29 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 internal sealed record ChampionBuildParticipant(Guid Id, bool Win, Guid MatchGuid, int ParticipantId,
     int SummonerSpell1Id, int SummonerSpell2Id, List<int> Items, List<StoredRuneSelection> Runes);
 
+internal static class ChampionBuildSelections
+{
+    internal static async Task<(ILookup<Guid, int> Items, ILookup<Guid, StoredRuneSelection> Runes)> ReadAsync(
+        TranscendenceContext db, IEnumerable<Guid> participantIds, int pageSize, CancellationToken ct, ChampionBuildReadBudget? budget = null)
+    {
+        var items = new List<(Guid Id, int Item)>();
+        var runes = new List<(Guid Id, StoredRuneSelection Rune)>();
+        foreach (var ids in participantIds.Order().Chunk(pageSize))
+        {
+            var itemPage = await ChampionBuildReadBudget.ReadAsync(budget, token => db.MatchParticipantItems.IgnoreQueryFilters().AsNoTracking().Where(i => ids.Contains(i.MatchParticipantId))
+                .OrderBy(i => i.MatchParticipantId).ThenBy(i => i.SlotIndex)
+                .Select(i => new { i.MatchParticipantId, i.ItemId }).ToListAsync(token), ct);
+            items.AddRange(itemPage.Select(i => (i.MatchParticipantId, i.ItemId)));
+            var runePage = await ChampionBuildReadBudget.ReadAsync(budget, token => db.MatchParticipantRunes.IgnoreQueryFilters().AsNoTracking().Where(r => ids.Contains(r.MatchParticipantId))
+                .OrderBy(r => r.MatchParticipantId).ThenBy(r => r.SelectionTree).ThenBy(r => r.SelectionIndex).ThenBy(r => r.RuneId)
+                .Select(r => new { r.MatchParticipantId, Rune = new StoredRuneSelection(r.RuneId, r.SelectionTree, r.SelectionIndex, r.StyleId) })
+                .ToListAsync(token), ct);
+            runes.AddRange(runePage.Select(r => (r.MatchParticipantId, r.Rune)));
+        }
+        return (items.ToLookup(i => i.Id, i => i.Item), runes.ToLookup(r => r.Id, r => r.Rune));
+    }
+}
+
 public sealed class ChampionBuildPartition(TranscendenceContext db, ResearchClickHouse store, IOptions<ResearchClickHouseOptions> settings,
     ILogger<ChampionBuildPartition> logger, IAnalyticsPressureGate? pressure = null, IStorageMaintenanceSliceGate? gate = null)
 {
@@ -28,14 +51,18 @@ public sealed class ChampionBuildPartition(TranscendenceContext db, ResearchClic
     private const string Partition = "tuple({champion:Int32},{role:String})";
     private const string Scope = "ChampionId={champion:Int32} AND Role={role:String} AND Patch={patch:String} AND Generation={generation:String}";
 
-    internal async Task WithPublicationAsync(int championId, string role, string patch, Func<Task> compute, CancellationToken ct)
+    internal bool IsCanary(int champion, string role) =>
+        store.Enabled && settings.Value.BuildPartitionChampionId == champion && settings.Value.BuildPartitionRole == role;
+
+    internal async Task WithPublicationAsync(int championId, string role, string patch, Func<Task> compute, CancellationToken ct,
+        bool ownsStorageSlice = false)
     {
-        if (store.Enabled && championId == settings.Value.BuildPartitionChampionId && role == settings.Value.BuildPartitionRole &&
+        if (IsCanary(championId, role) &&
             db.Database.CurrentTransaction == null && (pressure == null || await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)))
         {
             try
             {
-                active = await StorageMaintenanceSlices.RunAsync(gate, "champion-build-publication",
+                active = await StorageMaintenanceSlices.RunAsync(ownsStorageSlice ? null : gate, "champion-build-publication",
                     token => PublishAsync(championId, role, patch, token), ct);
             }
             catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or InvalidDataException
@@ -67,13 +94,7 @@ public sealed class ChampionBuildPartition(TranscendenceContext db, ResearchClic
         if (participants.Count == 0 || participants.Count > limit) return null;
         var ids = participants.Select(p => p.Id).ToArray();
         var summoners = participants.Select(p => p.SummonerId).Distinct().ToArray();
-        var items = (await db.MatchParticipantItems.IgnoreQueryFilters().AsNoTracking().Where(i => ids.Contains(i.MatchParticipantId))
-            .OrderBy(i => i.MatchParticipantId).ThenBy(i => i.SlotIndex)
-            .Select(i => new { i.MatchParticipantId, i.ItemId }).ToListAsync(ct)).ToLookup(i => i.MatchParticipantId, i => i.ItemId);
-        var runes = (await db.MatchParticipantRunes.IgnoreQueryFilters().AsNoTracking().Where(r => ids.Contains(r.MatchParticipantId))
-            .OrderBy(r => r.MatchParticipantId).ThenBy(r => r.SelectionTree).ThenBy(r => r.SelectionIndex).ThenBy(r => r.RuneId)
-            .Select(r => new { r.MatchParticipantId, Rune = new StoredRuneSelection(r.RuneId, r.SelectionTree, r.SelectionIndex, r.StyleId) })
-            .ToListAsync(ct)).ToLookup(r => r.MatchParticipantId, r => r.Rune);
+        var (items, runes) = await ChampionBuildSelections.ReadAsync(db, ids, 32, ct);
         var ranks = (await db.Ranks.AsNoTracking().InAnalyticsRankQueue(QueueCatalog.QueueFamilyRankedSoloDuo)
             .Where(r => summoners.Contains(r.SummonerId)).Select(r => new { r.SummonerId, r.Tier }).Distinct()
             .ToListAsync(ct)).ToLookup(r => r.SummonerId, r => r.Tier);

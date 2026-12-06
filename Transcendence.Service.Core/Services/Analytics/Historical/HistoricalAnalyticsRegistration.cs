@@ -21,6 +21,7 @@ public static class HistoricalAnalyticsRegistration
     {
         services.AddSingleton<HistoricalAnalyticsTelemetry>();
         services.AddScoped<HistoricalArchiveReplay>();
+        services.AddScoped<ChampionBuildReadBudget>();
         services.AddScoped<HistoricalAnalyticsMaterializer>();
         services.AddScoped<RefreshHistoricalAnalyticsJob>();
         services.AddScoped<HistoricalResearchPublisher>();

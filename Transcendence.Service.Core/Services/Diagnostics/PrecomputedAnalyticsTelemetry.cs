@@ -13,6 +13,9 @@ public sealed class PrecomputedAnalyticsTelemetry : IDisposable
     private readonly Meter meter = new(MeterName, "1.0.0");
     private readonly Counter<long> events;
     private readonly Counter<long> proPlayratePublications;
+    private readonly Counter<long> buildAttempts;
+    private readonly Histogram<double> buildDuration;
+    private readonly Histogram<int> buildPages;
     private readonly Counter<long> sourceMatches;
     private readonly Counter<long> factsWritten;
     private readonly Counter<long> aggregateRowsWritten;
@@ -25,6 +28,9 @@ public sealed class PrecomputedAnalyticsTelemetry : IDisposable
     public PrecomputedAnalyticsTelemetry()
     {
         proPlayratePublications = meter.CreateCounter<long>("transcendence.pro_playrate.publications");
+        buildAttempts = meter.CreateCounter<long>("transcendence.build_snapshots.attempts");
+        buildDuration = meter.CreateHistogram<double>("transcendence.build_snapshots.duration", "s");
+        buildPages = meter.CreateHistogram<int>("transcendence.build_snapshots.pages");
         events = meter.CreateCounter<long>(
             "transcendence.analytics.matchup.refresh_events",
             unit: "{event}",
@@ -77,6 +83,14 @@ public sealed class PrecomputedAnalyticsTelemetry : IDisposable
 
     public void RecordProPlayratePublication(bool projected) =>
         proPlayratePublications.Add(1, new KeyValuePair<string, object?>("source", projected ? "projection" : "canonical"));
+
+    public void RecordBuildScope(bool large, string outcome, double seconds, int pages)
+    {
+        var tags = new TagList { { "size", large ? "large" : "small" }, { "outcome", outcome } };
+        buildAttempts.Add(1, tags);
+        buildDuration.Record(seconds, tags);
+        if (large) buildPages.Record(pages, tags);
+    }
 
     public void RecordChampionBatch(
         int champions,

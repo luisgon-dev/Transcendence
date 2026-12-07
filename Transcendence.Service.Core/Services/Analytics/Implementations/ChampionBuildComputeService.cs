@@ -120,7 +120,28 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         if (maxParticipants is { } inputLimit && (matchData.Count == 0 || matchData.Count > inputLimit))
             return null;
 
+        return await AggregateAsync(championId, effectiveRole, patch, rankTierScope.CacheToken, normalizedRegion, normalizedQueue,
+            minimumGamesRequired, matchData, null, ct);
+    }
+
+    internal async Task<ChampionBuildsResponse> AggregateCheckpointAsync(int championId, string role, string patch, string rank,
+        IReadOnlyList<ChampionBuildInput> inputs, CancellationToken ct)
+    {
+        var minimum = await AnalyticsSampleThreshold.ResolveAsync(_context, _options, patch, ct);
+        var tiers = RankTierCatalog.ResolveScopeTiers(rank);
+        var selected = inputs.Where(p => tiers == null || p.RankTiers.Any(tiers.Contains)).OrderBy(p => p.Participant.Id).ToList();
+        var published = _partition == null ? null : await _partition.ReadAsync(championId, role, patch, QueueCatalog.QueueFamilyRankedSoloDuo, null, tiers, ct);
+        return await AggregateAsync(championId, role, patch, AnalyticsScopeMath.ParseRankTierScope(rank).CacheToken,
+            AnalyticsRegionCatalog.GlobalRegionCode, QueueCatalog.QueueFamilyRankedSoloDuo, minimum,
+            published ?? selected.Select(p => p.Participant).ToList(), selected.Select(p => p.Timeline).ToList(), ct);
+    }
+
+    private async Task<ChampionBuildsResponse> AggregateAsync(int championId, string effectiveRole, string patch, string rankToken,
+        string normalizedRegion, string normalizedQueue, int minimumGamesRequired, List<ChampionBuildParticipant> matchData,
+        List<ChampionBuildPathBuilder.BuildPathSample>? timelines, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
+        var metadataBudget = timelines == null ? _readBudget : null;
         var allItemIds = matchData
             .SelectMany(m => m.Items)
             .Where(itemId => itemId != 0)
@@ -129,7 +150,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
 
         var itemMetadataById = allItemIds.Count == 0
             ? new Dictionary<int, BuildItemMetadata>()
-            : await ChampionBuildReadBudget.ReadAsync(_readBudget, token => _context.ItemVersions
+            : await ChampionBuildReadBudget.ReadAsync(metadataBudget, token => _context.ItemVersions
                 .AsNoTracking()
                 .Where(iv => iv.PatchVersion == patch && allItemIds.Contains(iv.ItemId))
                 .Select(iv => new
@@ -186,7 +207,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
 
         var effectiveMinimumGames = AnalyticsScopeMath.ResolveEffectiveSampleSize(minimumGamesRequired, buildEligibleMatches.Count, floor: 3);
         if (buildEligibleMatches.Count < effectiveMinimumGames)
-            return new ChampionBuildsResponse(championId, effectiveRole, rankTierScope.CacheToken, normalizedRegion, patch,
+            return new ChampionBuildsResponse(championId, effectiveRole, rankToken, normalizedRegion, patch,
                 new List<int>(), new List<ChampionBuildDto>(), QueueFamily: normalizedQueue);
 
         // Step 2: Calculate global core items from completed build-impact items.
@@ -206,7 +227,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
 
         // Step 3: Get rune metadata for style determination
         var allRuneIds = buildEligibleMatches.SelectMany(m => m.Runes.Select(r => r.RuneId)).Distinct().ToList();
-        var runeMetadata = await ChampionBuildReadBudget.ReadAsync(_readBudget, token => _context.RuneVersions
+        var runeMetadata = await ChampionBuildReadBudget.ReadAsync(metadataBudget, token => _context.RuneVersions
             .AsNoTracking()
             .Where(rv => allRuneIds.Contains(rv.RuneId) && rv.PatchVersion == patch)
             .Select(rv => new { rv.RuneId, rv.RunePathId, rv.Slot })
@@ -278,12 +299,15 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             totalGames > 0 ? (double)build.Games / totalGames : 0
         )).ToList();
 
-        var sections = await new ChampionBuildPathBuilder(_context).ComputeBuildPathSectionsAsync(matchData, _readBudget, ct);
+        var sections = timelines == null
+            ? await new ChampionBuildPathBuilder(_context).ComputeBuildPathSectionsAsync(matchData, _readBudget, ct)
+            : timelines.Any(t => t.Purchases.Count > 0 || t.SkillFirstThree != null || t.SkillMaxOrder != null)
+                ? ChampionBuildPathBuilder.BuildBuildPathSections(timelines) : ChampionBuildPathBuilder.BuildPathSections.Empty;
 
         return new ChampionBuildsResponse(
             championId,
             effectiveRole,
-            rankTierScope.CacheToken,
+            rankToken,
             normalizedRegion,
             patch,
             globalCoreItems,

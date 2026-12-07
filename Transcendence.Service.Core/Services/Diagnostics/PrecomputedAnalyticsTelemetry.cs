@@ -16,6 +16,7 @@ public sealed class PrecomputedAnalyticsTelemetry : IDisposable
     private readonly Counter<long> buildAttempts;
     private readonly Histogram<double> buildDuration;
     private readonly Histogram<int> buildPages;
+    private readonly Counter<long> buildCheckpointPages;
     private readonly Counter<long> sourceMatches;
     private readonly Counter<long> factsWritten;
     private readonly Counter<long> aggregateRowsWritten;
@@ -31,6 +32,7 @@ public sealed class PrecomputedAnalyticsTelemetry : IDisposable
         buildAttempts = meter.CreateCounter<long>("transcendence.build_snapshots.attempts");
         buildDuration = meter.CreateHistogram<double>("transcendence.build_snapshots.duration", "s");
         buildPages = meter.CreateHistogram<int>("transcendence.build_snapshots.pages");
+        buildCheckpointPages = meter.CreateCounter<long>("transcendence.build_snapshots.checkpoint_pages");
         events = meter.CreateCounter<long>(
             "transcendence.analytics.matchup.refresh_events",
             unit: "{event}",
@@ -83,6 +85,8 @@ public sealed class PrecomputedAnalyticsTelemetry : IDisposable
 
     public void RecordProPlayratePublication(bool projected) =>
         proPlayratePublications.Add(1, new KeyValuePair<string, object?>("source", projected ? "projection" : "canonical"));
+
+    public void RecordBuildCheckpointPage(string phase) => buildCheckpointPages.Add(1, new KeyValuePair<string, object?>("phase", phase));
 
     public void RecordBuildScope(bool large, string outcome, double seconds, int pages)
     {

@@ -60,6 +60,18 @@ internal static class ChampionBuildScheduleReplay
             .Trim().Should().Be("48");
         var rows = await db.ChampionBuildSnapshots.AsNoTracking().Where(s => s.Patch == patch).ToListAsync();
         rows.Count(x => x.ChampionId == 98).Should().Be(2);
+        var canonical = new ChampionBuildComputeService(db, options, NullLogger<ChampionBuildComputeService>.Instance);
+        async Task VerifyShenAsync()
+        {
+            var pair = await db.ChampionBuildSnapshots.AsNoTracking().Where(s => s.Patch == patch && s.ChampionId == 98).ToListAsync();
+            pair.Should().HaveCount(2);
+            foreach (var snapshot in pair)
+            {
+                var expected = await canonical.ComputeBuildsAsync(98,"MIDDLE",snapshot.RankScope == "ALL" ? null : snapshot.RankScope,null,patch,default);
+                snapshot.Payload.Should().Be(BuildSnapshotSerialization.Serialize(expected));
+            }
+        }
+        await VerifyShenAsync();
         rows.Where(x => x.ChampionId == 126).Select(x => x.Payload).Should().Equal("previous", "previous");
         rows.Count(x => x.ChampionId == 157).Should().Be(2);
         rows.Should().NotContain(x => x.ChampionId == 777);
@@ -73,6 +85,15 @@ internal static class ChampionBuildScheduleReplay
         (await refresher.RefreshBuildsAsync(patch, default)).Should().Be(2);
         (await db.ChampionBuildSnapshots.CountAsync(x => x.Patch == patch && x.ChampionId == 126 && x.Payload != "previous")).Should().Be(2);
         (await refresher.RefreshBuildsAsync(patch, default)).Should().Be(0);
+        await using (var blocker = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>().UseNpgsql(connection).Options))
+        await using (var locked = await blocker.Database.BeginTransactionAsync())
+        {
+            (await ClickHousePublicationBudget.TryAcquireAsync(blocker, default)).Should().BeTrue();
+            await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == patch && s.ChampionId == 98)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, DateTime.UnixEpoch));
+            (await refresher.RefreshBuildsAsync(patch, default)).Should().Be(2);
+            await VerifyShenAsync();
+        }
         var retiredKey = await ChampionAnalyticsService.BuildBuildsKeyAsync(db, 126, "TOP", "all", "ALL", "RANKED_SOLO_DUO", patch, default);
         failure.BeforeTabularDelete = async () =>
         {

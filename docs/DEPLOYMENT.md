@@ -198,6 +198,9 @@ change in the application env file. Recreating the only active web or API contai
 | `TRN_SPLIT_PROFILE_READS` | `true` or `false` | Active web |
 | `PRO_PLAYRATE_PROJECTION_ENABLED` | `true` or `false` | Worker and active API |
 | `BUILD_LAB_CAPACITY_AWARE_SCHEDULING` | `true` or `false` | Worker |
+| `RANKED_REFRESH_INDEX_ENABLED` | `true` or `false` | Worker |
+| `MAINTENANCE_WRITE_BUDGET_ENABLED` | `true` or `false` | Worker |
+| `MAINTENANCE_WRITE_WINDOW_SECONDS`, `MAINTENANCE_WRITE_WINDOW_MIB` | 1 through 86400 seconds and 1 through 4096 MiB | Worker |
 | `CHAMPION_BUILD_PARTITION_ID`, `CHAMPION_BUILD_PARTITION_ROLE`, `CHAMPION_BUILD_PARTITION_MAX_ROWS` | Champion ID and lane such as `103` and `MIDDLE`, with a row cap of 1 through 20000. ID `0` disables this partition. | Worker |
 
 Repeat `--set-capacity` in one command to adopt related settings together. Set the role and

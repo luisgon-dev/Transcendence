@@ -26,7 +26,7 @@ using Xunit.Abstractions;
 namespace Transcendence.IntegrationTests;
 
 [Collection(PostgresIntegrationCollection.Name)]
-public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output) : IAsyncLifetime
+public sealed partial class MatchArchivePostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly string name = "archive_" + Guid.NewGuid().ToString("N");
     private readonly string root = Path.Combine(Path.GetTempPath(), "archive-" + Guid.NewGuid().ToString("N"));

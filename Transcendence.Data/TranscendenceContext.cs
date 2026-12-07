@@ -75,6 +75,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     public DbSet<BackgroundOperation> BackgroundOperations { get; set; }
     public DbSet<BackgroundOperationRequest> BackgroundOperationRequests { get; set; }
     public DbSet<MatchArchiveChunk> MatchArchiveChunks { get; set; }
+    public DbSet<MaintenanceWriteBudgetState> MaintenanceWriteBudgets { get; set; }
     public DbSet<MatchArchiveEntry> MatchArchiveEntries { get; set; }
     public DbSet<ApiClientKey> ApiClientKeys { get; set; }
     public DbSet<UserAccount> UserAccounts { get; set; }
@@ -89,15 +90,13 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        if (Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
-            ProPlayrateChanges.Capture(ChangeTracker, Set<ProPlayrateChange>());
+        CaptureProjectionChanges();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        if (Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
-            ProPlayrateChanges.Capture(ChangeTracker, Set<ProPlayrateChange>());
+        CaptureProjectionChanges();
         try
         {
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
@@ -111,6 +110,14 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             // surrounding job. Only LastActiveAtUtc is mergeable; profile fields never silently win.
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
+    }
+
+    private void CaptureProjectionChanges()
+    {
+        if (Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return;
+        var changed = ChangeTracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList();
+        ProPlayrateChanges.Capture(changed, Set<ProPlayrateChange>());
+        RankedRefreshChanges.Capture(changed, Set<RankedRefreshChange>());
     }
 
     private static async Task<bool> TryMergeMonotonicSummonerActivityAsync(
@@ -161,6 +168,17 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProPlayrateChange>().ToTable("ProPlayrateChanges").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshChange>().ToTable("RankedRefreshChanges").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshCursor>().ToTable("RankedRefreshCursors").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshCandidate>(entity =>
+        {
+            entity.ToTable("RankedRefreshCandidates");
+            entity.HasKey(x => x.SummonerId);
+            entity.HasIndex(x => new { x.PlatformRegion, x.Tier, x.Active, x.UpdatedAt, x.SummonerId })
+                .HasDatabaseName("IX_RankedRefresh_RegionTierDue");
+            entity.HasIndex(x => new { x.Tier, x.Active, x.UpdatedAt, x.SummonerId })
+                .HasDatabaseName("IX_RankedRefresh_TierDue");
+        });
         modelBuilder.Entity<ProPlayratePlayer>().ToTable("ProPlayratePlayers").HasKey(x => new { x.Patch, x.Puuid });
         modelBuilder.Entity<MatchParticipant>().HasIndex(p => p.Puuid)
             .HasFilter("\"Puuid\" IS NOT NULL")
@@ -168,9 +186,25 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         CoachingModelConfiguration.ConfigureCoaching(modelBuilder);
         HistoricalAnalyticsModelConfiguration.ConfigureHistoricalAnalytics(modelBuilder);
         modelBuilder.ConfigureBuildLabThroughput();
+        modelBuilder.Entity<TimelineDiscoveryCursor>(entity =>
+        {
+            entity.HasKey(x => x.Fresh);
+            entity.Property(x => x.Fresh).ValueGeneratedNever();
+        });
+        modelBuilder.Entity<TimelineDiscoveryWork>(entity =>
+        {
+            entity.HasKey(x => x.MatchId);
+            entity.HasOne<Match>().WithMany().HasForeignKey(x => x.MatchId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.Fresh, x.DueAtUtc, x.MatchId });
+        });
         modelBuilder.ConfigureMatchupThroughput();
         modelBuilder.ConfigureDraft();
 
+        modelBuilder.Entity<MaintenanceWriteBudgetState>(entity =>
+        {
+            entity.ToTable("MaintenanceWriteBudgets", table => table.HasCheckConstraint("CK_MaintenanceWriteBudgets_Singleton", "\"Id\" = 1"));
+            entity.Property(x => x.Id).ValueGeneratedNever();
+        });
         modelBuilder.Entity<MatchArchiveChunk>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -1012,6 +1046,16 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         });
 
         modelBuilder.Entity<ChampionBuildRefreshScope>().HasKey(x => new { x.Patch, x.ChampionId, x.Role });
+        modelBuilder.Entity<ChampionBuildWork>(entity =>
+        {
+            entity.HasIndex(w => new { w.Patch, w.ChampionId, w.Role }).IsUnique();
+            entity.HasOne<ChampionBuildRefreshScope>().WithMany().HasForeignKey(w => new { w.Patch, w.ChampionId, w.Role });
+        });
+        modelBuilder.Entity<ChampionBuildWorkPage>(entity =>
+        {
+            entity.HasKey(p => new { p.WorkId, p.Bucket, p.Number });
+            entity.HasOne<ChampionBuildWork>().WithMany().HasForeignKey(p => p.WorkId);
+        });
         modelBuilder.Entity<ChampionBuildSnapshot>(entity =>
         {
             entity.HasKey(x => x.Id);

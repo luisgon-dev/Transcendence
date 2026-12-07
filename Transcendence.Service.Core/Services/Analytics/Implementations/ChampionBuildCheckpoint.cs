@@ -1,0 +1,204 @@
+using System.Buffers.Binary;
+using System.Data;
+using System.IO.Compression;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Service.Core.Services.Diagnostics;
+using Transcendence.Service.Core.Services.Operations;
+
+namespace Transcendence.Service.Core.Services.Analytics.Implementations;
+
+internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionBuildRefreshScope scope, Guid claim,
+    IStorageMaintenanceSliceGate? gate, IAnalyticsPressureGate? pressure, AnalyticsProjectionMode mode, ChampionBuildReadBudget? readBudget,
+    PrecomputedAnalyticsTelemetry? telemetry)
+{
+    private const int PageSize = 256;
+    private readonly ChampionBuildInputSource source = new(db, scope.Patch, scope.ChampionId, scope.Role);
+    private sealed record Page(int Bucket, int Number, byte[] Members, string? Revision);
+
+    internal async Task<int> AdvanceAsync(int pageLimit, Func<List<ChampionBuildInput>, CancellationToken, Task<int>> publish, CancellationToken ct)
+    {
+        var existing = db.Set<ChampionBuildWork>().AsNoTracking()
+            .Where(w => w.Patch == scope.Patch && w.ChampionId == scope.ChampionId && w.Role == scope.Role);
+        var work = await SliceAsync(async token => await existing.SingleOrDefaultAsync(token) ?? await CreateAsync(token), ct);
+        if (work == null) return 0;
+        var pending = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id && p.Revision == null)
+            .OrderBy(p => p.Bucket).ThenBy(p => p.Number).Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision))
+            .Take(pageLimit + 1).ToListAsync(token), ct);
+        foreach (var page in pending.Take(pageLimit))
+        {
+            if (!await SliceAsync(token => CaptureAsync(work.Id, page, token), ct)) return 0;
+        }
+        if (pending.Count > pageLimit) return 0;
+        return await VerifyAndPublishAsync(work, pageLimit - pending.Count, publish, ct);
+    }
+
+    private async Task<T> SliceAsync<T>(Func<CancellationToken, Task<T>> run, CancellationToken ct, bool finalizing = false)
+    {
+        if (pressure != null && !await pressure.CanContinueAsync(finalizing ? AnalyticsProjectionMode.Incremental : mode, ct))
+            throw new StorageMaintenanceDeferredException("champion-build-page");
+        var value = await StorageMaintenanceSlices.RunAsync(gate, "champion-build-page", run, ct);
+        readBudget?.RecordPage();
+        return value;
+    }
+
+    private Task<bool> OwnsScopeAsync(CancellationToken ct) => db.Database.SqlQuery<bool>($"""
+        SELECT TRUE AS "Value" FROM "ChampionBuildRefreshScope" WHERE "Patch"={scope.Patch} AND "ChampionId"={scope.ChampionId}
+            AND "Role"={scope.Role} AND "AttemptId"={claim} FOR UPDATE
+        """).SingleOrDefaultAsync(ct);
+
+    private async Task<ChampionBuildWork?> CreateAsync(CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await OwnsScopeAsync(ct)) return null;
+        var members = await source.MembersAsync(ct);
+        var work = new ChampionBuildWork
+        {
+            Id = Guid.NewGuid(),
+            Patch = scope.Patch,
+            ChampionId = scope.ChampionId,
+            Role = scope.Role,
+            Buckets = Math.Max(1, (members.Count + PageSize * 4 - 1) / (PageSize * 4))
+        };
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "ChampionBuildWork" ("Id","Patch","ChampionId","Role","Buckets") VALUES
+            ({work.Id},{work.Patch},{work.ChampionId},{work.Role},{work.Buckets})
+            """, ct);
+        foreach (var page in Split(members, work.Buckets))
+            await ResetPageAsync(work.Id, page, ct);
+        await transaction.CommitAsync(ct);
+        return work;
+    }
+
+    private static IEnumerable<Page> Split(List<Guid> members, int buckets) => members.Order()
+        .GroupBy(id => (int)(BinaryPrimitives.ReadUInt32LittleEndian(id.ToByteArray().AsSpan(12)) % (uint)buckets))
+        .SelectMany(bucket => bucket.Chunk(PageSize).Select((ids, n) =>
+            new Page(bucket.Key, n, ids.SelectMany(id => id.ToByteArray()).ToArray(), null)));
+
+    private static Guid[] Unpack(byte[] members)
+    {
+        var ids = new Guid[members.Length / 16];
+        for (var i = 0; i < ids.Length; i++) ids[i] = new Guid(members.AsSpan(i * 16, 16));
+        return ids;
+    }
+
+    private static Dictionary<(int, int), Page> ReconcileMembers(List<Guid> members, Dictionary<(int, int), Page> pages, int appendBucket)
+    {
+        var remaining = members.ToHashSet();
+        var current = new Dictionary<(int, int), Page>();
+        foreach (var page in pages.Values)
+        {
+            var kept = Unpack(page.Members).Where(remaining.Remove).ToArray();
+            if (kept.Length > 0)
+                current[(page.Bucket, page.Number)] = kept.Length * 16 == page.Members.Length
+                    ? page : page with { Members = kept.SelectMany(id => id.ToByteArray()).ToArray() };
+        }
+        var next = pages.Values.Where(p => p.Bucket == appendBucket).Select(p => p.Number).DefaultIfEmpty(-1).Max() + 1;
+        foreach (var additions in remaining.Order().Chunk(PageSize))
+        {
+            current[(appendBucket, next)] = new Page(appendBucket, next, additions.SelectMany(id => id.ToByteArray()).ToArray(), null);
+            next++;
+        }
+        return current;
+    }
+
+    private Task<int> ResetPageAsync(Guid workId, Page page, CancellationToken ct) => db.Database.ExecuteSqlAsync($"""
+        INSERT INTO "ChampionBuildWorkPage" ("WorkId","Bucket","Number","Members") VALUES ({workId},{page.Bucket},{page.Number},{page.Members})
+        ON CONFLICT ("WorkId","Bucket","Number") DO UPDATE SET "Members"=excluded."Members","Revision"=NULL,"Inputs"=NULL
+        """, ct);
+
+    private async Task<bool> CaptureAsync(Guid workId, Page page, CancellationToken ct)
+    {
+        var (revision, inputs) = await source.CaptureAsync(Unpack(page.Members), ct);
+        using var encoded = new MemoryStream();
+        using (var compressor = new BrotliStream(encoded, CompressionLevel.Fastest, true))
+            await JsonSerializer.SerializeAsync(compressor, inputs, cancellationToken: ct);
+        var bytes = encoded.ToArray();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await OwnsScopeAsync(ct)) return false;
+        var updated = await db.Set<ChampionBuildWorkPage>().Where(p => p.WorkId == workId && p.Bucket == page.Bucket &&
+                p.Number == page.Number && p.Revision == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Inputs, bytes).SetProperty(x => x.Revision, revision), ct);
+        await transaction.CommitAsync(ct);
+        if (updated == 1) telemetry?.RecordBuildCheckpointPage("capture");
+        return updated == 1;
+    }
+
+    private async Task<int> VerifyAndPublishAsync(ChampionBuildWork work, int repairsAvailable, Func<List<ChampionBuildInput>, CancellationToken, Task<int>> publish,
+        CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var pages = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id)
+            .Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision)).ToDictionaryAsync(p => (p.Bucket, p.Number), token), ct, finalizing: true);
+        var members = await SliceAsync(source.MembersAsync, ct, finalizing: true);
+        var current = ReconcileMembers(members, pages, work.Buckets);
+        var removed = pages.Keys.Except(current.Keys).ToList();
+        var changed = current.Values.Where(p => !pages.TryGetValue((p.Bucket, p.Number), out var saved) ||
+            !saved.Members.AsSpan().SequenceEqual(p.Members)).ToDictionary(p => (p.Bucket, p.Number));
+        if (changed.Count <= repairsAvailable)
+        {
+            var stable = pages.Values.Where(p => current.ContainsKey((p.Bucket, p.Number)) && !changed.ContainsKey((p.Bucket, p.Number)));
+            foreach (var batch in stable.Chunk(4))
+            {
+                var membership = batch.Select(p => (Page: p, Ids: Unpack(p.Members))).ToList();
+                var revisions = await SliceAsync(token => source.RevisionsAsync(membership.SelectMany(m => m.Ids).ToArray(), token), ct, finalizing: true);
+                foreach (var (page, ids) in membership)
+                {
+                    telemetry?.RecordBuildCheckpointPage("verify");
+                    if (ids.Any(id => !revisions.ContainsKey(id)) || page.Revision != ChampionBuildInputSource.Hash(ids.Select(id => (id, revisions[id]))))
+                        changed[(page.Bucket, page.Number)] = page;
+                }
+            }
+        }
+
+        if (changed.Count > repairsAvailable)
+        {
+            await SliceAsync(async token =>
+            {
+                if (!await OwnsScopeAsync(token)) return 0;
+                foreach (var (bucket, number) in removed)
+                    await db.Set<ChampionBuildWorkPage>().Where(p => p.WorkId == work.Id && p.Bucket == bucket && p.Number == number).ExecuteDeleteAsync(token);
+                foreach (var page in changed.Values) await ResetPageAsync(work.Id, page, token);
+                await transaction.CommitAsync(token);
+                return 0;
+            }, ct, finalizing: true);
+            return 0;
+        }
+
+        var inputs = new List<ChampionBuildInput>(members.Count);
+        foreach (var page in changed.Values)
+        {
+            var capture = await SliceAsync(token => source.CaptureAsync(Unpack(page.Members), token), ct, finalizing: true);
+            inputs.AddRange(capture.Inputs);
+            telemetry?.RecordBuildCheckpointPage("capture");
+        }
+        var orderedPages = pages.Values.OrderBy(p => p.Bucket).ThenBy(p => p.Number);
+        foreach (var batch in orderedPages.Chunk(8))
+        {
+            var first = batch[0];
+            var last = batch[^1];
+            var blobs = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id &&
+                (p.Bucket > first.Bucket || p.Bucket == first.Bucket && p.Number >= first.Number) &&
+                (p.Bucket < last.Bucket || p.Bucket == last.Bucket && p.Number <= last.Number))
+                .Select(p => new { p.Bucket, p.Number, p.Inputs }).ToListAsync(token), ct, finalizing: true);
+            foreach (var blob in blobs)
+            {
+                var key = (blob.Bucket, blob.Number);
+                if (!current.ContainsKey(key) || changed.ContainsKey(key)) continue;
+                using var compressed = new BrotliStream(new MemoryStream(blob.Inputs!), CompressionMode.Decompress);
+                inputs.AddRange((await JsonSerializer.DeserializeAsync<List<ChampionBuildInput>>(compressed, cancellationToken: ct))!);
+                telemetry?.RecordBuildCheckpointPage("restore");
+            }
+        }
+        return await SliceAsync(async token =>
+        {
+            if (!await OwnsScopeAsync(token)) return 0;
+            var count = await publish(inputs, token);
+            await db.Set<ChampionBuildWork>().Where(w => w.Id == work.Id).ExecuteDeleteAsync(token);
+            await transaction.CommitAsync(token);
+            return count;
+        }, ct, finalizing: true);
+    }
+}

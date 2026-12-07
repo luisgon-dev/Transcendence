@@ -101,6 +101,36 @@ public sealed class ChampionBuildPartition(TranscendenceContext db, ResearchClic
         var rows = participants.Select(p => new SourceRow(p.Id, p.MatchId, p.ParticipantId, p.Win, p.SummonerSpell1Id, p.SummonerSpell2Id,
             p.PlatformRegion ?? "", ranks[p.SummonerId].Order(StringComparer.Ordinal).ToArray(), items[p.Id].ToArray(),
             JsonSerializer.Serialize(runes[p.Id]))).ToArray();
+        var result = await StoreVerifiedAsync(championId, role, patch, rows, ct);
+        await transaction.CommitAsync(ct);
+        return result;
+    }
+
+    internal async Task WithCheckpointAsync(int championId, string role, string patch, IReadOnlyList<ChampionBuildInput> inputs,
+        Func<Task> compute, CancellationToken ct)
+    {
+        if (IsCanary(championId, role) && inputs.Count > 0 && inputs.Count <= Math.Clamp(settings.Value.BuildPartitionMaxRows, 1, 20000) &&
+            (pressure == null || await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) &&
+            await ClickHousePublicationBudget.TryAcquireAsync(db, ct))
+        {
+            try
+            {
+                var rows = inputs.Select(i => new SourceRow(i.Participant.Id, i.Participant.MatchGuid, i.Participant.ParticipantId,
+                    i.Participant.Win, i.Participant.SummonerSpell1Id, i.Participant.SummonerSpell2Id, i.Region, i.RankTiers,
+                    i.Participant.Items.ToArray(), JsonSerializer.Serialize(i.Participant.Runes))).ToArray();
+                active = await StoreVerifiedAsync(championId, role, patch, rows, ct);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or InvalidDataException or JsonException or OperationCanceledException)
+            {
+                logger.LogWarning(e, "Using verified PostgreSQL checkpoint for {Patch}/{Champion}/{Role}.", patch, championId, role);
+            }
+        }
+        try { await compute(); }
+        finally { active = null; }
+    }
+
+    private async Task<Publication> StoreVerifiedAsync(int championId, string role, string patch, SourceRow[] rows, CancellationToken ct)
+    {
         var generation = Hash(rows);
         var publication = new Publication(championId, role, patch, generation, rows);
         var parameters = Parameters(publication);
@@ -124,7 +154,6 @@ public sealed class ChampionBuildPartition(TranscendenceContext db, ResearchClic
             if (published.Count != rows.Length || Hash(published) != generation)
                 throw new InvalidDataException("Published champion build inputs differ from canonical data.");
         }
-        await transaction.CommitAsync(ct);
         return publication;
     }
 

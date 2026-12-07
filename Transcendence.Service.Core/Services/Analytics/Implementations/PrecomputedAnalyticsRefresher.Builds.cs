@@ -35,8 +35,19 @@ public partial class PrecomputedAnalyticsRefresher
 
     public async Task<int> RefreshBuildsAsync(string patch, CancellationToken ct)
     {
+        try { return await RefreshBuildQueueAsync(patch, ct); }
+        catch (StorageMaintenanceDeferredException) { return 0; }
+    }
+
+    private async Task<int> RefreshBuildQueueAsync(string patch, CancellationToken ct)
+    {
         var state = _context.Set<ChampionBuildRefreshScope>().AsNoTracking().Where(x => x.Patch == patch);
-        if (!await BuildBudgetAvailableAsync(ct)) return 0;
+        var mode = AnalyticsProjectionMode.Backfill;
+        if (!await BuildBudgetAvailableAsync(mode, ct))
+        {
+            mode = AnalyticsProjectionMode.Incremental;
+            if (!await BuildBudgetAvailableAsync(mode, ct)) return 0;
+        }
         var sourceStamp = await _context.ChampionRoleTierStats.Where(x => x.Patch == patch && x.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo)
             .Select(x => (DateTime?)x.ComputedAtUtc).FirstOrDefaultAsync(ct) ?? DateTime.UnixEpoch;
         var discoveredStamp = await state.Where(x => x.ChampionId == 0).Select(x => x.CompletedAtUtc).SingleOrDefaultAsync(ct);
@@ -47,35 +58,63 @@ public partial class PrecomputedAnalyticsRefresher
         var retry = now.AddMinutes(-2);
         var largeLimit = Math.Max(100, _precomputedOptions.BuildLargePairGames);
         var scopes = await state.Where(x => x.ChampionId > 0).ToListAsync(ct);
+        var resumable = _context.Database.IsNpgsql() && _buildService is ChampionBuildComputeService;
+        var work = new HashSet<(int,string)>();
+        if (resumable)
+        {
+            var open = await _context.Set<ChampionBuildWork>().AsNoTracking().Where(w => w.Patch == patch)
+                .Select(w => new { w.ChampionId, w.Role }).ToListAsync(ct);
+            work = open.Select(w => (w.ChampionId,w.Role)).ToHashSet();
+            await StorageMaintenanceSlices.RunAsync(_storageGate, "champion-build-cleanup", token =>
+                _context.Set<ChampionBuildWork>().Where(w => w.Patch != patch && !_context.Patches.Any(p => p.Version == w.Patch && p.IsActive))
+                    .OrderBy(w => w.Id).Take(1).ExecuteDeleteAsync(token), ct);
+        }
         var due = scopes.Where(s => (!s.CompletedAtUtc.HasValue || s.EligibleGames >= MinBuildGames) &&
-                s.AttemptedAtUtc <= (s.CompletedAtUtc.HasValue ? freshness : retry))
-            .OrderBy(s => s.AttemptedAtUtc).ThenBy(s => s.ChampionId).ThenBy(s => s.Role, StringComparer.Ordinal).ToList();
+                (work.Contains((s.ChampionId,s.Role))
+                    ? s.AttemptId == Guid.Empty || s.AttemptedAtUtc <= now.AddSeconds(-PairDeadlineSeconds(s.EligibleGames > largeLimit))
+                    : s.AttemptedAtUtc <= (s.CompletedAtUtc.HasValue ? freshness : retry)))
+            .OrderByDescending(s => work.Contains((s.ChampionId,s.Role))).ThenBy(s => s.AttemptedAtUtc)
+            .ThenBy(s => s.ChampionId).ThenBy(s => s.Role, StringComparer.Ordinal).ToList();
         var canary = due.FirstOrDefault(s => s.EligibleGames > 0 && _buildPartition?.IsCanary(s.ChampionId, s.Role) == true);
         var large = due.FirstOrDefault(s => s.EligibleGames > largeLimit && s != canary);
         var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary).ToList();
         var largeOverdue = large != null && !scopes.Any(s => s.EligibleGames > largeLimit && s.AttemptedAtUtc > now.AddMinutes(-10));
+        if (mode == AnalyticsProjectionMode.Incremental && large != null && small.Count > 0)
+        {
+            var lastSmall = scopes.Where(s => s.EligibleGames <= largeLimit).Max(s => s.AttemptedAtUtc);
+            var lastLarge = scopes.Where(s => s.EligibleGames > largeLimit).Max(s => s.AttemptedAtUtc);
+            largeOverdue = lastSmall >= lastLarge;
+        }
         var order = new[] { canary, largeOverdue ? large : small.FirstOrDefault(), largeOverdue ? small.FirstOrDefault() : large }
-            .OfType<ChampionBuildRefreshScope>().Concat(small).Distinct().Take(Math.Clamp(_precomputedOptions.BuildPairsPerRun, 1, 32));
+            .OfType<ChampionBuildRefreshScope>().Concat(small).Distinct()
+            .Take(mode == AnalyticsProjectionMode.Incremental ? 1 : Math.Clamp(_precomputedOptions.BuildPairsPerRun, 1, 32));
         var started = System.Diagnostics.Stopwatch.StartNew();
         var written = 0;
         foreach (var scope in order)
         {
-            if (started.Elapsed.TotalSeconds >= Math.Clamp(_precomputedOptions.BuildMaxRunSeconds, 1, 120) || !await BuildBudgetAvailableAsync(ct)) break;
+            if (started.Elapsed.TotalSeconds >= Math.Clamp(_precomputedOptions.BuildMaxRunSeconds, 1, 120) || !await BuildBudgetAvailableAsync(mode, ct)) break;
             var isLarge = scope.EligibleGames > largeLimit;
             var timing = System.Diagnostics.Stopwatch.StartNew();
             var outcome = "completed";
+            var previousClaim = scope.AttemptId;
+            var previousCount = written;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(TimeSpan.FromSeconds(isLarge ? Math.Clamp(_precomputedOptions.BuildLargePairMaxSeconds, 60, 1800) : 60));
+            deadline.CancelAfter(TimeSpan.FromSeconds(PairDeadlineSeconds(isLarge)));
             try
             {
                 if (isLarge && _buildReadBudget != null)
-                    written += await _buildReadBudget.RunLargeScopeAsync(() => RefreshBuildPairAsync(scope, true, deadline.Token));
+                    written += await _buildReadBudget.RunLargeScopeAsync(() => RefreshBuildPairAsync(scope, true, mode, deadline.Token));
+                else if (resumable)
+                    written += await RefreshBuildPairAsync(scope, true, mode, deadline.Token);
                 else
                     written += await StorageMaintenanceSlices.RunAsync(_storageGate, "champion-build-scope",
-                        token => RefreshBuildPairAsync(scope, false, token), deadline.Token);
+                        token => RefreshBuildPairAsync(scope, false, mode, token), deadline.Token);
+                if (resumable && scope.EligibleGames >= MinBuildGames && written == previousCount) outcome = "incomplete";
             }
             catch (StorageMaintenanceDeferredException)
             {
+                if (resumable && previousClaim != scope.AttemptId)
+                    await ReleaseBuildClaimAsync(scope, ct);
                 outcome = "deferred";
                 break;
             }
@@ -100,10 +139,21 @@ public partial class PrecomputedAnalyticsRefresher
         return written;
     }
 
-    private async Task<bool> BuildBudgetAvailableAsync(CancellationToken ct) =>
-        _buildPressure == null || await _buildPressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct);
+    private int PairDeadlineSeconds(bool large) => large ? Math.Clamp(_precomputedOptions.BuildLargePairMaxSeconds, 60, 1800) : 60;
 
-    private async Task<int> RefreshBuildPairAsync(ChampionBuildRefreshScope scope, bool isLarge, CancellationToken ct)
+    private async Task ReleaseBuildClaimAsync(ChampionBuildRefreshScope scope, CancellationToken ct)
+    {
+        using var lease = _storageGate?.TryAcquire("champion-build-claim", ct);
+        if (_storageGate != null && lease == null) return;
+        await _context.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == scope.Patch && s.ChampionId == scope.ChampionId &&
+                s.Role == scope.Role && s.AttemptId == scope.AttemptId && s.CompletedAtUtc == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.AttemptId, Guid.Empty), lease?.Token ?? ct);
+    }
+
+    private async Task<bool> BuildBudgetAvailableAsync(AnalyticsProjectionMode mode, CancellationToken ct) =>
+        _buildPressure == null || await _buildPressure.CanContinueAsync(mode, ct);
+
+    private async Task<int> RefreshBuildPairAsync(ChampionBuildRefreshScope scope, bool isLarge, AnalyticsProjectionMode mode, CancellationToken ct)
     {
         var state = _context.Set<ChampionBuildRefreshScope>().Where(x => x.Patch == scope.Patch && x.ChampionId == scope.ChampionId && x.Role == scope.Role);
         var claim = Guid.NewGuid();
@@ -124,6 +174,26 @@ public partial class PrecomputedAnalyticsRefresher
                 snapshots.Add(rankScope, BuildSnapshotSerialization.Serialize(response));
             }
         }
+        if (scope.EligibleGames >= MinBuildGames && _context.Database.IsNpgsql() && _buildService is ChampionBuildComputeService calculator)
+        {
+            var checkpoint = new ChampionBuildCheckpoint(_context, scope, claim, _storageGate, _buildPressure, mode, _buildReadBudget, _telemetry);
+            var pageLimit = mode == AnalyticsProjectionMode.Incremental ? 1 : Math.Clamp(_precomputedOptions.BuildCheckpointPagesPerRun, 1, 128);
+            var result = await checkpoint.AdvanceAsync(pageLimit, async (inputs, token) =>
+            {
+                async Task AggregateAsync()
+                {
+                    foreach (var (rank, _) in BuildScopes)
+                        snapshots.Add(rank, BuildSnapshotSerialization.Serialize(
+                            await calculator.AggregateCheckpointAsync(scope.ChampionId, scope.Role, scope.Patch, rank, inputs, token)));
+                }
+                if (_buildPartition == null) await AggregateAsync();
+                else await _buildPartition.WithCheckpointAsync(scope.ChampionId, scope.Role, scope.Patch, inputs, AggregateAsync, token);
+                return await PublishAsync(token);
+            }, ct);
+            if (result == 0)
+                await ReleaseBuildClaimAsync(scope, ct);
+            return result;
+        }
         if (scope.EligibleGames >= MinBuildGames)
         {
             if (_buildPartition == null) await ComputeAsync();
@@ -132,12 +202,18 @@ public partial class PrecomputedAnalyticsRefresher
 
         async Task<int> PublishAsync(CancellationToken token)
         {
-            await using var transaction = await _context.Database.BeginTransactionAsync(token);
+            await using var transaction = _context.Database.CurrentTransaction == null ? await _context.Database.BeginTransactionAsync(token) : null;
             var owned = state.Where(x => x.AttemptId == claim);
             var completedAt = DateTime.UtcNow;
             if (await owned.ExecuteUpdateAsync(s => s.SetProperty(x => x.CompletedAtUtc, completedAt).SetProperty(x => x.AttemptedAtUtc, completedAt), token) == 0) return 0;
             var eligible = await owned.Select(x => x.EligibleGames).SingleAsync(token) >= MinBuildGames;
-            if (!eligible) snapshots.Clear();
+            if (!eligible)
+            {
+                snapshots.Clear();
+                if (_context.Database.IsNpgsql())
+                    await _context.Set<ChampionBuildWork>().Where(w => w.Patch == scope.Patch && w.ChampionId == scope.ChampionId &&
+                        w.Role == scope.Role).ExecuteDeleteAsync(token);
+            }
             else if (snapshots.Count != BuildScopes.Length) return 0;
             var existing = _context.ChampionBuildSnapshots.Where(x => x.Patch == scope.Patch && x.ChampionId == scope.ChampionId && x.Role == scope.Role);
             var old = await existing.AsNoTracking().Select(x => new {x.RankScope, x.Payload}).ToListAsync(token);
@@ -155,7 +231,7 @@ public partial class PrecomputedAnalyticsRefresher
             }
             else if (eligible)
                 await existing.ExecuteUpdateAsync(s => s.SetProperty(x => x.ComputedAtUtc, completedAt), token);
-            await transaction.CommitAsync(token);
+            if (transaction != null) await transaction.CommitAsync(token);
             return snapshots.Count;
         }
         return isLarge ? await StorageMaintenanceSlices.RunAsync(_storageGate, "champion-build-publish", PublishAsync, ct) : await PublishAsync(ct);

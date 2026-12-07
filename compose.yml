@@ -281,6 +281,7 @@ services:
       ArchiveRetention__Enabled: ${MATCH_ARCHIVE_ENABLED:-false}
       ArchiveRetention__RequireHistoricalFacts: ${MATCH_ARCHIVE_REQUIRE_HISTORICAL_FACTS:-true}
       ArchiveRetention__RequireCoachingFacts: ${MATCH_ARCHIVE_REQUIRE_COACHING_FACTS:-true}
+      Jobs__ChampionAnalyticsIngestion__RankedRefreshIndexEnabled: ${RANKED_REFRESH_INDEX_ENABLED:-true}
       Jobs__ChampionAnalyticsIngestion__CoverageAwareSamplingEnabled: ${ANALYTICS_COVERAGE_SAMPLING_ENABLED:-true}
       Jobs__TimelineIngestion__CaptureCoachingTimeline: ${COACHING_TIMELINE_ENABLED:-true}
       ArchiveRetention__KeepPatches: ${MATCH_ARCHIVE_KEEP_PATCHES:-3}
@@ -312,6 +313,9 @@ services:
       Jobs__TimelineIngestion__BackfillQueueHardCap: ${TIMELINE_QUEUE_HARD_CAP:-250}
       Analytics__BuildLab__UseContributionJournal: ${BUILD_LAB_USE_JOURNAL:-true}
       Analytics__BuildLab__CapacityAwareScheduling: ${BUILD_LAB_CAPACITY_AWARE_SCHEDULING:-true}
+      StorageMaintenance__WriteBudget__Enabled: ${MAINTENANCE_WRITE_BUDGET_ENABLED:-true}
+      StorageMaintenance__WriteBudget__WindowSeconds: ${MAINTENANCE_WRITE_WINDOW_SECONDS:-60}
+      StorageMaintenance__WriteBudget__MegabytesPerWindow: ${MAINTENANCE_WRITE_WINDOW_MIB:-64}
       Analytics__BuildLab__RetryBackfillOnPressure: ${BUILD_LAB_RETRY_ON_PRESSURE:-true}
       Analytics__Historical__ColumnarEnabled: ${HISTORICAL_COLUMNAR_ENABLED:-true}
       Analytics__BuildLab__MatchBatchSize: ${BUILD_LAB_MATCH_BATCH_SIZE:-25}

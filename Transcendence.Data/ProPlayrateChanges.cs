@@ -8,9 +8,8 @@ namespace Transcendence.Data;
 
 internal static class ProPlayrateChanges
 {
-    internal static void Capture(ChangeTracker tracker, DbSet<ProPlayrateChange> changes)
+    internal static void Capture(IReadOnlyList<EntityEntry> changed, DbSet<ProPlayrateChange> changes)
     {
-        var changed = tracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList();
         var participants = changed.Where(e => e.Entity is MatchParticipant)
             .Where(e => e.State is EntityState.Added or EntityState.Deleted ||
                         e.State == EntityState.Modified && e.Properties.Any(p => p.IsModified &&

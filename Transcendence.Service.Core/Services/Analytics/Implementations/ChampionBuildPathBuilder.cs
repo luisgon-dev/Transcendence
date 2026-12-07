@@ -84,13 +84,13 @@ internal sealed class ChampionBuildPathBuilder
             : string.Join(",", sortedBuildItems);
     }
 
-    private readonly record struct BuildPurchaseRow(
+    internal readonly record struct BuildPurchaseRow(
         int PurchaseIndex,
         int ItemId,
         int TimestampMs,
         BuildItemCategory Category);
 
-    private sealed record BuildPathSample(
+    internal sealed record BuildPathSample(
         bool Win,
         int Spell1Id,
         int Spell2Id,
@@ -152,7 +152,7 @@ internal sealed class ChampionBuildPathBuilder
     /// summoner-spell pairs, dominant skill order, top starter sets, top boots, the per-position
     /// dominant core path with completion timing, and 4th/5th/6th situational options.
     /// </summary>
-    private static BuildPathSections BuildBuildPathSections(IReadOnlyList<BuildPathSample> samples)
+    internal static BuildPathSections BuildBuildPathSections(IReadOnlyList<BuildPathSample> samples)
     {
         if (samples.Count == 0)
             return BuildPathSections.Empty;

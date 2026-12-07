@@ -7,6 +7,8 @@ public sealed class ChampionBuildReadBudget(IStorageMaintenanceSliceGate? gate =
     private bool active;
     internal int CompletedPages { get; private set; }
 
+    internal void RecordPage() => CompletedPages++;
+
     internal async Task<T> RunLargeScopeAsync<T>(Func<Task<T>> work)
     {
         active = true;
@@ -23,7 +25,7 @@ public sealed class ChampionBuildReadBudget(IStorageMaintenanceSliceGate? gate =
         if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
             throw new StorageMaintenanceDeferredException("champion-build-page");
         var result = await StorageMaintenanceSlices.RunAsync(gate, "champion-build-page", read, ct);
-        CompletedPages++;
+        RecordPage();
         return result;
     }
 }

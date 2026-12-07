@@ -769,6 +769,9 @@ Environment variables Compose supplies:
 | --- | --- |
 | `BUILD_LAB_ENABLED` | `Analytics__BuildLab__Enabled` on the **worker** (the refresh, timeline extras + the effective timeline schema version) *and* the **WebAPI** (serving — without it the API answers "not enabled" even while the worker counts) — one switch |
 | `BUILD_LAB_CAPACITY_AWARE_SCHEDULING` | Worker switch for the five-minute fresh lane, multi-champion capacity relief and early compaction priority. Defaults to `true`. Set to `false` to use the prior discovery and single-shard relief policy. |
+| `RANKED_REFRESH_INDEX_ENABLED` | Enables indexed per-tier selection and keyset reconciliation. Set to `false` for canonical reads. The dispatcher continues draining committed source changes while disabled. |
+| `MAINTENANCE_WRITE_BUDGET_ENABLED` | Enables shared PostgreSQL WAL accounting for journal compaction and verified archive pruning on the worker. Defaults to `true`. |
+| `MAINTENANCE_WRITE_WINDOW_MIB`, `MAINTENANCE_WRITE_WINDOW_SECONDS` | The worker replenishes 64 MiB of maintenance credit per 60 seconds by default. An expensive individual batch can spend into the next window. |
 | `BUILD_LAB_RETRY_ON_PRESSURE` | Set to `false` on the worker to suppress new and pending pressure retries. Regular refreshes keep their normal schedule. |
 | `TRN_SPLIT_PROFILE_READS` | Web profile reads default to `true`. Set `false` and recreate the web container to serve full summoner and champion profile responses, including their embedded sections. |
 | `TRN_FEATURE_BUILD_LAB`, `TRN_FEATURE_CHAMPION_RECOMMENDATIONS`, `TRN_FEATURE_BUILD_REFERENCE_LINKS` | web; independently expose each consumer surface once the active patch has been counted |
@@ -1081,6 +1084,8 @@ Operational monitoring baseline:
 - `PauseWhenApiPriorityRefreshActive`
 
 Timeline ingestion persists ranked @15 snapshots and fetch status for matchup depth analytics.
+
+The existing timeline feeder shares its queue budget between newly fetched matches and a historical sweep. Each pass reads up to four source pages per lane under normal load and one per lane under soft analytics pressure. Hard pressure and an exclusive storage-maintenance lease defer discovery until a later recurrence. Page size is `BackfillBatchSize`, capped at 1,500 rows. The feeder advances past fully captured pages. `BackfillReattemptCooldownMinutes` applies to missing anchors, schema upgrades and coaching capture, including matches that entered the queue without a fetch-state row. `BackfillQueueSoftCap` and `BackfillQueueHardCap` limit new dispatches. A patch, target schema, anchor or coaching version change restarts both scans.
 
 ### Rune Selection Integrity Backfill
 
@@ -1456,4 +1461,4 @@ The data-platform integration test replays anonymized patch 16.23 production rec
 
 The pro projection admits one indexed player rebuild per pass under soft pressure and defers rebuilding under hard pressure. It rebuilds up to 16 players per pass when the backfill gate admits normal work. All admissions share the storage maintenance lease.
 
-`Analytics:Precompute:BuildPairsPerRun` defaults to 8. `BuildMaxRunSeconds` allows 45 seconds to admit new scopes. `BuildRefreshMinutes` defaults to 360. Cohorts above `BuildLargePairGames` (2,500) may finish their current pair within `BuildLargePairMaxSeconds` (600). Individual large-cohort database reads still use the shared lease and database command timeout. Sustained pressure or an interrupted large pair can extend coverage beyond six hours. Use `BUILD_VOLUME_REPLAY_ROWS=68172` with the `CapturedRankedCohortMatchesBothStoresAcrossCorrections` integration test to exercise the largest cohort measured on patch 16.23.
+The build worker admits up to eight scopes per invocation (`Analytics:Precompute:BuildPairsPerRun`). It accepts new scopes for 45 seconds and aims to refresh published pairs every 360 minutes. Above 2,500 games, `BuildLargePairMaxSeconds` allows up to 600 seconds for the current pair. `BuildCheckpointPagesPerRun` allows up to 16 new pages per scope under normal pressure. Soft pressure admits one scope and one new page. Durable inputs survive interruption. To replay the largest measured cohort size, set `BUILD_VOLUME_REPLAY_ROWS=68172` and run the `CapturedRankedCohortMatchesBothStoresAcrossCorrections` integration test. The test expands anonymized production templates to that size.

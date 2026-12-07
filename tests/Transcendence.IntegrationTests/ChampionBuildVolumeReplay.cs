@@ -1,11 +1,14 @@
 using System.Diagnostics;
+using System.Data.Common;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Operations;
@@ -18,7 +21,7 @@ internal static class ChampionBuildVolumeReplay
     internal static async Task RunAsync(TranscendenceContext db, string sourcePatch, ITestOutputHelper output)
     {
         var count = int.TryParse(Environment.GetEnvironmentVariable("BUILD_VOLUME_REPLAY_ROWS"), out var requested)
-            ? Math.Clamp(requested, 128, 100_000) : 128;
+            ? Math.Clamp(requested, 768, 100_000) : 768;
         const string patch = "build-volume-16.23";
         var timelinePath = Path.Combine(AppContext.BaseDirectory, "../../../../..", "tests",
             "Transcendence.IntegrationTests", "Fixtures", "shen-middle-timelines.json");
@@ -81,37 +84,183 @@ internal static class ChampionBuildVolumeReplay
             ANALYZE "Matches"; ANALYZE "MatchParticipants"; ANALYZE "MatchParticipantItems"; ANALYZE "MatchParticipantRunes"; ANALYZE "Ranks";
             ANALYZE "MatchParticipantItemPurchases"; ANALYZE "MatchParticipantSkillOrders"
             """);
-        var budget = new ChampionBuildReadBudget(gate);
         var compute = Options.Create(new ChampionAnalyticsComputeOptions());
-        var builds = new ChampionBuildComputeService(db, compute, NullLogger<ChampionBuildComputeService>.Instance, readBudget: budget);
-        var pro = new ChampionProComputeService(db, compute);
+        var reads = new SourceReads();
+        var pressure = new ReplayPressure(reads) { Soft = true };
+        var connections = new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(db.Database.GetConnectionString()).AddInterceptors(reads).Options;
         using var logs = LoggerFactory.Create(builder => builder.AddConsole());
-        var refresher = new PrecomputedAnalyticsRefresher(db, builds, pro, Options.Create(new TieringOptions()),
-            logs.CreateLogger<PrecomputedAnalyticsRefresher>(), Options.Create(new PrecomputedAnalyticsOptions { BuildLargePairGames = 100 }),
-            storageGate: gate, buildReadBudget: budget);
+        async Task<int> RunWorkerAsync(int pages)
+        {
+            await using var worker = new TranscendenceContext(connections);
+            var budget = new ChampionBuildReadBudget(gate);
+            var builds = new ChampionBuildComputeService(worker, compute, NullLogger<ChampionBuildComputeService>.Instance, readBudget: budget);
+            var refresher = new PrecomputedAnalyticsRefresher(worker, builds, new ChampionProComputeService(worker, compute),
+                Options.Create(new TieringOptions()), logs.CreateLogger<PrecomputedAnalyticsRefresher>(),
+                Options.Create(new PrecomputedAnalyticsOptions { BuildLargePairGames = 100, BuildCheckpointPagesPerRun = pages }),
+                storageGate: gate, buildPressure: pressure, buildReadBudget: budget);
+            return await refresher.RefreshBuildsAsync(patch, default);
+        }
+
         var elapsed = Stopwatch.StartNew();
-        (await refresher.RefreshBuildsAsync(patch, default)).Should().Be(2);
+        (await RunWorkerAsync(64)).Should().Be(0);
+        var workId = await db.Set<ChampionBuildWork>().Where(w => w.Patch == patch).Select(w => w.Id).SingleAsync();
+        var pages = db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == workId);
+        var first = await pages.SingleAsync(p => p.Revision != null);
+        var totalPages = await pages.CountAsync();
+        (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
+        var corrected = new Guid(first.Members.AsSpan(0,16));
+        await db.MatchParticipants.Where(p => p.Id == corrected).ExecuteUpdateAsync(s => s.SetProperty(p => p.Win,p => !p.Win));
+        await db.Database.ExecuteSqlAsync($"""
+            UPDATE "MatchParticipantItemPurchases" t SET "TimestampMs"=t."TimestampMs"+1700
+            FROM "MatchParticipants" p WHERE p."Id"={corrected} AND t."MatchId"=p."MatchId" AND t."ParticipantId"=p."ParticipantId"
+            """);
+        pressure.Soft = false;
+        var inCapture = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        reads.BeforeCapture = async () => { inCapture.SetResult(); await release.Task.WaitAsync(TimeSpan.FromSeconds(10)); };
+        var firstWorker = RunWorkerAsync(1);
+        await inCapture.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try { (await RunWorkerAsync(1)).Should().Be(0); }
+        finally { release.SetResult(); }
+        (await firstWorker).Should().Be(0);
+        var second = await pages.SingleAsync(p => p.Revision != null && (p.Bucket != first.Bucket || p.Number != first.Number));
+        for (var i = 0; i < totalPages && await pages.AnyAsync(p => p.Bucket == first.Bucket && p.Number == first.Number && p.Revision != null); i++)
+            (await RunWorkerAsync(Math.Min(64, await pages.CountAsync(p => p.Revision == null)))).Should().Be(0);
+        var invalid = await pages.SingleAsync(p => p.Revision == null);
+        (invalid.Bucket,invalid.Number).Should().Be((first.Bucket,first.Number));
+        var retained = await pages.SingleAsync(p => p.Bucket == second.Bucket && p.Number == second.Number);
+        retained.Inputs.Should().Equal(second.Inputs!);
+        retained.Revision.Should().Be(second.Revision);
+        reads.Captures.Should().Be(totalPages);
+        var proofQueries = (totalPages + 3) / 4;
+        reads.Verifications.Should().Be(proofQueries);
+        var stageBytes = await db.Database.SqlQuery<long>($"""
+            SELECT COALESCE(sum(octet_length("Inputs")),0)::bigint AS "Value" FROM "ChampionBuildWorkPage" WHERE "WorkId"={workId}
+            """).SingleAsync();
+        pressure.HardAfterProofs = reads.Verifications + 1;
+        (await RunWorkerAsync(1)).Should().Be(0);
+        reads.Verifications.Should().Be(proofQueries + 1);
+        reads.Captures.Should().Be(totalPages + 1);
+        (await pages.CountAsync(p => p.Revision != null)).Should().Be(totalPages);
+        (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
+        pressure.HardAfterProofs = int.MaxValue;
+        pressure.Soft = true;
+        gate.BlockWork = true;
+        (await RunWorkerAsync(64)).Should().Be(0);
+        reads.Verifications.Should().Be(proofQueries + 1);
+        gate.BlockWork = false;
+        var last = await pages.OrderByDescending(p => p.Bucket).ThenByDescending(p => p.Number).FirstAsync();
+        var removed = new Guid(last.Members.AsSpan(last.Members.Length - 16,16));
+        await db.MatchParticipants.Where(p => p.Id == removed).ExecuteUpdateAsync(s => s.SetProperty(p => p.TeamPosition,"TOP"));
+        var finalStart = elapsed.Elapsed;
+        (await RunWorkerAsync(64)).Should().Be(2);
+        var publishedAt = elapsed.Elapsed;
+        var repaired = last.Members.Length > 16 ? 1 : 0;
+        reads.Captures.Should().Be(totalPages + 1 + repaired);
+        reads.Verifications.Should().Be(proofQueries + 1 + (totalPages - 1 + 3) / 4);
+        (await pages.AnyAsync()).Should().BeFalse();
+        (await db.Set<ChampionBuildWork>().AnyAsync(w => w.Id == workId)).Should().BeFalse();
+
         var snapshots = await db.ChampionBuildSnapshots.AsNoTracking().Where(x => x.Patch == patch).ToListAsync();
         snapshots.Select(s => s.RankScope).Should().BeEquivalentTo(["ALL", "EMERALD_PLUS"]);
         snapshots.Select(s => s.ComputedAtUtc).Distinct().Should().ContainSingle();
+        var canonical = new ChampionBuildComputeService(db, compute, NullLogger<ChampionBuildComputeService>.Instance);
+        foreach (var snapshot in snapshots)
+        {
+            var rank = snapshot.RankScope == "ALL" ? null : snapshot.RankScope;
+            var expected = await canonical.ComputeBuildsAsync(98,"MIDDLE",rank,null,patch,default);
+            snapshot.Payload.Should().Be(BuildSnapshotSerialization.Serialize(expected));
+        }
         var allRanks = BuildSnapshotSerialization.Deserialize(snapshots.Single(s => s.RankScope == "ALL").Payload);
         allRanks!.SkillOrder.Should().NotBeNull();
         allRanks.CoreBuildPath.Should().NotBeNullOrEmpty();
         allRanks.Boots.Should().NotBeNullOrEmpty();
         gate.Pages.Should().BeGreaterThan(3);
+        output.WriteLine($"Source pages {totalPages}, captures {reads.Captures}, grouped proof queries {reads.Verifications}, repeated proof queries after hard pressure 1, retained compressed inputs {stageBytes} bytes, final publication tick {(publishedAt-finalStart).TotalSeconds:F2}s, worker time {publishedAt.TotalSeconds:F2}s.");
         using var process = Process.GetCurrentProcess();
         output.WriteLine($"Large-pair replay published {count} skill orders and {purchases} ordered purchases in {elapsed.Elapsed.TotalSeconds:F2}s across {gate.Pages} leased reads. The longest read took {gate.MaximumSeconds:F3}s. The test host's peak working set was {process.PeakWorkingSet64 / 1048576d:F0} MiB.");
+        if (count == 768)
+        {
+            var scope = db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == patch && s.ChampionId == 98);
+            async Task BeginNextGenerationAsync()
+            {
+                await scope.ExecuteUpdateAsync(s => s.SetProperty(p => p.AttemptedAtUtc, DateTime.UnixEpoch));
+                (await RunWorkerAsync(1)).Should().Be(0);
+                (await db.ChampionBuildSnapshots.CountAsync(s => s.Patch == patch)).Should().Be(2);
+            }
+            await BeginNextGenerationAsync();
+            await db.MatchParticipants.Where(p => p.Id == removed).ExecuteUpdateAsync(s => s.SetProperty(p => p.TeamPosition,"MIDDLE"));
+            var changedScope = await db.Set<ChampionBuildWork>().SingleAsync(w => w.Patch == patch);
+            var captured = await db.Set<ChampionBuildWorkPage>().AsNoTracking().SingleAsync(p => p.WorkId == changedScope.Id && p.Revision != null);
+            var pendingPages = await db.Set<ChampionBuildWorkPage>().CountAsync(p => p.WorkId == changedScope.Id && p.Revision == null);
+            for (var remaining = pendingPages; remaining > 1; remaining--)
+                (await RunWorkerAsync(1)).Should().Be(0);
+            (await RunWorkerAsync(1)).Should().Be(0);
+            (await db.Set<ChampionBuildWorkPage>().AsNoTracking().CountAsync(p => p.WorkId == changedScope.Id && p.Revision == captured.Revision))
+                .Should().Be(1);
+            (await RunWorkerAsync(1)).Should().Be(2);
+            foreach (var snapshot in await db.ChampionBuildSnapshots.AsNoTracking().Where(s => s.Patch == patch).ToListAsync())
+            {
+                var rank = snapshot.RankScope == "ALL" ? null : snapshot.RankScope;
+                var expected = await canonical.ComputeBuildsAsync(98, "MIDDLE", rank, null, patch, default);
+                snapshot.Payload.Should().Be(BuildSnapshotSerialization.Serialize(expected));
+            }
+            await BeginNextGenerationAsync();
+            await db.ChampionRoleTierStats.Where(s => s.Patch == patch)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Games,0).SetProperty(p => p.ComputedAtUtc, DateTime.UtcNow));
+            (await RunWorkerAsync(1)).Should().Be(0);
+            (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
+            (await db.Set<ChampionBuildWork>().AnyAsync(w => w.Patch == patch)).Should().BeFalse();
+        }
+    }
+
+    private sealed class SourceReads : DbCommandInterceptor
+    {
+        internal Func<Task>? BeforeCapture;
+        internal int Captures;
+        internal int Verifications;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result, CancellationToken ct = default)
+        {
+            if (command.CommandText.Contains("AS \"Revision\"", StringComparison.Ordinal))
+            {
+                if (command.CommandText.Contains("AS \"Items\"", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref Captures);
+                    if (Interlocked.Exchange(ref BeforeCapture,null) is { } pause) await pause();
+                }
+                else Interlocked.Increment(ref Verifications);
+            }
+            return await base.ReaderExecutingAsync(command,eventData,result,ct);
+        }
+    }
+
+    private sealed class ReplayPressure(SourceReads reads) : IAnalyticsPressureGate
+    {
+        internal bool Soft;
+        internal int HardAfterProofs = int.MaxValue;
+
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(reads.Verifications < HardAfterProofs && (!Soft || mode == AnalyticsProjectionMode.Incremental));
     }
 
     private sealed class CountedGate : IStorageMaintenanceSliceGate
     {
         internal int Pages;
         internal double MaximumSeconds;
-        public StorageMaintenanceSlice TryAcquire(string workload, CancellationToken ct, int? maximumSeconds = null)
+        private readonly AsyncLocal<bool> held = new();
+        internal bool BlockWork;
+        public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken ct, int? maximumSeconds = null)
         {
+            if (BlockWork && workload == "champion-build-page") return null;
+            held.Value.Should().BeFalse();
+            held.Value = true;
             if (workload == "champion-build-page") Pages++;
             return new StorageMaintenanceSlice(null, ct, TimeSpan.FromSeconds(60), (expired, elapsed) =>
             {
+                held.Value = false;
                 if (workload == "champion-build-page") MaximumSeconds = Math.Max(MaximumSeconds, elapsed);
             });
         }

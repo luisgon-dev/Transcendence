@@ -103,6 +103,7 @@ internal static class MatchArchiveCatalog
             foreach (var fk in entity.GetReferencingForeignKeys().Where(fk => fk.DeleteBehavior == DeleteBehavior.Cascade))
             {
                 var child = fk.DeclaringEntityType;
+                if (child.ClrType == typeof(TimelineDiscoveryWork)) continue;
                 var childTable = StoreObjectIdentifier.Table(child.GetTableName()!, child.GetSchema());
                 var childAlias = "t" + (depth + 1);
                 var conditions = fk.Properties.Select((property, i) =>

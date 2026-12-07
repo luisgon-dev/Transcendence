@@ -6,6 +6,7 @@ public sealed class PrecomputedAnalyticsOptions
     public int MatchupChampionBatchSize { get; set; } = 8;
     public int CommandTimeoutSeconds { get; set; } = 45;
     public int BuildPairsPerRun { get; set; } = 8;
+    public int BuildCheckpointPagesPerRun { get; set; } = 16;
     public int BuildMaxRunSeconds { get; set; } = 45;
     public int BuildRefreshMinutes { get; set; } = 360;
     public int BuildLargePairGames { get; set; } = 2500;

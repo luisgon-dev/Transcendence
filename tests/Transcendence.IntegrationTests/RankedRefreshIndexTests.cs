@@ -59,6 +59,14 @@ public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
         var repository = scope.ServiceProvider.GetRequiredService<ISummonerRepository>();
         await repository.MarkRiotIdRefreshedAsync(region, "candidate1", "test", cutoff.AddHours(1));
         await Compare();
+        await repository.AddOrUpdateSummonerAsync(new Summoner
+        {
+            Puuid = players[4].Puuid, PlatformRegion = other, GameName = "renamed", TagLine = "test"
+        }, default);
+        await Compare();
+        while (await RankedRefreshIndex.AdvanceAsync(db, default, 7, reconcile: false)) { }
+        (await db.Set<RankedRefreshChange>().AnyAsync()).Should().BeFalse();
+        await Compare();
         await using (var rollback = await db.Database.BeginTransactionAsync())
         {
             players[5].PlatformRegion = other;

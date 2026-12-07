@@ -75,6 +75,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     public DbSet<BackgroundOperation> BackgroundOperations { get; set; }
     public DbSet<BackgroundOperationRequest> BackgroundOperationRequests { get; set; }
     public DbSet<MatchArchiveChunk> MatchArchiveChunks { get; set; }
+    public DbSet<MaintenanceWriteBudgetState> MaintenanceWriteBudgets { get; set; }
     public DbSet<MatchArchiveEntry> MatchArchiveEntries { get; set; }
     public DbSet<ApiClientKey> ApiClientKeys { get; set; }
     public DbSet<UserAccount> UserAccounts { get; set; }
@@ -199,6 +200,11 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         modelBuilder.ConfigureMatchupThroughput();
         modelBuilder.ConfigureDraft();
 
+        modelBuilder.Entity<MaintenanceWriteBudgetState>(entity =>
+        {
+            entity.ToTable("MaintenanceWriteBudgets", table => table.HasCheckConstraint("CK_MaintenanceWriteBudgets_Singleton", "\"Id\" = 1"));
+            entity.Property(x => x.Id).ValueGeneratedNever();
+        });
         modelBuilder.Entity<MatchArchiveChunk>(entity =>
         {
             entity.HasKey(x => x.Id);

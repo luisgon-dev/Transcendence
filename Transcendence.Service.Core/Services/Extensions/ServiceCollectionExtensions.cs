@@ -152,6 +152,8 @@ public static class ServiceCollectionExtensions
         services.AddCoachingWorker();
         services.AddScoped<RefreshCoachingFactsJob>();
         services.AddSingleton<IMatchArchiveDestination, NetworkMatchArchiveDestination>();
+        services.AddOptions<MaintenanceWriteBudgetOptions>().BindConfiguration("StorageMaintenance:WriteBudget");
+        services.AddScoped<MaintenanceWriteBudget>();
         services.AddSingleton<MatchArchiveTelemetry>();
         services.AddSingleton<StorageMaintenanceFilter>();
         services.AddSingleton<IStorageMaintenanceSliceGate, StorageMaintenanceSliceGate>();

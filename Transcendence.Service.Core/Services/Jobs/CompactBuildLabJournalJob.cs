@@ -17,8 +17,8 @@ public sealed class CompactBuildLabJournalJob(
     {
         var result = await compactor.CompactAsync(ct);
         logger.LogInformation(
-            "Build Lab journal compaction published {Shards} shards, consolidated {Merges} segments over {MergePages} pages, consumed {SourceRows} cells, wrote {PublishedRows} immutable cells, and pruned {RetiredRows} retired cells; pressure deferred {PressureDeferred}, storage deferred {StorageDeferred}.",
+            "Build Lab journal compaction published {Shards} shards, consolidated {Merges} segments over {MergePages} pages, consumed {SourceRows} cells, wrote {PublishedRows} immutable cells, and pruned {RetiredRows} retired cells. Pressure deferred {PressureDeferred}, storage deferred {StorageDeferred}, budget deferred {BudgetDeferred}.",
             result.ShardsPublished, result.SegmentsMerged, result.MergePages, result.SourceRows, result.PublishedRows,
-            result.RetiredRowsDeleted, result.PressureDeferred, result.StorageDeferred);
+            result.RetiredRowsDeleted, result.PressureDeferred, result.StorageDeferred, result.BudgetDeferred);
     }
 }

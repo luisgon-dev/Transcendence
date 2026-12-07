@@ -136,10 +136,12 @@ public sealed class MatchArchiveRetention(
     IOptions<MatchArchiveOptions> options,
     IMatchArchiveDestination destination,
     MatchArchiveTelemetry telemetry,
-    ILogger<MatchArchiveRetention> logger)
+    ILogger<MatchArchiveRetention> logger,
+    MaintenanceWriteBudget? writeBudget = null)
 {
     private const string AdvisoryName = "transcendence-match-archive-v1";
     private MatchArchiveOptions Settings => options.Value;
+    private readonly MaintenanceWriteBudget budget = writeBudget ?? new(db, Options.Create(new MaintenanceWriteBudgetOptions()));
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -235,6 +237,8 @@ public sealed class MatchArchiveRetention(
             foreach (var table in tables)
                 await MatchArchiveFiles.VerifyAsync(Path.Combine(directory, table.Name + ".csv.gz"), manifest.Rows[table.Name], ct);
             var batch = Math.Clamp(Settings.DeleteBatch, 1, 250);
+            var rowsPerMatch = (int)Math.Clamp(Math.Ceiling(manifest.Rows.Values.Sum(file => (double)file.Count) /
+                Math.Max(1, manifest.FrozenMatches)), 1, int.MaxValue / 250);
             while (await WithinBudgetAsync(started, initialWal, ct))
             {
                 var ids = await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id).OrderBy(x => x.MatchId)
@@ -249,35 +253,20 @@ public sealed class MatchArchiveRetention(
                     logger.LogInformation("Archive chunk {ChunkId} completed: {Matches} raw matches verified on NAS and pruned.", chunk.Id, chunk.FrozenMatches);
                     return;
                 }
-                if (await MissingFactsAsync(ids, ct))
-                {
-                    logger.LogInformation("Archive chunk {ChunkId} is waiting for current compact analytics facts; verified raw sources retained.", chunk.Id);
-                    return;
-                }
+                var saturated = await budget.SaturatedJournalAsync(ct);
                 db.Database.SetCommandTimeout(Math.Clamp(Settings.DeleteTimeoutSeconds, 1, 120));
                 try
                 {
-                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
-                    // Serialize each small prune with patch promotion, including a new active patch insertion.
-                    await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"Patches\" IN SHARE MODE", ct);
-                    if ((await ProtectedPatchesAsync(ct)).Contains(chunk.Patch)) return;
-                    await db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).ExecuteDeleteAsync(ct);
-                    db.Set<ProPlayrateChange>().Add(new ProPlayrateChange
+                    var pruned = 0;
+                    await budget.RunAsync(MaintenanceWriteBudget.Archive, ids.Count, rowsPerMatch, async (allowed, token) =>
                     {
-                        Id = Guid.CreateVersion7(), RemovedPatch = chunk.Patch
-                    });
-                    await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id && ids.Contains(x.MatchId)).ExecuteDeleteAsync(ct);
-                    if (chunk.LegacySource)
-                        await db.Database.ExecuteSqlRawAsync("DELETE FROM _patch_archive_pending WHERE \"Id\"=ANY({0})", new object[] { ids.ToArray() }, ct);
-                    chunk.PrunedMatches += ids.Count;
-                    chunk.LastError = null;
-                    await db.SaveChangesAsync(ct);
-                    await transaction.CommitAsync(ct);
-                    telemetry.Pruned(ids.Count);
+                        pruned = await PruneAsync(chunk, ids.Take(allowed).ToList(), token);
+                        return pruned * rowsPerMatch;
+                    }, ct, preserveShared: saturated);
+                    if (pruned == 0 || saturated) return;
                 }
                 catch (PostgresException error) when (error.SqlState is "57014" or "55P03" && batch > 1)
                 {
-                    await db.Entry(chunk).ReloadAsync(ct);
                     // The whole transaction has rolled back, including its checkpoint.
                     await db.Entry(chunk).ReloadAsync(ct);
                     batch = Math.Max(1, (batch + 1) / 2);
@@ -317,6 +306,29 @@ public sealed class MatchArchiveRetention(
                 await db.Database.ExecuteSqlRawAsync($"SELECT pg_advisory_unlock(hashtextextended('{AdvisoryName}',0))", CancellationToken.None);
             }
         }
+    }
+
+    private async Task<int> PruneAsync(MatchArchiveChunk chunk, List<Guid> ids, CancellationToken ct)
+    {
+        if (await MissingFactsAsync(ids, ct))
+        {
+            logger.LogInformation("Archive chunk {ChunkId} is waiting for current compact analytics facts.", chunk.Id);
+            return 0;
+        }
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"Patches\" IN SHARE MODE", ct);
+        if ((await ProtectedPatchesAsync(ct)).Contains(chunk.Patch)) return 0;
+        await db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).ExecuteDeleteAsync(ct);
+        db.Set<ProPlayrateChange>().Add(new ProPlayrateChange { Id = Guid.CreateVersion7(), RemovedPatch = chunk.Patch });
+        await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id && ids.Contains(x.MatchId)).ExecuteDeleteAsync(ct);
+        if (chunk.LegacySource)
+            await db.Database.ExecuteSqlRawAsync("DELETE FROM _patch_archive_pending WHERE \"Id\"=ANY({0})", new object[] { ids.ToArray() }, ct);
+        chunk.PrunedMatches += ids.Count;
+        chunk.LastError = null;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        telemetry.Pruned(ids.Count);
+        return ids.Count;
     }
 
     private async Task<MatchArchiveChunk?> FreezeAsync(CancellationToken ct)

@@ -12,7 +12,7 @@ using Transcendence.Service.Core.Services.Diagnostics;
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 
 public sealed record BuildLabCompactionResult(int ShardsPublished, int SegmentsMerged, int SourceRows, int PublishedRows,
-    bool PressureDeferred, bool StorageDeferred = false, int MergePages = 0, int RetiredRowsDeleted = 0);
+    bool PressureDeferred, bool StorageDeferred = false, int MergePages = 0, int RetiredRowsDeleted = 0, bool BudgetDeferred = false);
 
 public sealed class BuildLabJournalCompactor(
     TranscendenceContext context,
@@ -20,9 +20,11 @@ public sealed class BuildLabJournalCompactor(
     ILogger<BuildLabJournalCompactor> logger,
     IAnalyticsPressureGate? pressure = null,
     IStorageMaintenanceSliceGate? storageGate = null,
-    BuildLabTelemetry? telemetry = null)
+    BuildLabTelemetry? telemetry = null,
+    MaintenanceWriteBudget? writeBudget = null)
 {
     private readonly BuildLabOptions options = optionsAccessor.Value;
+    private readonly MaintenanceWriteBudget budget = writeBudget ?? new(context, Options.Create(new MaintenanceWriteBudgetOptions()), pressure);
 
     public async Task<BuildLabCompactionResult> CompactAsync(CancellationToken ct)
     {
@@ -33,8 +35,7 @@ public sealed class BuildLabJournalCompactor(
             .Take(Math.Clamp(options.PatchesToRetain, 1, 64)).ToArrayAsync(ct);
         var maxTail = Math.Clamp(options.JournalMaxTailRowsPerChampion, 1, 1_000_000);
         var maxBatches = Math.Clamp(options.JournalMaxTailBatchesPerChampion, 1, 4096);
-        var maxSequenceRows = Math.Clamp(options.JournalCompactionMaxTailRowsPerSlice, 1, maxTail);
-        var reservedRows = Math.Min(maxSequenceRows, Math.Max(1, maxTail / 4));
+        var saturatedTail = options.SaturatedTailRowThreshold();
         var urgentBatches = options.CapacityAwareScheduling ? maxBatches - maxBatches / 4 : maxBatches;
         var minimumRows = Math.Clamp(options.JournalCompactionMinTailRows, 1, maxTail);
         var ageCutoff = DateTime.UtcNow.AddSeconds(-Math.Clamp(options.JournalCompactionMaxTailAgeSeconds, 0, 86_400));
@@ -44,8 +45,8 @@ public sealed class BuildLabJournalCompactor(
                  context.Set<BuildLabMergeWork>().Any(work => work.Patch == row.Patch && work.ChampionId == row.ChampionId)))
             .Select(row => new
             {
-                row.Patch, row.ChampionId,
-                Priority = row.PendingBatches >= maxBatches || row.PendingRows > maxTail - reservedRows
+                row.Patch, row.ChampionId, row.PendingRows,
+                Priority = row.PendingBatches >= maxBatches || row.PendingRows > saturatedTail
                     ? 2 : row.PendingBatches >= urgentBatches ? 1 : 0,
                 Oldest = row.FirstPendingAtUtc ?? row.LastCompactedAtUtc
             })
@@ -66,6 +67,7 @@ public sealed class BuildLabJournalCompactor(
             var mergePages = 0;
             var retiredRows = 0;
             var reliefUsed = false;
+            var budgetDeferred = false;
             foreach (var candidate in candidates)
             {
                 ct.ThrowIfCancellationRequested();
@@ -86,7 +88,8 @@ public sealed class BuildLabJournalCompactor(
                 try
                 {
                     result = await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-compaction",
-                        token => CompactShardAsync(candidate.Patch, candidate.ChampionId, token), ct);
+                        token => BudgetedShardAsync(candidate.Patch, candidate.ChampionId, candidate.Priority == 2,
+                            candidate.PendingRows, token), ct);
                 }
                 catch (StorageMaintenanceDeferredException)
                 {
@@ -99,8 +102,9 @@ public sealed class BuildLabJournalCompactor(
                 publishedRows += result.PublishedRows;
                 mergePages += result.MergePages;
                 retiredRows += result.RetiredRowsDeleted;
+                if (result.BudgetDeferred) { budgetDeferred = true; break; }
             }
-            return new BuildLabCompactionResult(published, merged, sourceRows, publishedRows, deferred, storageDeferred, mergePages, retiredRows);
+            return new BuildLabCompactionResult(published, merged, sourceRows, publishedRows, deferred, storageDeferred, mergePages, retiredRows, budgetDeferred);
         }
         finally
         {
@@ -113,8 +117,23 @@ public sealed class BuildLabJournalCompactor(
         if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct))
             return false;
         var result = await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-capacity-relief",
-            token => CompactShardAsync(patch, champion, token), ct);
+            token => BudgetedShardAsync(patch, champion, true, null, token), ct);
         return result.Published;
+    }
+
+    private async Task<ShardCompaction> BudgetedShardAsync(string patch, int champion, bool saturated, int? pendingRows, CancellationToken ct)
+    {
+        var rowLimit = Math.Clamp(options.JournalCompactionMaxTailRowsPerSlice, 1, 1_000_000);
+        var estimate = pendingRows is > 0 ? Math.Min(pendingRows.Value, rowLimit) :
+            Math.Max(rowLimit, Math.Clamp(options.JournalCompactionMaxMergeRows, 1, 1_000_000));
+        ShardCompaction result = default;
+        var admitted = await budget.RunAsync(saturated ? MaintenanceWriteBudget.Saturated : MaintenanceWriteBudget.Compaction,
+            1, estimate, async (_, token) =>
+            {
+                result = await CompactShardAsync(patch, champion, token);
+                return result.SourceRows + result.RetiredRowsDeleted;
+            }, ct);
+        return admitted ? result : result with { BudgetDeferred = true };
     }
 
     internal async Task<ShardCompaction> CompactShardAsync(string patch, int champion, CancellationToken ct)
@@ -451,5 +470,5 @@ public sealed class BuildLabJournalCompactor(
         short Stage, string ActionKey, short GoldBucket, int SourceRows, int TargetRows, int WrittenRows, bool HasMore);
 
     internal readonly record struct ShardCompaction(bool Published, bool Merged, int SourceRows, int PublishedRows,
-        int MergePages = 0, int RetiredRowsDeleted = 0);
+        int MergePages = 0, int RetiredRowsDeleted = 0, bool BudgetDeferred = false);
 }

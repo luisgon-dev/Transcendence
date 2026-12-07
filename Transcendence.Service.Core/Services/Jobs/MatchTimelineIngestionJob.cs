@@ -55,12 +55,31 @@ public class MatchTimelineIngestionJob(
     [Queue(HangfireQueues.TimelineIngest)]
     public async Task IngestMatchTimelineAsync(string matchId, CancellationToken ct = default)
     {
+        var retry = await IngestAsync(matchId, verifyAnchor: false, ct);
+        if (retry is { } delay)
+            backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
+                job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None), delay);
+    }
+
+    [Queue(HangfireQueues.TimelineIngest)]
+    public async Task IngestDiscoveredTimelineAsync(Guid match, Guid token, CancellationToken ct = default)
+    {
+        if (!options.Value.Enabled) return;
+        var discovery = new TimelineDiscovery(db, options.Value, TargetSchemaVersion(buildLabOptions.Value.Enabled));
+        var delivery = await discovery.BeginAsync(match, token, ct);
+        if (delivery == null) return;
+        var retry = await IngestAsync(delivery.MatchId, verifyAnchor: true, ct);
+        await discovery.FinishAsync(match, delivery.Token, retry, ct);
+    }
+
+    private async Task<TimeSpan?> IngestAsync(string matchId, bool verifyAnchor, CancellationToken ct)
+    {
         if (string.IsNullOrWhiteSpace(matchId))
-            return;
+            return null;
 
         var jobOptions = options.Value;
         if (!jobOptions.Enabled)
-            return;
+            return null;
 
         var match = await db.Matches
             .IgnoreQueryFilters()
@@ -70,11 +89,11 @@ public class MatchTimelineIngestionJob(
         if (match == null)
         {
             logger.LogWarning("[Timeline] Match {MatchId} not found. Skipping timeline ingestion.", matchId);
-            return;
+            return null;
         }
 
         if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
-            return; // A frozen archive cohort is immutable while its verified export/prune resumes.
+            return null;
 
         // Race-safe get-or-create. The ingestion and backfill paths can target the same match
         // concurrently; both would find no row and Add one, colliding on PK_MatchTimelineFetchStates
@@ -97,22 +116,25 @@ public class MatchTimelineIngestionJob(
         var maxRetryAttempts = Math.Max(1, jobOptions.MaxRetryAttempts);
         var buildLabEnabled = buildLabOptions.Value.Enabled;
         var targetSchemaVersion = TargetSchemaVersion(buildLabEnabled);
-        var needsCoachingCapture = jobOptions.CaptureCoachingTimeline && !await db.Set<CoachingTimelinePayload>()
-            .AnyAsync(x => x.MatchId == match.Id && x.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion, ct);
-        if (state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion && !needsCoachingCapture)
-            return;
+        bool IsPermanent() => state.Status == MatchTimelineFetchStatus.PermanentlyFailed &&
+                              (verifyAnchor || state.RetryCount >= maxRetryAttempts);
+        async Task<bool> IsCompleteAsync() =>
+            state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion &&
+            (!jobOptions.CaptureCoachingTimeline || await db.Set<CoachingTimelinePayload>().AnyAsync(
+                x => x.MatchId == match.Id && x.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion, ct)) &&
+            (!verifyAnchor || await db.MatchParticipantTimelineSnapshots.AnyAsync(
+                x => x.MatchId == match.Id && x.MinuteMark == Math.Max(1, jobOptions.MinuteMark), ct));
+        if (IsPermanent() || await IsCompleteAsync())
+            return null;
 
-        if (state.Status == MatchTimelineFetchStatus.PermanentlyFailed && state.RetryCount >= maxRetryAttempts)
-            return;
-
-        if (!QueueCatalog.IsRankedAnalyticsQueue(match.QueueId))
+        if (!QueueCatalog.IsRankedAnalyticsQueue(match.QueueId) && !(match.QueueId == 0 && match.QueueType == "420"))
         {
             state.Status = MatchTimelineFetchStatus.NotApplicable;
             state.LastAttemptAtUtc = DateTime.UtcNow;
             state.LastError = null;
             state.SourcePatch = match.Patch;
             await db.SaveChangesAsync(ct);
-            return;
+            return null;
         }
 
         if (!TryResolveRegionalRoute(matchId, out var regionalRoute))
@@ -124,7 +146,7 @@ public class MatchTimelineIngestionJob(
             state.RetryCount = maxRetryAttempts;
             await db.SaveChangesAsync(ct);
             logger.LogWarning("[Timeline] Could not resolve region for {MatchId}.", matchId);
-            return;
+            return null;
         }
 
         var previousSuccess = state.LastSuccessAtUtc;
@@ -136,7 +158,7 @@ public class MatchTimelineIngestionJob(
             if (!await rateGate.AcquireAsync(regionalRoute.ToString(), ct))
             {
                 logger.LogDebug("Riot rate gate skipped timeline for {MatchId} ({Region}); will retry later.", matchId, regionalRoute);
-                return;
+                return null;
             }
 
             var attemptedAtUtc = DateTime.UtcNow;
@@ -175,13 +197,11 @@ public class MatchTimelineIngestionJob(
             await using var writeTx = await db.Database.BeginTransactionAsync(ct);
             await LockMatchAsync(matchId, ct);
             if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
-                return;
+                return null;
 
             await db.Entry(state).ReloadAsync(ct);
-            if (state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion &&
-                (!needsCoachingCapture || await db.Set<CoachingTimelinePayload>().AnyAsync(
-                    x => x.MatchId == match.Id && x.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion, ct)))
-                return;
+            if (IsPermanent() || await IsCompleteAsync())
+                return null;
 
             var hadBuildLabTimeline = state.SchemaVersion >= CurrentTimelineSchemaVersion && state.LastSuccessAtUtc.HasValue;
             state.LastAttemptAtUtc = attemptedAtUtc;
@@ -222,22 +242,20 @@ public class MatchTimelineIngestionJob(
             rateGate.Pause(regionalRoute.ToString(), retryAfter);
             if (await RecordFailureAsync(match, previousSuccess, "Deferred: Riot returned 429; honoring Retry-After.",
                     maxRetryAttempts, rateLimited: true, ct) is null)
-                return;
+                return null;
 
-            backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
-                job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None),
-                retryAfter);
             logger.LogWarning(
                 "[Timeline] Riot returned 429 for {MatchId} ({Region}); pausing that region for {RetryAfterSeconds:F0}s without consuming a retry attempt.",
                 matchId,
                 regionalRoute,
                 retryAfter.TotalSeconds);
+            return retryAfter;
         }
         catch (Exception ex)
         {
             var failure = await RecordFailureAsync(match, previousSuccess, ex.Message, maxRetryAttempts, rateLimited: false, ct);
             if (failure == null)
-                return;
+                return null;
 
             logger.LogWarning(ex, "[Timeline] Failed to ingest timeline for {MatchId}. Attempt {Attempt}/{Max}.",
                 matchId, failure.RetryCount, maxRetryAttempts);
@@ -245,14 +263,13 @@ public class MatchTimelineIngestionJob(
             if (failure.Status == MatchTimelineFetchStatus.TemporaryFailure)
             {
                 var delaySeconds = Math.Min(300, (int)Math.Pow(2, Math.Max(0, failure.RetryCount - 1)) * 30);
-                backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
-                    job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None),
-                    TimeSpan.FromSeconds(delaySeconds));
+                return TimeSpan.FromSeconds(delaySeconds);
             }
         }
 
         if (enteredBuildLabCohort && !string.IsNullOrWhiteSpace(match.Patch))
             telemetry?.RecordEligibleTimelineArrival(match.Patch);
+        return null;
     }
 
     private async Task LockMatchAsync(string matchId, CancellationToken ct)

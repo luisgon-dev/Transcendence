@@ -585,6 +585,8 @@ was last ingested. It is built so that no request ever counts rows:
 
 ### Timeline-Derived @15 Metrics
 
+The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. Newly fetched matches use `(FetchedAt, Id)` with a two-minute overlap after reaching the frontier. Historical discovery walks `(MatchDate, Id)` backwards and starts a new sweep at the end. Archive, ranked queue, anchor, capture and permanent-failure checks operate on bounded source pages. Cursor movement commits with eligible IDs in `TimelineDiscoveryWork`, including pages that yield no work. The feeder alternates due work between lanes and checks the actual queue headroom before enqueueing. Each delivery must claim its dispatch token before it can contact Riot. An expired lease recovers a lost enqueue or interrupted consumer, and completion rechecks eligibility before deleting or rescheduling the row.
+
 - Ranked solo/duo matches are eligible for timeline ingestion.
 - Timeline backfill is an enrichment path, not the main coverage path for tier lists or champion win-rate/build data.
 - Timeline ingestion persists:

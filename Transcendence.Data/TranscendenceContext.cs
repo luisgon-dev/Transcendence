@@ -185,6 +185,17 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         CoachingModelConfiguration.ConfigureCoaching(modelBuilder);
         HistoricalAnalyticsModelConfiguration.ConfigureHistoricalAnalytics(modelBuilder);
         modelBuilder.ConfigureBuildLabThroughput();
+        modelBuilder.Entity<TimelineDiscoveryCursor>(entity =>
+        {
+            entity.HasKey(x => x.Fresh);
+            entity.Property(x => x.Fresh).ValueGeneratedNever();
+        });
+        modelBuilder.Entity<TimelineDiscoveryWork>(entity =>
+        {
+            entity.HasKey(x => x.MatchId);
+            entity.HasOne<Match>().WithMany().HasForeignKey(x => x.MatchId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.Fresh, x.DueAtUtc, x.MatchId });
+        });
         modelBuilder.ConfigureMatchupThroughput();
         modelBuilder.ConfigureDraft();
 

@@ -12,6 +12,7 @@ using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Historical;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Diagnostics;
 
 namespace Transcendence.IntegrationTests;
 
@@ -44,7 +45,8 @@ public sealed partial class BuildLabRealPostgresTests
             var token = CancellationToken.None;
             var store = Client("research_publisher");
             var reader = new BuildLabFactReader(db, Client("research_reader"), Options.Create(new BuildLabOptions { ServeMatchFacts = true }));
-            var pipeline = new BuildLabFactPipeline(db, store);
+            using var telemetry = new BuildLabTelemetry();
+            var pipeline = new BuildLabFactPipeline(db, store, telemetry: telemetry);
             var matches = await ImportProductionDecisionsAsync(root, patch, db);
             var beforeFacts = await CurrentWalAsync(db);
             var elapsed = Stopwatch.StartNew();

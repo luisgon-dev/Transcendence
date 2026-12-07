@@ -15,10 +15,11 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
     {
         if (!options.Value.ServeMatchFacts || patches.Length == 0) return [];
         var serving = await db.Set<BuildLabScanCursor>().Where(c => c.Mode == "FactServing" && patches.Contains(c.Patch))
-            .Select(c => new { c.Patch, Floor = c.LastBacklog ?? 1 }).ToListAsync(ct);
+            .Select(c => new { c.Patch, Floor = db.Set<BuildLabScanCursor>().Where(p => p.Patch == c.Patch && p.Mode == "FactPublication")
+                .Select(p => p.LastBacklog).FirstOrDefault() ?? c.LastBacklog ?? 1 }).ToListAsync(ct);
         foreach (var scope in serving)
         {
-            var key = ("build-lab-inventory", scope.Patch, scope.Floor);
+            var key = ("build-lab-inventory", scope.Patch);
             if (inventory != null && inventory.TryGetValue(key, out bool ready) && ready) continue;
             var count = await store.ExecuteAsync("""
                 SELECT count() FROM research.match_decisions_v1 FINAL WHERE Patch={patch:String} AND ChampionId=0 FORMAT TSV
@@ -65,15 +66,17 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
     internal async Task<List<BuildLabCoverage>> CoverageAsync(string[] patches, CancellationToken ct)
     {
         var result = await store.ExecuteAsync("""
-            SELECT Patch, scope AS Region, count() AS Matches, max(Revision) AS Revision
-            FROM (SELECT Patch, Region, Revision FROM research.match_decisions_v1 FINAL
+            SELECT Patch, scope AS Region, count() AS Matches
+            FROM (SELECT Patch, Region FROM research.match_decisions_v1 FINAL
                   WHERE Patch IN {patches:Array(String)} AND ChampionId=0 AND Present)
             ARRAY JOIN arrayDistinct(arrayFilter(x -> x!='', ['ALL',Region])) AS scope
             GROUP BY Patch, scope FORMAT JSONEachRow
             """, ct, new Dictionary<string, string> { ["patches"] = Strings(patches) });
-        return ResearchClickHouse.ReadRows<Coverage>(result).Select(r => new BuildLabCoverage
+        var counted = await db.Set<BuildLabScanCursor>().Where(c => c.Mode == "FactPublication" && patches.Contains(c.Patch))
+            .ToDictionaryAsync(c => c.Patch, c => c.LastTimelineSuccessAtUtc!.Value, ct);
+        return ResearchClickHouse.ReadRows<Coverage>(result).Where(r => counted.ContainsKey(r.Patch)).Select(r => new BuildLabCoverage
         {
-            Patch = r.Patch, Region = r.Region, Matches = r.Matches, LastCountedAtUtc = new DateTime(r.Revision, DateTimeKind.Utc)
+            Patch = r.Patch, Region = r.Region, Matches = r.Matches, LastCountedAtUtc = counted[r.Patch]
         }).ToList();
     }
 
@@ -94,5 +97,5 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
     private static string Strings(IEnumerable<string> values) =>
         "[" + string.Join(',', values.Select(s => "'" + s.Replace("\\", "\\\\").Replace("'", "\\'") + "'")) + "]";
 
-    private sealed record Coverage(string Patch, string Region, long Matches, long Revision);
+    private sealed record Coverage(string Patch, string Region, long Matches);
 }

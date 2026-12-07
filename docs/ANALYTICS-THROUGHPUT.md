@@ -58,3 +58,5 @@ Deploy the signed complete release bundle through the existing controller. The m
 The fact pipeline preserves separate fresh and historical admission while the journal continues serving its existing population.
 Each patch switches once the old ledger is covered and a live readback matches the canonical per-match payloads.
 The new pipeline replaces corrected match contributions and repairs missing ClickHouse publications from PostgreSQL.
+
+A read-only PostgreSQL 18 comparison on December 7 used the same 48 live match IDs and returned 2,652 team-minute totals. Joining the full participant relation probed the participant index 13,260 times, with 70,605 shared buffer hits under the join. Materializing the 480-player roster first used a hash join, with 350 shared hits for the complete aggregate. Warm execution times were 72.4 ms and 22.8 ms. These numbers describe the gold query only.

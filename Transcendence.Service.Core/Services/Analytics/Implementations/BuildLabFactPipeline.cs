@@ -73,13 +73,13 @@ public sealed class BuildLabFactPipeline(TranscendenceContext db, ResearchClickH
         return page.Count;
     }
 
-    public async Task<int> CaptureAsync(bool fresh, CancellationToken ct)
+    public async Task<int> CaptureAsync(bool fresh, CancellationToken ct, int limit = 48)
     {
         if (telemetry != null) await db.Database.OpenConnectionAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var batch = await db.Set<BuildLabMatchFact>().FromSql($"""
             SELECT * FROM "BuildLabMatchFacts" WHERE "NeedsCapture" AND "Fresh"={fresh}
-            ORDER BY "SourceRevision","MatchId" LIMIT 48 FOR UPDATE SKIP LOCKED
+            ORDER BY "SourceRevision","MatchId" LIMIT {Math.Clamp(limit, 1, 48)} FOR UPDATE SKIP LOCKED
             """).ToListAsync(ct);
         if (batch.Count == 0) return 0;
         var initialWal = telemetry == null ? 0 : await BackendWalBytesAsync(ct);
@@ -129,7 +129,9 @@ public sealed class BuildLabFactPipeline(TranscendenceContext db, ResearchClickH
     }
 
     private Task<long> BackendWalBytesAsync(CancellationToken ct) => db.Database.SqlQueryRaw<long>(
-        """SELECT wal_bytes::bigint AS "Value" FROM pg_stat_get_backend_wal(pg_backend_pid())""").SingleAsync(ct);
+        """
+        SELECT coalesce((SELECT wal_bytes::bigint FROM pg_stat_get_backend_wal(pg_backend_pid())),0) AS "Value"
+        """).SingleAsync(ct);
 
     private static Dictionary<string,List<ParticipantDecision>> Scopes(MatchDecisions? fact) =>
         fact?.Decisions.GroupBy(d => $"{d.ChampionId}/{d.Role}").ToDictionary(g => g.Key,
@@ -169,15 +171,23 @@ public sealed class BuildLabFactPipeline(TranscendenceContext db, ResearchClickH
         {
             var ids = group.Select(f => f.MatchId).ToArray();
             var revisions = group.Select(f => f.CapturedRevision!.Value).ToArray();
-            var acknowledged = await db.Database.ExecuteSqlAsync($"""
-                UPDATE "BuildLabMatchFacts" f SET "PublishedRevision"=r.rev, "NeedsPublication"=false,
-                    "PublishedAtUtc"=CASE WHEN f."PublishedRevision" IS DISTINCT FROM r.rev THEN now() ELSE f."PublishedAtUtc" END,
-                    "NeedsInvalidation"=cardinality(f."ChangedScopes")>0
-                FROM unnest({ids},{revisions}) AS r(id,rev)
-                WHERE f."Patch"={group.Key} AND f."MatchId"=r.id AND f."CapturedRevision"=r.rev
-                    AND f."NeedsPublication"
-                """, ct);
-            telemetry?.RecordFactPublication(fresh, acknowledged);
+            var receipts = await db.Database.SqlQuery<Receipt>($"""
+                WITH acknowledged AS (
+                    UPDATE "BuildLabMatchFacts" f SET "PublishedRevision"=r.rev, "NeedsPublication"=false,
+                        "PublishedAtUtc"=CASE WHEN f."PublishedRevision" IS DISTINCT FROM r.rev THEN now() ELSE f."PublishedAtUtc" END,
+                        "NeedsInvalidation"=cardinality(f."ChangedScopes")>0
+                    FROM unnest({ids},{revisions}) AS r(id,rev)
+                    WHERE f."Patch"={group.Key} AND f."MatchId"=r.id AND f."CapturedRevision"=r.rev AND f."NeedsPublication"
+                    RETURNING old."PublishedRevision" IS NULL AS first, new."PublishedAtUtc" AS counted),
+                progress AS (
+                    INSERT INTO "BuildLabScanCursors" AS c ("Patch","Mode","LastBacklog","LastTimelineSuccessAtUtc")
+                    SELECT {group.Key},'FactPublication',count(*) FILTER (WHERE first),max(counted)
+                    FROM acknowledged HAVING count(*)>0
+                    ON CONFLICT ("Patch","Mode") DO UPDATE SET "LastBacklog"=c."LastBacklog"+excluded."LastBacklog",
+                        "LastTimelineSuccessAtUtc"=greatest(c."LastTimelineSuccessAtUtc",excluded."LastTimelineSuccessAtUtc"))
+                SELECT count(*)::integer AS "Acknowledged",count(*) FILTER (WHERE first)::integer AS "First" FROM acknowledged
+                """).ToListAsync(ct);
+            telemetry?.RecordFactPublication(fresh, receipts[0].Acknowledged, receipts[0].First);
         }
         return batch.Count;
     }
@@ -287,7 +297,9 @@ public sealed class BuildLabFactPipeline(TranscendenceContext db, ResearchClickH
             var observed = await store.ExecuteAsync("""
                 SELECT count() FROM research.match_decisions_v1 FINAL WHERE Patch={patch:String} AND ChampionId=0 FORMAT TSV
                 """, ct, new Dictionary<string,string> { ["patch"] = patch });
-            if (long.Parse(observed.Trim()) < (serving.LastBacklog ?? 1))
+            var committed = await db.Set<BuildLabScanCursor>().Where(c => c.Patch == patch && c.Mode == "FactPublication")
+                .Select(c => c.LastBacklog).SingleOrDefaultAsync(ct);
+            if (long.Parse(observed.Trim()) < (committed ?? serving.LastBacklog ?? 1))
                 cursor.LastCompletedSweepAtUtc = null;
         }
         cursor.LastTimelineSuccessAtUtc = DateTime.UtcNow;
@@ -323,6 +335,7 @@ public sealed class BuildLabFactPipeline(TranscendenceContext db, ResearchClickH
         return page.Count;
     }
 
+    private sealed record Receipt(int Acknowledged, int First);
     private sealed record PublishedFact(Guid MatchId, long Revision);
     private sealed record Source(Guid Id, long MatchDate, DateTime? Revision);
 }

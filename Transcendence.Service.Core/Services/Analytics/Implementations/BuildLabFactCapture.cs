@@ -50,14 +50,16 @@ internal static class BuildLabFactCapture
                 })
                 .ToListAsync(ct))
             .ToLookup(row => (row.MatchId, row.ParticipantId), row => row.Event);
-        var goldByTeam = await (
-            from frame in context.MatchParticipantTimelineSnapshots.IgnoreQueryFilters().AsNoTracking()
-            join participant in context.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
-                on new { frame.MatchId, frame.ParticipantId } equals new { participant.MatchId, participant.ParticipantId }
-            where matchIds.Contains(frame.MatchId)
-            group frame by new { frame.MatchId, participant.TeamId, frame.MinuteMark } into team
-            select new { team.Key.MatchId, team.Key.TeamId, team.Key.MinuteMark, Gold = team.Sum(f => f.Gold) }
-        ).ToListAsync(ct);
+        var ids = matchIds.ToArray();
+        var goldByTeam = await context.Database.SqlQuery<TeamGold>($"""
+            WITH roster AS MATERIALIZED (
+                SELECT "MatchId","ParticipantId","TeamId" FROM "MatchParticipants" WHERE "MatchId"=ANY({ids}))
+            SELECT f."MatchId", p."TeamId", f."MinuteMark", sum(f."Gold")::integer AS "Gold"
+            FROM "MatchParticipantTimelineSnapshots" f JOIN roster p
+                ON p."MatchId"=f."MatchId" AND p."ParticipantId"=f."ParticipantId"
+            WHERE f."MatchId"=ANY({ids})
+            GROUP BY f."MatchId", p."TeamId", f."MinuteMark"
+            """).ToListAsync(ct);
         var teamGold = goldByTeam.ToDictionary(f => (f.MatchId, f.TeamId, f.MinuteMark), f => f.Gold);
         var participantIds = participants.Select(participant => participant.Id).ToList();
         var skills = (await context.MatchParticipantSkillOrders.AsNoTracking()
@@ -129,6 +131,8 @@ internal static class BuildLabFactCapture
             ? own - enemy
             : null;
     }
+
+    private sealed record TeamGold(Guid MatchId, int TeamId, int MinuteMark, int Gold);
 
     private sealed record ParticipantRow(
         Guid Id,

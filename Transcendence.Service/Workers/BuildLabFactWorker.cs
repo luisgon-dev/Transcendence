@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Service.Core.Services.Operations;
 using Microsoft.Extensions.Options;
@@ -18,13 +19,35 @@ public sealed class BuildLabFactWorker(IServiceScopeFactory scopes, IOptions<Bui
     {
         if (!settings.Value.Enabled || !settings.Value.CaptureMatchFacts) return;
         await Task.WhenAll(
-            RunAsync("fresh capture", (p, ct) => p.CaptureAsync(true, ct), 2, stoppingToken),
-            RunAsync("history capture", (p, ct) => p.CaptureAsync(false, ct), 3, stoppingToken),
+            RunCaptureLaneAsync(true, stoppingToken),
+            RunCaptureLaneAsync(false, stoppingToken),
             RunAsync("fresh publication", (p, ct) => p.PublishAsync(true, ct), 4, stoppingToken),
             RunAsync("history publication", (p, ct) => p.PublishAsync(false, ct), 4, stoppingToken),
             RunAsync("summary invalidation", (p, ct) => p.InvalidateAsync(ct), 5, stoppingToken),
             RunAsync("discovery", DiscoverAsync, 15, stoppingToken),
             RunAsync("publication reconciliation", (p, ct) => p.ReconcilePublicationAsync(ct), 20, stoppingToken));
+    }
+
+    private Task RunCaptureLaneAsync(bool fresh, CancellationToken stoppingToken)
+    {
+        var limit = 48;
+        return RunAsync(fresh ? "fresh capture" : "history capture", async (pipeline, token) =>
+        {
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                var count = await pipeline.CaptureAsync(fresh, token, limit);
+                var elapsed = Stopwatch.GetElapsedTime(started);
+                if (elapsed > TimeSpan.FromSeconds(8)) limit = Math.Max(1, limit / 2);
+                else if (count == limit && elapsed < TimeSpan.FromSeconds(4)) limit = Math.Min(48, limit + 4);
+                return count;
+            }
+            catch (Exception) when (token.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+            {
+                limit = Math.Max(1, limit / 2);
+                throw;
+            }
+        }, fresh ? 2 : 3, stoppingToken);
     }
 
     private async Task<int> DiscoverAsync(BuildLabFactPipeline pipeline, CancellationToken ct)

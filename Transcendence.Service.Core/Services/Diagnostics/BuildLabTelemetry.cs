@@ -23,6 +23,7 @@ public sealed class BuildLabTelemetry : IDisposable
     private readonly Counter<long> refreshRuns;
     private readonly Counter<long> matchesCounted;
     private readonly Counter<long> factPublications;
+    private readonly Counter<long> firstFactPublications;
     private readonly Counter<long> factCaptures;
     private readonly Counter<long> factCaptureWal;
     private readonly Counter<long> pressureRetryMatches;
@@ -48,9 +49,10 @@ public sealed class BuildLabTelemetry : IDisposable
         refreshRuns = meter.CreateCounter<long>(
             "transcendence_buildlab_refresh_runs",
             description: "Build Lab stats refresh runs by result.");
-        factCaptures = meter.CreateCounter<long>("buildlab.fact_captures", "{match}");
-        factCaptureWal = meter.CreateCounter<long>("buildlab.fact_capture_wal", "By");
-        factPublications = meter.CreateCounter<long>("buildlab.fact_publications", "{match}");
+        factCaptures = meter.CreateCounter<long>("transcendence_buildlab_fact_captures");
+        factCaptureWal = meter.CreateCounter<long>("transcendence_buildlab_fact_capture_wal_bytes");
+        firstFactPublications = meter.CreateCounter<long>("transcendence_buildlab_first_fact_publications");
+        factPublications = meter.CreateCounter<long>("transcendence_buildlab_fact_publications");
         matchesCounted = meter.CreateCounter<long>(
             "transcendence_buildlab_matches_counted",
             description: "Matches whose build decisions were added to the Build Lab stats.");
@@ -95,8 +97,12 @@ public sealed class BuildLabTelemetry : IDisposable
         factCaptureWal.Add(wal, lane);
     }
 
-    public void RecordFactPublication(bool fresh, int count) =>
-        factPublications.Add(count, new KeyValuePair<string, object?>("lane", fresh ? "fresh" : "history"));
+    public void RecordFactPublication(bool fresh, int count, int first)
+    {
+        var lane = new KeyValuePair<string, object?>("lane", fresh ? "fresh" : "history");
+        factPublications.Add(count, lane);
+        firstFactPublications.Add(first, lane);
+    }
 
     public void RecordCommitted(string lane, int matches) =>
         committedMatches.Add(matches, new KeyValuePair<string, object?>("lane", lane));

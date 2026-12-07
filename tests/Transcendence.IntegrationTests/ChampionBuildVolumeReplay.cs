@@ -193,7 +193,8 @@ internal static class ChampionBuildVolumeReplay
             await db.MatchParticipants.Where(p => p.Id == removed).ExecuteUpdateAsync(s => s.SetProperty(p => p.TeamPosition,"MIDDLE"));
             var changedScope = await db.Set<ChampionBuildWork>().SingleAsync(w => w.Patch == patch);
             var captured = await db.Set<ChampionBuildWorkPage>().AsNoTracking().SingleAsync(p => p.WorkId == changedScope.Id && p.Revision != null);
-            while (await db.Set<ChampionBuildWorkPage>().CountAsync(p => p.WorkId == changedScope.Id && p.Revision == null) > 1)
+            var pendingPages = await db.Set<ChampionBuildWorkPage>().CountAsync(p => p.WorkId == changedScope.Id && p.Revision == null);
+            for (var remaining = pendingPages; remaining > 1; remaining--)
                 (await RunWorkerAsync(1)).Should().Be(0);
             (await RunWorkerAsync(1)).Should().Be(0);
             (await db.Set<ChampionBuildWorkPage>().AsNoTracking().CountAsync(p => p.WorkId == changedScope.Id && p.Revision == captured.Revision))

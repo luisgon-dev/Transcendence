@@ -71,7 +71,10 @@ internal static class RankedRefreshIndex
                     AND NOT EXISTS (SELECT FROM desired d WHERE d."SummonerId"=c."SummonerId")
                 )
                 INSERT INTO "RankedRefreshCandidates" AS c ("SummonerId","PlatformRegion","Tier","Active","UpdatedAt")
-                SELECT "SummonerId","PlatformRegion","Tier","Active","UpdatedAt" FROM desired
+                SELECT d."SummonerId",d."PlatformRegion",d."Tier",d."Active",d."UpdatedAt" FROM desired d
+                LEFT JOIN "RankedRefreshCandidates" old ON old."SummonerId"=d."SummonerId"
+                WHERE old."SummonerId" IS NULL OR (old."PlatformRegion",old."Tier",old."Active",old."UpdatedAt")
+                    IS DISTINCT FROM (d."PlatformRegion",d."Tier",d."Active",d."UpdatedAt")
                 ON CONFLICT ("SummonerId") DO UPDATE SET "PlatformRegion"=EXCLUDED."PlatformRegion","Tier"=EXCLUDED."Tier",
                     "Active"=EXCLUDED."Active","UpdatedAt"=EXCLUDED."UpdatedAt"
                 WHERE (c."PlatformRegion",c."Tier",c."Active",c."UpdatedAt") IS DISTINCT FROM

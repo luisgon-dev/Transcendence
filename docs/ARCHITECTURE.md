@@ -990,6 +990,14 @@ Matchup source, rank and champion aggregation commit progress between shared dis
 The matchup discovery index `IX_Matches_MatchupDiscovery` leads with `(Patch, MatchDate, Id)` over all successfully fetched Solo/Duo matches, including legacy queue encodings and remakes. It intentionally has no 300-second duration floor: the narrower Build Lab discovery index cannot satisfy the existing matchup eligibility contract. Source discovery can therefore seek directly into the selected patch rather than traversing older raw history. The indexes coexist during rollout. Rank pages and champion fallback pages have durable checkpoints; partial champion counts remain in a separate staging table until that champion is complete, preserving the previous application's generation-resume semantics during rollback.
 
 
+### Ranked coverage discovery
+
+The dispatcher indexes eligible solo-queue players by tier, activity, profile refresh time and summoner ID. A second index adds region to the same ordering. Every application change to solo rank, refresh time or eligibility records the affected player in the source transaction, including bulk Riot ID freshness updates. The existing dispatcher drains those changes and bootstraps or reconciles the roster in key order under the shared maintenance lease. The bootstrap cursor survives restarts. Once built, each deficient tier seeks the oldest eligible players directly. A repeatable-read snapshot overlays any pending changes before applying the tier quota. Initial bootstrap and an overfull pending queue use the canonical selector. All tiers share one bounded role lookup.
+
+### Maintenance writes
+
+Journal compaction and archive pruning reserve byte credits from the same PostgreSQL ledger. Each admitted unit keeps one PostgreSQL session through settlement, so its measured WAL includes child-table cascades and aborted writes. A lost session leaves a durable reservation for the next writer to settle. The worker reserves half the refill for journal shards blocking new matches, a quarter for verified archive pruning and a quarter for either workload. Soft pressure restricts both to reserved credit. Hard pressure stops admission. A saturated journal yields the archive's exclusive lease after one verified prune batch. NAS checks, compact-fact eligibility and patch protection still precede deletion.
+
 ### Journal capacity and serving-path telemetry
 
 Build Lab gives up to half of its existing overlap allowance to a five-minute active-patch lane. The overlap and chronological cursors continue discovering older or late sources. Journal admission allocates every champion in the staged match batch before inserting cells. If one champion lacks capacity, the ledger, counters and cursor roll back together. For up to three minutes the worker can recognize an identical blocked page by its candidate IDs and the published sequence of its blocking champions. It rechecks their heads before repeating the match reads.

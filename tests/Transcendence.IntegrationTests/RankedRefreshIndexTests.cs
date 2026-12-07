@@ -46,8 +46,14 @@ public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
                 }
             }
         }
+        async Task DrainAsync(bool reconcile = true)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            while (await RankedRefreshIndex.AdvanceAsync(db, timeout.Token, 7, reconcile))
+                timeout.Token.ThrowIfCancellationRequested();
+        }
         await Compare();
-        while (await RankedRefreshIndex.AdvanceAsync(db, default, 7)) { }
+        await DrainAsync();
         await Compare();
         players[1].Ranks.Single().Tier = tiers[0];
         players[0].LastActiveAtUtc = cutoff;
@@ -64,7 +70,7 @@ public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
             Puuid = players[4].Puuid, PlatformRegion = other, GameName = "renamed", TagLine = "test"
         }, default);
         await Compare();
-        while (await RankedRefreshIndex.AdvanceAsync(db, default, 7, reconcile: false)) { }
+        await DrainAsync(reconcile: false);
         (await db.Set<RankedRefreshChange>().AnyAsync()).Should().BeFalse();
         await Compare();
         await using (var rollback = await db.Database.BeginTransactionAsync())
@@ -74,7 +80,7 @@ public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
             await rollback.RollbackAsync();
         }
         await Compare();
-        while (await RankedRefreshIndex.AdvanceAsync(db, default, 7)) { }
+        await DrainAsync();
         await Compare();
     }
 }

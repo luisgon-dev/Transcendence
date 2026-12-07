@@ -1046,6 +1046,16 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         });
 
         modelBuilder.Entity<ChampionBuildRefreshScope>().HasKey(x => new { x.Patch, x.ChampionId, x.Role });
+        modelBuilder.Entity<ChampionBuildWork>(entity =>
+        {
+            entity.HasIndex(w => new { w.Patch, w.ChampionId, w.Role }).IsUnique();
+            entity.HasOne<ChampionBuildRefreshScope>().WithMany().HasForeignKey(w => new { w.Patch, w.ChampionId, w.Role });
+        });
+        modelBuilder.Entity<ChampionBuildWorkPage>(entity =>
+        {
+            entity.HasKey(p => new { p.WorkId, p.Bucket, p.Number });
+            entity.HasOne<ChampionBuildWork>().WithMany().HasForeignKey(p => p.WorkId);
+        });
         modelBuilder.Entity<ChampionBuildSnapshot>(entity =>
         {
             entity.HasKey(x => x.Id);

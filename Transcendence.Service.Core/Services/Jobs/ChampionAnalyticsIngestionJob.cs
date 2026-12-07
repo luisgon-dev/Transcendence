@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -12,6 +13,7 @@ using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Priority;
 using Transcendence.Service.Core.Services.RiotApi;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
@@ -28,7 +30,8 @@ public class ChampionAnalyticsIngestionJob(
     IOptions<ChampionAnalyticsIngestionJobOptions> options,
     IOptions<MultiRegionIngestionOptions> multiRegionOptions,
     IWorkerHeartbeat workerHeartbeat,
-    ILogger<ChampionAnalyticsIngestionJob> logger)
+    ILogger<ChampionAnalyticsIngestionJob> logger,
+    IStorageMaintenanceSliceGate? storageGate = null)
 {
     private static readonly TimeSpan QueueFailureLockReleaseTimeout = TimeSpan.FromSeconds(5);
     private const string ProducerKeyBase = nameof(ChampionAnalyticsIngestionJob);
@@ -57,6 +60,19 @@ public class ChampionAnalyticsIngestionJob(
         // Also record direct invocations outside Hangfire, before the pacing gate. Hosted jobs
         // record progress through the global filter across every queue.
         workerHeartbeat.RecordProgress();
+        try
+        {
+            await StorageMaintenanceSlices.RunAsync(storageGate, "ranked-refresh-index", async token =>
+            {
+                var elapsed = Stopwatch.StartNew();
+                while (await RankedRefreshIndex.AdvanceAsync(db, token) && elapsed.Elapsed < TimeSpan.FromSeconds(5))
+                    token.ThrowIfCancellationRequested();
+            }, ct);
+        }
+        catch (StorageMaintenanceDeferredException)
+        {
+            logger.LogDebug("Ranked refresh index maintenance deferred");
+        }
 
         // Self-pacing: one fast heartbeat cron fires this dispatcher; the pacing slot decides whether
         // this tick actually fans out (tighter cadence during a new-patch ramp, looser in steady state).
@@ -520,29 +536,18 @@ public class ChampionAnalyticsIngestionJob(
         if (region is not null) query = query.Where(x => x.PlatformRegion == region);
         var rows = await query.GroupBy(x => new { x.RankTier, x.Role }).Select(g => new RankRoleCoverage(g.Key.RankTier, g.Key.Role, g.Sum(x => x.Games))).ToListAsync(ct);
         var policy = new CoverageSamplingPolicy(rows, ScaleTargetForRegion(settings.CoverageTargetPerRankRole, ResolveRegionWeight(region)));
-        var selected = new List<(CandidateSummoner Candidate, string? RoleHint)>();
-        foreach (var tier in policy.DeficientTiers(sampleEpoch).Take(4))
+        var tiers = policy.DeficientTiers(sampleEpoch).Take(4).ToArray();
+        var ranked = await RankedRefreshIndex.ReadAsync(db, tiers, region, multiRegionOptions.Value.PreferActiveSummoners,
+            refreshedBeforeUtc, Math.Clamp(reserve * 8, 8, 80), ct);
+        var ids = ranked.Select(x => x.Id).ToArray();
+        var roleHints = await db.Summoners.AsNoTracking().Where(s => ids.Contains(s.Id)).Select(s => new
         {
-            var candidates = from summoner in db.Summoners.AsNoTracking()
-                join rank in db.Ranks.AsNoTracking().Where(r => r.QueueType == "RANKED_SOLO_5x5" && r.Tier == tier)
-                    on summoner.Id equals rank.SummonerId
-                where summoner.GameName != null && summoner.TagLine != null && summoner.PlatformRegion != null &&
-                      summoner.UpdatedAt <= refreshedBeforeUtc && (!multiRegionOptions.Value.PreferActiveSummoners || summoner.LastActiveAtUtc != null)
-                select summoner;
-            if (region is not null) candidates = candidates.Where(s => s.PlatformRegion == region);
-            var bounded = await candidates.OrderBy(s => s.UpdatedAt).ThenBy(s => s.Id).Take(Math.Clamp(reserve * 8, 8, 80))
-                .Select(s => new { s.Id, s.PlatformRegion, s.GameName, s.TagLine, s.UpdatedAt }).ToListAsync(ct);
-            var ids = bounded.Select(s => s.Id).ToArray();
-            var roleHints = await db.Summoners.AsNoTracking().Where(s => ids.Contains(s.Id)).Select(s => new
-            {
-                s.Id, Role = s.MatchParticipants.Where(p => p.Match.Status == FetchStatus.Success &&
-                        (p.Match.QueueId == 420 || (p.Match.QueueId == 0 && p.Match.QueueType == "420")))
-                    .OrderByDescending(p => p.Match.MatchDate).ThenBy(p => p.Id).Select(p => p.TeamPosition).FirstOrDefault()
-            }).ToListAsync(ct);
-            var byId = roleHints.ToDictionary(x => x.Id, x => x.Role);
-            selected.AddRange(bounded.Select(x => (new CandidateSummoner(x.PlatformRegion!, x.GameName!, x.TagLine!, x.UpdatedAt,
-                IsFavorite: false, IsTrackedHighValue: false, RankTier: tier), byId.GetValueOrDefault(x.Id))));
-        }
+            s.Id, Role = s.MatchParticipants.Where(p => p.Match.Status == FetchStatus.Success &&
+                    (p.Match.QueueId == 420 || (p.Match.QueueId == 0 && p.Match.QueueType == "420")))
+                .OrderByDescending(p => p.Match.MatchDate).ThenBy(p => p.Id).Select(p => p.TeamPosition).FirstOrDefault()
+        }).ToDictionaryAsync(x => x.Id, x => x.Role, ct);
+        var selected = ranked.Select(x => (Candidate: new CandidateSummoner(x.PlatformRegion, x.GameName, x.TagLine, x.UpdatedAt,
+            IsFavorite: false, IsTrackedHighValue: false, RankTier: x.Tier), RoleHint: roleHints.GetValueOrDefault(x.Id)));
         string Identity(CandidateSummoner c) => RefreshLockKeys.BuildCanonicalIdentity(c.PlatformRegion, c.GameName, c.TagLine);
         var coverageCandidates = selected.Where(x => x.Candidate.RankTier is not null && policy.Deficit(x.Candidate.RankTier, x.RoleHint) > 0)
             .OrderByDescending(x => policy.Deficit(x.Candidate.RankTier!, x.RoleHint)).ThenBy(x => x.Candidate.UpdatedAt)

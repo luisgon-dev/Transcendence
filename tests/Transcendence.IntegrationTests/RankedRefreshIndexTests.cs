@@ -1,0 +1,68 @@
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Service.Core.Services.Jobs.Priority;
+
+namespace Transcendence.IntegrationTests;
+
+[Collection(PostgresIntegrationCollection.Name)]
+public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
+{
+    [Fact]
+    public async Task RegionalAndGlobalSlotsMatchCanonicalOrderAcrossBootstrapChangesAndRollback()
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        var cutoff = DateTime.UtcNow.AddMinutes(-5);
+        var region = Guid.NewGuid().ToString("N");
+        var other = Guid.NewGuid().ToString("N");
+        string[] tiers = [$"iron-{region}", $"master-{other}"];
+        var players = Enumerable.Range(0, 14).Select(i => new Summoner
+        {
+            Id = Guid.NewGuid(), Puuid = Guid.NewGuid().ToString("N"), PlatformRegion = i % 4 == 0 ? other : region,
+            GameName = i == 6 ? null : $"candidate{i}", TagLine = "test", UpdatedAt = cutoff.AddMinutes(i / 2 - 6),
+            LastActiveAtUtc = i % 3 == 0 ? null : cutoff,
+            Ranks = [new Rank { QueueType = "RANKED_SOLO_5x5", Tier = tiers[i % 2] }]
+        }).ToArray();
+        db.Summoners.AddRange(players);
+        await db.SaveChangesAsync();
+        async Task Compare()
+        {
+            foreach (var platform in new string?[] { region, null })
+            foreach (var activeOnly in new[] { false, true })
+            {
+                var result = await RankedRefreshIndex.ReadAsync(db, tiers, platform, activeOnly, cutoff, 3, default);
+                foreach (var tier in tiers)
+                {
+                    var expected = await db.Ranks.Where(r => r.Tier == tier && r.QueueType == "RANKED_SOLO_5x5" &&
+                            r.Summoner!.GameName != null && r.Summoner.TagLine != null &&
+                            (platform == null || r.Summoner.PlatformRegion == platform) &&
+                            (!activeOnly || r.Summoner.LastActiveAtUtc != null) && r.Summoner.UpdatedAt <= cutoff)
+                        .OrderBy(r => r.Summoner!.UpdatedAt).ThenBy(r => r.SummonerId).Take(3).Select(r => r.SummonerId).ToListAsync();
+                    result.Where(x => x.Tier == tier).Select(x => x.Id).Should().Equal(expected);
+                }
+            }
+        }
+        await Compare();
+        while (await RankedRefreshIndex.AdvanceAsync(db, default, 7)) { }
+        await Compare();
+        players[1].Ranks.Single().Tier = tiers[0];
+        players[0].LastActiveAtUtc = cutoff;
+        players[2].UpdatedAt = cutoff.AddMinutes(1);
+        players[6].GameName = "eligible";
+        db.Ranks.Remove(players[3].Ranks.Single());
+        await db.SaveChangesAsync();
+        await Compare();
+        await using (var rollback = await db.Database.BeginTransactionAsync())
+        {
+            players[1].PlatformRegion = other;
+            await db.SaveChangesAsync();
+            await rollback.RollbackAsync();
+        }
+        await Compare();
+        while (await RankedRefreshIndex.AdvanceAsync(db, default, 7)) { }
+        await Compare();
+    }
+}

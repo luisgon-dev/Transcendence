@@ -276,7 +276,7 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
                                "PlatformRegion" = EXCLUDED."PlatformRegion",
                                "Region" = EXCLUDED."Region",
                                "UpdatedAt" = EXCLUDED."UpdatedAt"
-                           RETURNING "Id";
+                           RETURNING "Id"
                            """;
 
         var connection = context.Database.GetDbConnection();
@@ -288,7 +288,15 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
         try
         {
             await using var command = connection.CreateCommand();
-            command.CommandText = sql;
+            command.CommandText = context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL"
+                ? $"""
+                   WITH profile AS ({sql}), queued AS (
+                       INSERT INTO "RankedRefreshChanges" ("SummonerId")
+                       SELECT "Id" FROM profile
+                   )
+                   SELECT "Id" FROM profile
+                   """
+                : sql;
             command.CommandType = CommandType.Text;
             command.CommandTimeout = 120;
 

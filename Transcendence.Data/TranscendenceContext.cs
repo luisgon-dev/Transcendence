@@ -89,15 +89,13 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        if (Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
-            ProPlayrateChanges.Capture(ChangeTracker, Set<ProPlayrateChange>());
+        CaptureProjectionChanges();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        if (Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
-            ProPlayrateChanges.Capture(ChangeTracker, Set<ProPlayrateChange>());
+        CaptureProjectionChanges();
         try
         {
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
@@ -111,6 +109,14 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             // surrounding job. Only LastActiveAtUtc is mergeable; profile fields never silently win.
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
+    }
+
+    private void CaptureProjectionChanges()
+    {
+        if (Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return;
+        var changed = ChangeTracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList();
+        ProPlayrateChanges.Capture(changed, Set<ProPlayrateChange>());
+        RankedRefreshChanges.Capture(changed, Set<RankedRefreshChange>());
     }
 
     private static async Task<bool> TryMergeMonotonicSummonerActivityAsync(
@@ -161,6 +167,17 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProPlayrateChange>().ToTable("ProPlayrateChanges").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshChange>().ToTable("RankedRefreshChanges").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshCursor>().ToTable("RankedRefreshCursors").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshCandidate>(entity =>
+        {
+            entity.ToTable("RankedRefreshCandidates");
+            entity.HasKey(x => x.SummonerId);
+            entity.HasIndex(x => new { x.PlatformRegion, x.Tier, x.Active, x.UpdatedAt, x.SummonerId })
+                .HasDatabaseName("IX_RankedRefresh_RegionTierDue");
+            entity.HasIndex(x => new { x.Tier, x.Active, x.UpdatedAt, x.SummonerId })
+                .HasDatabaseName("IX_RankedRefresh_TierDue");
+        });
         modelBuilder.Entity<ProPlayratePlayer>().ToTable("ProPlayratePlayers").HasKey(x => new { x.Patch, x.Puuid });
         modelBuilder.Entity<MatchParticipant>().HasIndex(p => p.Puuid)
             .HasFilter("\"Puuid\" IS NOT NULL")

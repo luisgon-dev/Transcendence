@@ -226,15 +226,28 @@ public sealed class BuildLabFactPipeline(TranscendenceContext db, ResearchClickH
         if (!owns || await db.BuildLabProcessedMatches.Where(b => b.Patch == patch).AnyAsync(b =>
                 !db.Set<BuildLabMatchFact>().Any(f => f.MatchId == b.MatchId && f.Patch == patch && f.PublishedRevision != null), ct))
             return false;
-        var sample = await db.Set<BuildLabMatchFact>().AsNoTracking().Where(f => f.Patch == patch &&
-                f.PublishedRevision == f.CapturedRevision && f.PublishedRevision != null && !f.NeedsCapture && !f.NeedsPublication)
-            .OrderBy(f => f.MatchId).Take(12).ToListAsync(ct);
-        if (sample.Count == 0) return false;
+        var legacyCount = await db.BuildLabProcessedMatches.Where(b => b.Patch == patch).LongCountAsync(ct);
+        var coverage = await db.BuildLabCoverage.Where(c => c.Patch == patch && c.Region == "ALL").Select(c => c.Matches).SingleOrDefaultAsync(ct);
+        if (legacyCount != coverage || !await VerifySampleAsync(patch, ct)) return false;
         var expectedCount = await db.Set<BuildLabMatchFact>().Where(f => f.Patch == patch && f.PublishedRevision != null).LongCountAsync(ct);
         var inventory = await store.ExecuteAsync("""
             SELECT count() FROM research.match_decisions_v1 FINAL WHERE Patch={patch:String} AND ChampionId=0 FORMAT TSV
             """, ct, new Dictionary<string,string> { ["patch"] = patch });
         if (long.Parse(inventory.Trim()) < expectedCount) return false;
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "BuildLabScanCursors" ("Patch","Mode","LastCompletedSweepAtUtc","LastBacklog") VALUES ({patch},'FactServing',now(),{expectedCount})
+            ON CONFLICT DO NOTHING
+            """, ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> VerifySampleAsync(string patch, CancellationToken ct)
+    {
+        var sample = await db.Set<BuildLabMatchFact>().AsNoTracking().Where(f => f.Patch == patch &&
+                f.PublishedRevision == f.CapturedRevision && f.PublishedRevision != null && !f.NeedsCapture && !f.NeedsPublication)
+            .OrderBy(f => f.MatchId).Take(12).ToListAsync(ct);
+        if (sample.Count == 0) return false;
         var published = await store.ExecuteAsync("""
             SELECT MatchId, ChampionId, Revision, Region, Present, Decisions FROM research.match_decisions_v1 FINAL
             WHERE Patch={patch:String} AND MatchId IN {ids:Array(UUID)} FORMAT JSONEachRow
@@ -250,11 +263,6 @@ public sealed class BuildLabFactPipeline(TranscendenceContext db, ResearchClickH
                     !row.Decisions.SequenceEqual(expected?.Decisions.Where(d => d.ChampionId == champion) ?? []))
                     return false;
         }
-        await db.Database.ExecuteSqlAsync($"""
-            INSERT INTO "BuildLabScanCursors" ("Patch","Mode","LastCompletedSweepAtUtc","LastBacklog") VALUES ({patch},'FactServing',now(),{expectedCount})
-            ON CONFLICT DO NOTHING
-            """, ct);
-        await tx.CommitAsync(ct);
         return true;
     }
 

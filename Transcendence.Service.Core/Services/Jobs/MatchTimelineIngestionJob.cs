@@ -138,7 +138,6 @@ public class MatchTimelineIngestionJob(
             state.Status = MatchTimelineFetchStatus.NotApplicable;
             state.LastAttemptAtUtc = DateTime.UtcNow;
             state.LastError = null;
-            var previousPatch = state.SourcePatch;
             state.SourcePatch = match.Patch;
             await db.SaveChangesAsync(ct);
             return null;

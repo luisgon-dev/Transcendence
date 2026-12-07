@@ -759,8 +759,18 @@ def stage(bundle, directory, timeout=420, *, legacy_fixture=False):
                 input='INSERT INTO "ApiClientKeys" ("Id", "Name", "KeyHash", "KeyPrefix", "IsRevoked", "CreatedAt", "ExpiresAt") '
                       f"VALUES (gen_random_uuid(), 'release-stage', '{key_hash}', '{token[:8]}', false, now(), now() + interval '1 hour');")
         if not legacy_fixture and "clickhouse" in stores:
+            engine.compose("exec", "-T", "postgres", "psql", "-qAt", "-U", "postgres", "-d", "release_stage",
+                           "-v", "ON_ERROR_STOP=1", input="""
+                WITH games AS (SELECT "Id","Patch" FROM "Matches" WHERE "Patch"='99.1' AND "QueueId"=420
+                    AND "Status"=1 AND "Duration">=300 ORDER BY "Id" LIMIT 3),
+                source AS (INSERT INTO "MatchTimelineFetchStates" ("MatchId","Status","SchemaVersion","RetryCount","LastSuccessAtUtc","SourcePatch")
+                    SELECT "Id",1,2,0,now(),"Patch" FROM games ON CONFLICT ("MatchId") DO UPDATE SET "SchemaVersion"=2,
+                    "LastSuccessAtUtc"=now(),"Status"=1 RETURNING "MatchId","LastSuccessAtUtc")
+                INSERT INTO "BuildLabMatchFacts" ("Patch","MatchId","SourceRevision","Fresh","NeedsCapture","NeedsPublication","Champions")
+                SELECT '99.1',"MatchId","LastSuccessAtUtc",true,true,false,ARRAY[]::integer[] FROM source;
+                """)
             engine.compose("run", "--rm", "--no-deps", "--pull", "never", "-e", "Analytics__ClickHouse__PublishOnce=true",
-                           "-e", "Analytics__Compute__PublishOncePatch=99.1", "-e", "Analytics__Pressure__Enabled=false",
+                           "-e", "Analytics__BuildLab__VerifyFactsOnce=true", "-e", "Analytics__Compute__PublishOncePatch=99.1", "-e", "Analytics__Pressure__Enabled=false",
                            "service", timeout=300)
             canonical = engine.compose("exec", "-T", "postgres", "psql", "-qAt", "-U", "postgres", "-d", "release_stage",
                 "-c", 'SELECT count(*), sum("Games") FROM historical."ResearchStats" WHERE "ChampionId"=103 AND "Dimension">0 AND "Games">0').strip()

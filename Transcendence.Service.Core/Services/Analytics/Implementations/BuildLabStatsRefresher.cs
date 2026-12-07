@@ -461,8 +461,9 @@ public sealed class BuildLabStatsRefresher(
     // captured at the detailed schema (the item events and one-minute frames only exist there). Query
     // filters are bypassed throughout: they only re-check the match status this predicate already pins,
     // at the cost of a join back to Matches on every read.
-    private IQueryable<Match> EligibleUncounted(IReadOnlyCollection<string> patches) =>
-        context.Matches.IgnoreQueryFilters().AsNoTracking()
+    private IQueryable<Match> EligibleUncounted(IReadOnlyCollection<string> patches, bool publishedFacts)
+    {
+        var eligible = context.Matches.IgnoreQueryFilters().AsNoTracking()
             .Where(match =>
                 match.Patch != null &&
                 patches.Contains(match.Patch) &&
@@ -473,10 +474,12 @@ public sealed class BuildLabStatsRefresher(
                 context.MatchTimelineFetchStates.IgnoreQueryFilters().Any(state =>
                     state.MatchId == match.Id &&
                     state.Status == MatchTimelineFetchStatus.Success &&
-                    state.SchemaVersion >= 2) &&
-                !(options.ServeMatchFacts && context.Set<BuildLabScanCursor>().Any(c => c.Patch == match.Patch && c.Mode == "FactServing")
-                    ? context.Set<BuildLabMatchFact>().Any(f => f.Patch == match.Patch && f.MatchId == match.Id && f.PublishedRevision != null)
-                    : context.BuildLabProcessedMatches.Any(processed => processed.MatchId == match.Id)));
+                    state.SchemaVersion >= 2));
+        return publishedFacts
+            ? eligible.Where(match => !context.Set<BuildLabMatchFact>().Any(f => f.Patch == match.Patch &&
+                f.MatchId == match.Id && f.PublishedRevision != null))
+            : eligible.Where(match => !context.BuildLabProcessedMatches.Any(processed => processed.MatchId == match.Id));
+    }
 
     private async Task<BacklogSample> ReadBacklogSampleAsync(
         IReadOnlyCollection<string> patches, Func<Task<bool>> canContinue, CancellationToken ct)
@@ -504,7 +507,11 @@ public sealed class BuildLabStatsRefresher(
             await using var sampleTransaction = context.Database.CurrentTransaction == null
                 ? await context.Database.BeginTransactionAsync(timeout.Token) : null;
             if (sampleTransaction != null) await context.Database.ExecuteSqlRawAsync("SET LOCAL enable_nestloop=off", timeout.Token);
-            var count = await EligibleUncounted(patches).LongCountAsync(timeout.Token);
+            var factPatches = options.ServeMatchFacts ? await context.Set<BuildLabScanCursor>()
+                .Where(c => c.Mode == "FactServing" && patches.Contains(c.Patch)).Select(c => c.Patch).ToListAsync(timeout.Token) : [];
+            var legacyPatches = patches.Except(factPatches).ToArray();
+            var count = legacyPatches.Length == 0 ? 0 : await EligibleUncounted(legacyPatches, false).LongCountAsync(timeout.Token);
+            if (factPatches.Count > 0) count += await EligibleUncounted(factPatches, true).LongCountAsync(timeout.Token);
             await context.Database.ExecuteSqlAsync($"""
                 INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "BacklogScope", "LastBacklog", "LastBacklogSampledAtUtc")
                 VALUES ({activePatch}, {BacklogMode}, {scope}, {count}, {observedAt})

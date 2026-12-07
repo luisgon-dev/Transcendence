@@ -88,4 +88,6 @@ For active-patch champion builds, compare the number of published champion, role
 
 For timeline discovery, compare source rows and PostgreSQL shared blocks per successfully queued match. Inspect the fresh and historical cursors separately during catch-up. For ranked discovery, `ranked_refresh.reads` labels indexed selections, bootstrap, excessive pending changes and canonical reads. Compare shared blocks and candidates returned for the same region, tiers, cutoff and per-tier limit.
 
+For champion builds, use `transcendence.build_snapshots.checkpoint_pages` to compare captured, verified and restored pages against completed large scopes. After a restart, an increase in restored pages shows reuse of prior capture. A correction may require fresh capture. A long-running proof should be evaluated alongside publication age and the time since the last successful large scope.
+
 For maintenance, compare `maintenance_write.wal` by workload with `maintenance_write.cost_rows`, Build Lab match commits and the patch-scoped backlog slope over the same interval. Completed and aborted writes use the writer's PostgreSQL statistics. Recovered reservations estimate the interrupted writer's share. A rolling hour or day includes credit refill, restart and archive effects that a single fast query omits.

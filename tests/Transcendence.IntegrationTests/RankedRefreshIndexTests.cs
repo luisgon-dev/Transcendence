@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Priority;
 
 namespace Transcendence.IntegrationTests;
@@ -55,9 +56,12 @@ public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
         db.Ranks.Remove(players[3].Ranks.Single());
         await db.SaveChangesAsync();
         await Compare();
+        var repository = scope.ServiceProvider.GetRequiredService<ISummonerRepository>();
+        await repository.MarkRiotIdRefreshedAsync(region, "candidate1", "test", cutoff.AddHours(1));
+        await Compare();
         await using (var rollback = await db.Database.BeginTransactionAsync())
         {
-            players[1].PlatformRegion = other;
+            players[5].PlatformRegion = other;
             await db.SaveChangesAsync();
             await rollback.RollbackAsync();
         }

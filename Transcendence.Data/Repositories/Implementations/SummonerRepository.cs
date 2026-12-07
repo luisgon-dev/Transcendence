@@ -152,6 +152,23 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
         // The same keys FindByRiotIdAsync resolves through, each backed by an index. The exact legacy match
         // is not redundant: Postgres upper() maps 'ı' to 'I' but ToUpperInvariant keeps it, so the upper()
         // branch never stamps a legacy row with a dotless i and it was re-picked every tick.
+        if (context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+        {
+            await context.Database.ExecuteSqlAsync($"""
+                WITH refreshed AS (
+                    UPDATE "Summoners" SET "UpdatedAt"={refreshedAtUtc}
+                    WHERE "PlatformRegion"={region} AND (
+                        ("GameNameNormalized"={gameNameKey} AND "TagLineNormalized"={tagLineKey}) OR
+                        ("GameNameNormalized" IS NULL AND "GameName"={exactGameName} AND "TagLine"={exactTagLine}) OR
+                        ("GameNameNormalized" IS NULL AND "TagLineNormalized" IS NULL AND
+                            upper("GameName")={gameNameKey} AND upper("TagLine")={tagLineKey}))
+                    RETURNING "Id"
+                )
+                INSERT INTO "RankedRefreshChanges" ("SummonerId") SELECT "Id" FROM refreshed
+                """, cancellationToken);
+            return;
+        }
+
         await context.Summoners
             .Where(x => x.PlatformRegion == region &&
                         ((x.GameNameNormalized == gameNameKey && x.TagLineNormalized == tagLineKey) ||

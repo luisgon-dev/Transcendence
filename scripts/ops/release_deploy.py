@@ -534,6 +534,8 @@ SELECT false;
                 store_changed = True
                 self.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "clickhouse")
                 self.wait(["clickhouse"])
+                self.compose("exec", "-T", "clickhouse", "clickhouse-client", "--multiquery",
+                             input=(self.bundle / "config/deploy/research-store.sql").read_text())
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "operational-logs-init")
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "web-cache-init")
             index_migration = self.manifest.get("participantIndexMigration")

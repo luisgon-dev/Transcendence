@@ -9,6 +9,16 @@ public static class BuildLabThroughputModelConfiguration
     public static void ConfigureBuildLabThroughput(this ModelBuilder modelBuilder)
     {
         modelBuilder.ConfigureBuildLabJournal();
+        modelBuilder.Entity<BuildLabMatchFact>(entity =>
+        {
+            entity.ToTable("BuildLabMatchFacts");
+            entity.HasKey(x => new { x.Patch, x.MatchId });
+            entity.Property(x => x.ChangedScopes).HasDefaultValue(Array.Empty<string>());
+            entity.Property(x => x.NeedsInvalidation).HasDefaultValue(false);
+            entity.HasIndex(x => x.PublishedAtUtc).HasFilter("\"NeedsInvalidation\"");
+            entity.HasIndex(x => new { x.Fresh, x.SourceRevision, x.MatchId }).HasFilter("\"NeedsCapture\"");
+            entity.HasIndex(x => new { x.Fresh, x.CapturedRevision, x.MatchId }).HasFilter("\"NeedsPublication\"");
+        });
         modelBuilder.Entity<BuildLabScanCursor>(entity =>
         {
             entity.ToTable("BuildLabScanCursors");

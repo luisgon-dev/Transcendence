@@ -1462,3 +1462,10 @@ The data-platform integration test replays anonymized patch 16.23 production rec
 The pro projection admits one indexed player rebuild per pass under soft pressure and defers rebuilding under hard pressure. It rebuilds up to 16 players per pass when the backfill gate admits normal work. All admissions share the storage maintenance lease.
 
 The build worker admits up to eight scopes per invocation (`Analytics:Precompute:BuildPairsPerRun`). It accepts new scopes for 45 seconds and aims to refresh published pairs every 360 minutes. Above 2,500 games, `BuildLargePairMaxSeconds` allows up to 600 seconds for the current pair. `BuildCheckpointPagesPerRun` allows up to 16 new pages per scope under normal pressure. Soft pressure admits one scope and one new page. Durable inputs survive interruption. To replay the largest measured cohort size, set `BUILD_VOLUME_REPLAY_ROWS=68172` and run the `CapturedRankedCohortMatchesBothStoresAcrossCorrections` integration test. The test expands anonymized production templates to that size.
+
+
+With Build Lab enabled, the signed Compose stack uses `BUILD_LAB_CAPTURE_MATCH_FACTS` and `BUILD_LAB_SERVE_MATCH_FACTS` (both default to true).
+A configured ClickHouse publisher and reader are required for fact publication and serving. Set the serving switch to false for a shadow run.
+`CHAMPION_BUILD_RETAIN_INPUTS` controls reuse of verified champion input pages. Run the PostgreSQL and ClickHouse replay with
+`dotnet test tests/Transcendence.IntegrationTests --filter FullyQualifiedName~MatchFacts_Replay`.
+`BUILD_LAB_FACT_REPLAY_REPETITIONS` can repeat the captured workload up to 16 times for an isolated WAL comparison.

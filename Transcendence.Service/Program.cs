@@ -307,6 +307,7 @@ builder.Services.AddTranscendenceLeagueRiot(builder.Configuration);
 // add data repositories
 builder.Services.AddProjectSyndraRepositories();
 
+builder.Services.AddHostedService<BuildLabFactWorker>();
 var host = builder.Build();
 
 // The MeterProvider is resolved FIRST. It is otherwise built when the host starts, after this line, and

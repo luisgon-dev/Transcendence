@@ -370,6 +370,7 @@ public sealed class MatchArchiveRetention(
 
         var eligible = db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id) && x.Status == FetchStatus.Success &&
             (x.QueueId == 420 || (x.QueueId == 0 && x.QueueType == "420")) && x.Duration >= 300 && x.Patch != null && x.Patch != "");
+        if (await db.Set<BuildLabMatchFact>().AnyAsync(f => ids.Contains(f.MatchId) && f.NeedsCapture, ct)) return true;
         if (Settings.RequireHistoricalFacts && await eligible.AnyAsync(x => !db.Set<HistoricalMatchManifest>().Any(manifest =>
                 manifest.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion && manifest.MatchId == x.Id &&
                 manifest.LastVerifiedAtUtc != null && manifest.FactPayload.Length > 0 &&

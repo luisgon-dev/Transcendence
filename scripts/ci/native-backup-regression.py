@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import grp
+import hashlib
 import importlib.util
 import json
 import os
@@ -132,6 +133,23 @@ def main():
                 CREATE TABLE payload (id integer PRIMARY KEY, data text);
                 INSERT INTO payload SELECT i, repeat(md5(i::text),20) FROM generate_series(1,30000) i;''')
             engine.sql("ALTER SYSTEM SET shared_buffers = '4GB';")
+            maintenance = root / 'maintenance'
+            maintenance.mkdir()
+            match_archive = root / 'match-archive'
+            chunk = match_archive / '16.23/chunk-replay'
+            chunk.mkdir(parents=True)
+            captured = ROOT / 'tests/Transcendence.IntegrationTests/Fixtures/match-decisions-16.23.jsonl.gz'
+            member = chunk / 'MatchDecisions.csv.gz'
+            shutil.copyfile(captured, member)
+            manifest = dict(patch='16.23', frozenMatches=4,
+                            rows=dict(MatchDecisions=dict(count=4, sha256=hashlib.sha256(member.read_bytes()).hexdigest())))
+            (chunk / '_manifest.json').write_text(json.dumps(manifest))
+            (chunk / '_DONE').write_text('2026-12-07T12:00:00Z')
+            engine.sql("""CREATE TABLE "MatchArchiveChunks" ("Id" uuid PRIMARY KEY, "RelativePath" text, "FrozenMatches" int,
+                "PrunedMatches" int, "VerifiedAtUtc" timestamptz, "CompletedAtUtc" timestamptz, "ManifestJson" text);
+                INSERT INTO "MatchArchiveChunks" VALUES (gen_random_uuid(), '16.23/chunk-replay', 4, 4, now(), now(), '%s');"""
+                       % json.dumps(manifest))
+            os.environ.update(TRN_BACKUP_ARCHIVE_STATE_DIR=str(maintenance), TRN_BACKUP_ARCHIVE_FILES_DIR=str(match_archive))
             full = engine.backup(full=True)
             full_bytes = json.loads((state / 'last-native-backup.json').read_text())['artifact_bytes']
             engine.sql('''UPDATE "Summoners" SET "GameName"='after-incremental';
@@ -178,6 +196,7 @@ def main():
                     assert baseline['chain_length'] == 1 and baseline['summoners'] == 1
                     os.environ['TRN_RESTORE_ACCEPTANCE_SQL_FILE'] = str(acceptance)
                     observation = engine.restore(socket.gethostname(), second)
+                    assert observation['archive_pin_sha256'] == latest['archive_pin_sha256']
                     common.run(['docker', 'image', 'rm', retention_tag])
                     if subprocess.run(['docker', 'image', 'inspect', image], capture_output=True).returncode == 0:
                         raise AssertionError('Source image eviction fixture still resolves the official reference')

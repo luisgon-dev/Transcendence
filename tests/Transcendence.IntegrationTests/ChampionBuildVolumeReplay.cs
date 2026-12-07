@@ -90,14 +90,14 @@ internal static class ChampionBuildVolumeReplay
         var connections = new DbContextOptionsBuilder<TranscendenceContext>()
             .UseNpgsql(db.Database.GetConnectionString()).AddInterceptors(reads).Options;
         using var logs = LoggerFactory.Create(builder => builder.AddConsole());
-        async Task<int> RunWorkerAsync(int pages)
+        async Task<int> RunWorkerAsync(int pages, bool retain = false)
         {
             await using var worker = new TranscendenceContext(connections);
             var budget = new ChampionBuildReadBudget(gate);
             var builds = new ChampionBuildComputeService(worker, compute, NullLogger<ChampionBuildComputeService>.Instance, readBudget: budget);
             var refresher = new PrecomputedAnalyticsRefresher(worker, builds, new ChampionProComputeService(worker, compute),
                 Options.Create(new TieringOptions()), logs.CreateLogger<PrecomputedAnalyticsRefresher>(),
-                Options.Create(new PrecomputedAnalyticsOptions { BuildLargePairGames = 100, BuildCheckpointPagesPerRun = pages }),
+                Options.Create(new PrecomputedAnalyticsOptions { BuildLargePairGames = 100, BuildCheckpointPagesPerRun = pages, RetainPublishedBuildInputs = retain }),
                 storageGate: gate, buildPressure: pressure, buildReadBudget: budget);
             return await refresher.RefreshBuildsAsync(patch, default);
         }
@@ -199,14 +199,17 @@ internal static class ChampionBuildVolumeReplay
             (await RunWorkerAsync(1)).Should().Be(0);
             (await db.Set<ChampionBuildWorkPage>().AsNoTracking().CountAsync(p => p.WorkId == changedScope.Id && p.Revision == captured.Revision))
                 .Should().Be(1);
-            (await RunWorkerAsync(1)).Should().Be(2);
+            (await RunWorkerAsync(1, retain: true)).Should().Be(2);
             foreach (var snapshot in await db.ChampionBuildSnapshots.AsNoTracking().Where(s => s.Patch == patch).ToListAsync())
             {
                 var rank = snapshot.RankScope == "ALL" ? null : snapshot.RankScope;
                 var expected = await canonical.ComputeBuildsAsync(98, "MIDDLE", rank, null, patch, default);
                 snapshot.Payload.Should().Be(BuildSnapshotSerialization.Serialize(expected));
             }
-            await BeginNextGenerationAsync();
+            var previousCaptures = reads.Captures;
+            await scope.ExecuteUpdateAsync(s => s.SetProperty(p => p.AttemptedAtUtc, DateTime.UnixEpoch));
+            (await RunWorkerAsync(1, retain: true)).Should().Be(2);
+            reads.Captures.Should().Be(previousCaptures);
             await db.ChampionRoleTierStats.Where(s => s.Patch == patch)
                 .ExecuteUpdateAsync(s => s.SetProperty(p => p.Games,0).SetProperty(p => p.ComputedAtUtc, DateTime.UtcNow));
             (await RunWorkerAsync(1)).Should().Be(0);

@@ -9,6 +9,7 @@ using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Coaching;
 using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
@@ -137,6 +138,7 @@ public class MatchTimelineIngestionJob(
             state.Status = MatchTimelineFetchStatus.NotApplicable;
             state.LastAttemptAtUtc = DateTime.UtcNow;
             state.LastError = null;
+            var previousPatch = state.SourcePatch;
             state.SourcePatch = match.Patch;
             await db.SaveChangesAsync(ct);
             return null;
@@ -147,6 +149,7 @@ public class MatchTimelineIngestionJob(
             state.Status = MatchTimelineFetchStatus.PermanentlyFailed;
             state.LastAttemptAtUtc = DateTime.UtcNow;
             state.LastError = "Unable to resolve regional route from match id.";
+            var previousPatch = state.SourcePatch;
             state.SourcePatch = match.Patch;
             state.RetryCount = maxRetryAttempts;
             await db.SaveChangesAsync(ct);
@@ -224,6 +227,7 @@ public class MatchTimelineIngestionJob(
             state.RetryCount = 0;
             state.LastError = null;
             state.LastSuccessAtUtc = completedAtUtc;
+            var previousPatch = state.SourcePatch;
             state.SourcePatch = match.Patch;
             // Only mark the build-path schema as captured when item metadata was available; otherwise
             // leave it stale so the backfill re-ingests once metadata exists (snapshots/skills still land).
@@ -234,6 +238,15 @@ public class MatchTimelineIngestionJob(
                 state.SchemaVersion = targetSchemaVersion;
 
             await db.SaveChangesAsync(ct);
+            if (buildLabOptions.Value.CaptureMatchFacts && db.Database.IsNpgsql())
+            {
+                if (hadBuildLabTimeline && previousPatch != match.Patch && !string.IsNullOrEmpty(previousPatch))
+                    await BuildLabFactPipeline.EnqueueAsync(db, previousPatch, match.Id, completedAtUtc, ct);
+                if (!string.IsNullOrEmpty(match.Patch) && (hadBuildLabTimeline ||
+                    state.SchemaVersion >= CurrentTimelineSchemaVersion && match.Status == FetchStatus.Success && match.Duration >= 300 &&
+                    (match.QueueId == 420 || match.QueueId == 0 && match.QueueType == "420")))
+                    await BuildLabFactPipeline.EnqueueAsync(db, match.Patch, match.Id, completedAtUtc, ct);
+            }
             await writeTx.CommitAsync(ct);
             enteredBuildLabCohort = !hadBuildLabTimeline && state.SchemaVersion >= CurrentTimelineSchemaVersion &&
                                     match.Status == FetchStatus.Success && match.Duration >= 300;

@@ -482,7 +482,7 @@ synergy materialization prioritizes frozen IDs; pruning waits for its inclusion 
 analytics after raw removal. Failed or unavailable NAS verification retains source rows and durable
 progress. The destination must actually be NFS/SMB; a bind of a local fallback directory is rejected.
 
-The host backup/restore tools, adopted release controller and archive actor share an exclusive maintenance flock. Periodic
+Native backups share the analytics maintenance lease during database capture. Restores, legacy logical backups, release promotion and archive mutation take the exclusive lease. Periodic
 analytics marked `StorageMaintenanceWork` hold shared leases, allowing normal analytics concurrency
 but deferring new periodic work while an exclusive owner runs. Job-specific concurrency locks are
 acquired first so duplicate jobs waiting for a Hangfire lock cannot block backups. User refreshes,
@@ -985,7 +985,7 @@ Historical research uses a private ClickHouse MergeTree store for item and oppon
 
 Historical replay can project a verified archive chunk into typed Parquet on the existing archive mount. The worker uses DuckDB to select the source rows needed for a replay checkpoint. Each derived manifest identifies the source manifest and checksums its files. The original archive remains available for independent verification and recovery.
 
-Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or backup can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
+Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
 
 The matchup discovery index `IX_Matches_MatchupDiscovery` leads with `(Patch, MatchDate, Id)` over all successfully fetched Solo/Duo matches, including legacy queue encodings and remakes. It intentionally has no 300-second duration floor: the narrower Build Lab discovery index cannot satisfy the existing matchup eligibility contract. Source discovery can therefore seek directly into the selected patch rather than traversing older raw history. The indexes coexist during rollout. Rank pages and champion fallback pages have durable checkpoints; partial champion counts remain in a separate staging table until that champion is complete, preserving the previous application's generation-resume semantics during rollback.
 
@@ -1023,3 +1023,12 @@ Matchups and synergies use opponent and allied participants from the same match.
 The build worker checks one indexed role/tier atom for a new tabular generation. When the generation changes, a short statement reconciles the durable work queue against the committed atoms. The worker claims due champion/role pairs, prioritizes the configured ClickHouse canary, and commits both all-region rank responses together. Each claim has a unique identifier so a superseded attempt cannot publish. Ineligible pairs retire on their next slice. API and warm-cache readers key the two materialized global ranks by their current snapshot identity. Deleted pairs retain a revision for the fallback cache. An in-flight reader writing an older response therefore writes to its own earlier cache key. Runs rotate through the least recently attempted scopes and retain usable answers when a read times out.
 
 Large cohorts checkpoint groups of up to 256 participants in PostgreSQL. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions, incorporates small corrections, and invalidates pages that need another pass. Both responses become visible in one transaction. Completion or retirement removes the staged generation and its pages. Soft pressure limits new input capture, while a hard-pressure decision or an exclusive storage lease defers the work. An interruption during final certification can repeat revision checks.
+
+
+### Revisioned Build Lab facts
+
+A successful timeline capture upserts one PostgreSQL work row per patch and match in the same transaction as the source. A revision supersedes prior outstanding work. Separate continuous consumers reserve capacity for new captures and historical matches. A keyset scan seeds the existing counted cohort before scanning the remaining eligible sources. The scan and its cursor commit together.
+
+The capture worker reads each claimed batch under repeatable read, derives participant decisions and stores one compressed contribution per match. ClickHouse receives batches keyed by patch, champion and match with a monotonically increasing revision. Readers select the latest version before aggregating. A zero-champion row carries coverage for eligible games with no decisions. A changed champion receives an empty replacement for its old contribution. PostgreSQL acknowledges a publication only if its captured revision still matches. A separate consumer invalidates affected champion and role summaries after a correction.
+
+Build Lab and item purchase reads move together per patch after the worker verifies coverage of the previous processed-match ledger and compares published decisions with their PostgreSQL inputs. The old aggregates stay readable during adoption and recovery. The publisher checks its inventory against PostgreSQL in bounded pages. Champion build snapshots keep the two rank scopes atomic and can reuse verified input pages across successive publications.

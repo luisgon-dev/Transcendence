@@ -13,7 +13,7 @@ namespace Transcendence.Service.Migrations;
 [DbContext(typeof(TranscendenceContext))]
 partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 {
-    public override string LastMigrationId => "20261207071523_BoundedIngestionRecovery";
+    public override string LastMigrationId => "20261207215032_RevisionedBuildLabFacts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1505,6 +1505,67 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .HasFilter("\"OpponentChampionId\" = 0 AND \"Family\" IN (1, 2)");
 
                 b.ToTable("BuildLabJournalCells");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.BuildLabMatchFact", b =>
+            {
+                b.Property<string>("Patch")
+                    .HasColumnType("text");
+
+                b.Property<Guid>("MatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime?>("CapturedRevision")
+                    .HasColumnType("timestamp with time zone");
+
+                b.PrimitiveCollection<int[]>("Champions")
+                    .IsRequired()
+                    .HasColumnType("integer[]");
+
+                b.Property<string[]>("ChangedScopes")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("text[]")
+                    .HasDefaultValue(new string[0]);
+
+                b.Property<bool>("Fresh")
+                    .HasColumnType("boolean");
+
+                b.Property<bool>("NeedsCapture")
+                    .HasColumnType("boolean");
+
+                b.Property<bool>("NeedsInvalidation")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false);
+
+                b.Property<bool>("NeedsPublication")
+                    .HasColumnType("boolean");
+
+                b.Property<byte[]>("Payload")
+                    .HasColumnType("bytea");
+
+                b.Property<DateTime?>("PublishedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("PublishedRevision")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime>("SourceRevision")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Patch", "MatchId");
+
+                b.HasIndex("PublishedAtUtc")
+                    .HasFilter("\"NeedsInvalidation\"");
+
+                b.HasIndex("Fresh", "CapturedRevision", "MatchId")
+                    .HasFilter("\"NeedsPublication\"");
+
+                b.HasIndex("Fresh", "SourceRevision", "MatchId")
+                    .HasFilter("\"NeedsCapture\"");
+
+                b.ToTable("BuildLabMatchFacts");
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.BuildLabMergeWork", b =>

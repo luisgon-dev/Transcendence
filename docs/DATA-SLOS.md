@@ -55,10 +55,10 @@ cascade coverage must match the verified manifest. Frozen timelines stop accepti
 new raw imports outside the same window retain only small identity/status tombstones. Compact
 per-summoner facts, season aggregates and analytics inclusion ledgers have separate retention.
 
-The archive job, backups and restore drills take an exclusive shared-host maintenance lease.
+The archive job, logical backups and restore drills take an exclusive host maintenance lease. Native backups share the reader lease during database capture and upload the immutable snapshot after releasing it.
 Disk-heavy periodic analytics take shared leases and defer to the next recurrence while an exclusive
-owner is active. Foreground refresh/import work is outside that deferral policy. A large backup can
-therefore delay scheduled analytics; freshness timestamps continue reporting their actual age.
+owner is active. Foreground refresh/import work is outside that deferral policy. An exclusive maintenance operation can
+delay scheduled analytics; freshness timestamps continue reporting their actual age.
 
 ## Product measurement
 
@@ -91,3 +91,6 @@ For timeline discovery, compare source rows and PostgreSQL shared blocks per suc
 For champion builds, use `transcendence.build_snapshots.checkpoint_pages` to compare captured, verified and restored pages against completed large scopes. After a restart, an increase in restored pages shows reuse of prior capture. A correction may require fresh capture. A long-running proof should be evaluated alongside publication age and the time since the last successful large scope.
 
 For maintenance, compare `maintenance_write.wal` by workload with `maintenance_write.cost_rows`, Build Lab match commits and the patch-scoped backlog slope over the same interval. Completed and aborted writes use the writer's PostgreSQL statistics. Recovered reservations estimate the interrupted writer's share. A rolling hour or day includes credit refill, restart and archive effects that a single fast query omits.
+
+
+For revisioned Build Lab, compare the capture and publication rates by fresh and historical lane. Divide the increase in `buildlab.fact_capture_wal` by the increase in `buildlab.fact_captures` for PostgreSQL capture WAL per match. Publication retries can replay a ClickHouse block. Freshness uses the fenced publication acknowledgement and net drain uses the same three-patch eligible cohort before and after promotion. Record a 24-hour window with a routine backup, successful API p95 and request count before declaring the throughput target met.

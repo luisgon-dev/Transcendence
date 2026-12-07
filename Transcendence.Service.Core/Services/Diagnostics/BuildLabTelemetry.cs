@@ -22,6 +22,9 @@ public sealed class BuildLabTelemetry : IDisposable
     private readonly Histogram<double> sourceToCount;
     private readonly Counter<long> refreshRuns;
     private readonly Counter<long> matchesCounted;
+    private readonly Counter<long> factPublications;
+    private readonly Counter<long> factCaptures;
+    private readonly Counter<long> factCaptureWal;
     private readonly Counter<long> pressureRetryMatches;
     // An anchor, not an age: the gauge subtracts it from the observation time so the reported age keeps
     // growing between runs instead of freezing at the value the last run wrote.
@@ -45,6 +48,9 @@ public sealed class BuildLabTelemetry : IDisposable
         refreshRuns = meter.CreateCounter<long>(
             "transcendence_buildlab_refresh_runs",
             description: "Build Lab stats refresh runs by result.");
+        factCaptures = meter.CreateCounter<long>("buildlab.fact_captures", "{match}");
+        factCaptureWal = meter.CreateCounter<long>("buildlab.fact_capture_wal", "By");
+        factPublications = meter.CreateCounter<long>("buildlab.fact_publications", "{match}");
         matchesCounted = meter.CreateCounter<long>(
             "transcendence_buildlab_matches_counted",
             description: "Matches whose build decisions were added to the Build Lab stats.");
@@ -81,6 +87,16 @@ public sealed class BuildLabTelemetry : IDisposable
 
     public void RecordEligibleTimelineArrival(string patch) =>
         eligibleTimelineArrivals.Add(1, new KeyValuePair<string, object?>("patch", patch));
+
+    public void RecordFactCapture(bool fresh, int matches, long wal)
+    {
+        var lane = new KeyValuePair<string, object?>("lane", fresh ? "fresh" : "history");
+        factCaptures.Add(matches, lane);
+        factCaptureWal.Add(wal, lane);
+    }
+
+    public void RecordFactPublication(bool fresh, int count) =>
+        factPublications.Add(count, new KeyValuePair<string, object?>("lane", fresh ? "fresh" : "history"));
 
     public void RecordCommitted(string lane, int matches) =>
         committedMatches.Add(matches, new KeyValuePair<string, object?>("lane", lane));

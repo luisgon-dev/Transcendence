@@ -19,7 +19,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 public sealed class BuildResourceAnalyticsService(
     TranscendenceContext context,
     HybridCache cache,
-    IAnalyticsPatchQueryService patchQueryService) : IBuildResourceAnalyticsService
+    IAnalyticsPatchQueryService patchQueryService, BuildLabFactReader? facts = null) : IBuildResourceAnalyticsService
 {
     private const string ItemType = "item";
     private const string RuneType = "rune";
@@ -154,9 +154,21 @@ public sealed class BuildResourceAnalyticsService(
         CancellationToken ct) =>
         await cache.GetOrCreateAsync(
             $"analytics:item-purchases:v2:{patch}:{region}:{actionKey ?? "*"}",
-            async cancel => await PurchaseCountsQuery(context, patch, region, actionKey).ToListAsync(cancel),
+            async cancel =>
+            {
+                try
+                {
+                    if (facts != null && (await facts.ServingAsync([patch], cancel)).Length > 0)
+                        return await facts.PurchasesAsync(patch, region, actionKey, cancel);
+                }
+                catch (Exception error) when (BuildLabFactReader.IsUnavailable(error, cancel))
+                {
+                    return await PurchaseCountsQuery(context, patch, region, actionKey).ToListAsync(cancel);
+                }
+                return await PurchaseCountsQuery(context, patch, region, actionKey).ToListAsync(cancel);
+            },
             PurchaseCacheOptions,
-            tags: ["analytics"],
+            tags: ["analytics", $"item-purchases:{patch}"],
             cancellationToken: ct);
 
     /// <summary>

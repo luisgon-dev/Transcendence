@@ -769,6 +769,9 @@ Environment variables Compose supplies:
 | --- | --- |
 | `BUILD_LAB_ENABLED` | `Analytics__BuildLab__Enabled` on the **worker** (the refresh, timeline extras + the effective timeline schema version) *and* the **WebAPI** (serving — without it the API answers "not enabled" even while the worker counts) — one switch |
 | `BUILD_LAB_CAPACITY_AWARE_SCHEDULING` | Worker switch for the five-minute fresh lane, multi-champion capacity relief and early compaction priority. Defaults to `true`. Set to `false` to use the prior discovery and single-shard relief policy. |
+| `RANKED_REFRESH_INDEX_ENABLED` | Enables indexed per-tier selection and keyset reconciliation. Set to `false` for canonical reads. The dispatcher continues draining committed source changes while disabled. |
+| `MAINTENANCE_WRITE_BUDGET_ENABLED` | Enables shared PostgreSQL WAL accounting for journal compaction and verified archive pruning on the worker. Defaults to `true`. |
+| `MAINTENANCE_WRITE_WINDOW_MIB`, `MAINTENANCE_WRITE_WINDOW_SECONDS` | The worker replenishes 64 MiB of maintenance credit per 60 seconds by default. An expensive individual batch can spend into the next window. |
 | `BUILD_LAB_RETRY_ON_PRESSURE` | Set to `false` on the worker to suppress new and pending pressure retries. Regular refreshes keep their normal schedule. |
 | `TRN_SPLIT_PROFILE_READS` | Web profile reads default to `true`. Set `false` and recreate the web container to serve full summoner and champion profile responses, including their embedded sections. |
 | `TRN_FEATURE_BUILD_LAB`, `TRN_FEATURE_CHAMPION_RECOMMENDATIONS`, `TRN_FEATURE_BUILD_REFERENCE_LINKS` | web; independently expose each consumer surface once the active patch has been counted |

@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
@@ -19,11 +20,13 @@ internal sealed class RankedRefreshPlayer
 
 internal static class RankedRefreshIndex
 {
+    private static readonly Meter Meter = new("Transcendence.IngestionThroughput");
+    private static readonly Counter<long> Reads = Meter.CreateCounter<long>("ranked_refresh.reads");
     private const int PageSize = 2048;
     private const int MaxPendingAtRead = 512;
     private const string SoloQueue = "RANKED_SOLO_5x5";
 
-    internal static async Task<bool> AdvanceAsync(TranscendenceContext db, CancellationToken ct, int pageSize = PageSize)
+    internal static async Task<bool> AdvanceAsync(TranscendenceContext db, CancellationToken ct, int pageSize = PageSize, bool reconcile = true)
     {
         if (!db.Database.IsNpgsql()) return false;
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -32,7 +35,7 @@ internal static class RankedRefreshIndex
         var cursor = await db.Set<RankedRefreshCursor>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, ct);
         var keys = changes.Select(x => x.SummonerId).ToHashSet();
         var moreWork = changes.Length == pageSize;
-        if (cursor?.CompletedAtUtc is null || cursor.LastSummonerId.HasValue || cursor.CompletedAtUtc < DateTime.UtcNow.AddDays(-1))
+        if (reconcile && (cursor?.CompletedAtUtc is null || cursor.LastSummonerId.HasValue || cursor.CompletedAtUtc < DateTime.UtcNow.AddDays(-1)))
         {
             var last = cursor?.LastSummonerId;
             var lowerBound = last ?? Guid.Empty;
@@ -82,16 +85,21 @@ internal static class RankedRefreshIndex
     }
 
     internal static async Task<List<RankedRefreshPlayer>> ReadAsync(TranscendenceContext db, string[] tiers, string? region,
-        bool activeOnly, DateTime cutoff, int take, CancellationToken ct)
+        bool activeOnly, DateTime cutoff, int take, CancellationToken ct, bool enabled = true)
     {
         if (tiers.Length == 0) return [];
-        if (!db.Database.IsNpgsql()) return await ReadCanonicalAsync(db, tiers, region, activeOnly, cutoff, take, ct);
+        if (!enabled || !db.Database.IsNpgsql())
+        {
+            Reads.Add(1, new KeyValuePair<string, object?>("source", "canonical"));
+            return await ReadCanonicalAsync(db, tiers, region, activeOnly, cutoff, take, ct);
+        }
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var ready = await db.Set<RankedRefreshCursor>().AnyAsync(x => x.Id == 1 && x.CompletedAtUtc != null, ct);
         var pending = await db.Set<RankedRefreshChange>().OrderBy(x => x.Id).Select(x => x.SummonerId)
             .Take(MaxPendingAtRead + 1).ToArrayAsync(ct);
         if (!ready || pending.Length > MaxPendingAtRead)
         {
+            Reads.Add(1, new KeyValuePair<string, object?>("source", ready ? "pending_overflow" : "bootstrap"));
             await tx.CommitAsync(ct);
             return await ReadCanonicalAsync(db, tiers, region, activeOnly, cutoff, take, ct);
         }
@@ -116,6 +124,7 @@ internal static class RankedRefreshIndex
         if (pending.Length > 0)
             players.AddRange(await Canonical(db, region, activeOnly, cutoff).Where(p => pending.Contains(p.Id) && tiers.Contains(p.Tier)).ToListAsync(ct));
         await tx.CommitAsync(ct);
+        Reads.Add(1, new KeyValuePair<string, object?>("source", "index"));
         return players.GroupBy(p => p.Tier).SelectMany(g => g.OrderBy(p => p.UpdatedAt).ThenBy(p => p.Id).Take(take)).ToList();
     }
 

@@ -14,6 +14,17 @@ SWITCHES = {
     "CHAMPION_BUILD_PARTITION_ID": ("Analytics__ClickHouse__BuildPartitionChampionId", ("service",)),
     "CHAMPION_BUILD_PARTITION_ROLE": ("Analytics__ClickHouse__BuildPartitionRole", ("service",)),
     "CHAMPION_BUILD_PARTITION_MAX_ROWS": ("Analytics__ClickHouse__BuildPartitionMaxRows", ("service",)),
+    "RANKED_REFRESH_INDEX_ENABLED": ("Jobs__ChampionAnalyticsIngestion__RankedRefreshIndexEnabled", ("service",)),
+    "MAINTENANCE_WRITE_BUDGET_ENABLED": ("StorageMaintenance__WriteBudget__Enabled", ("service",)),
+    "MAINTENANCE_WRITE_WINDOW_SECONDS": ("StorageMaintenance__WriteBudget__WindowSeconds", ("service",)),
+    "MAINTENANCE_WRITE_WINDOW_MIB": ("StorageMaintenance__WriteBudget__MegabytesPerWindow", ("service",)),
+}
+
+NUMERIC_LIMITS = {
+    "MAINTENANCE_WRITE_WINDOW_SECONDS": (1, 86400),
+    "MAINTENANCE_WRITE_WINDOW_MIB": (1, 4096),
+    "CHAMPION_BUILD_PARTITION_ID": (0, 2147483647),
+    "CHAMPION_BUILD_PARTITION_MAX_ROWS": (1, 20000),
 }
 
 
@@ -26,10 +37,10 @@ def parse_settings(values):
         if key == "CHAMPION_BUILD_PARTITION_ROLE":
             if value not in ("", "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"):
                 raise ValueError("Unsupported champion build partition role")
-        elif key in ("CHAMPION_BUILD_PARTITION_ID", "CHAMPION_BUILD_PARTITION_MAX_ROWS"):
-            minimum, maximum = (0, 2147483647) if key.endswith("_ID") else (1, 20000)
+        elif key in NUMERIC_LIMITS:
+            minimum, maximum = NUMERIC_LIMITS[key]
             if not re.fullmatch(r"0|[1-9][0-9]{0,9}", value) or not minimum <= int(value) <= maximum:
-                raise ValueError("Invalid champion build partition size or champion ID")
+                raise ValueError(f"{key} must be an integer between {minimum} and {maximum}")
         elif value not in ("true", "false"):
             raise ValueError("Boolean capacity switches require true or false")
         settings[key] = value

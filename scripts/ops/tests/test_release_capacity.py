@@ -26,7 +26,7 @@ class CapacityRuntime:
         self.config = fixture.config()
         self.env_file.write_text("UNRELATED='private$keep'\nTRN_SPLIT_PROFILE_READS=true\n")
         self.values = {component: {} for component in self.config["services"]}
-        defaults = ["true", "false", "true", "0", "", "2500"]
+        defaults = ["true", "false", "true", "0", "", "2500", "true", "true", "60", "64"]
         for (variable, components), default in zip(capacity.SWITCHES.values(), defaults):
             for c in components:
                 self.config["services"][c]["environment"][variable] = default
@@ -106,6 +106,13 @@ class CapacityTests(ReleaseFixture):
         self.apply(engine, "TRN_SPLIT_PROFILE_READS=false")
         self.assertEqual(len(engine.restarts), 1)
 
+    def test_worker_wal_budget_is_changed_as_a_unit(self):
+        engine = CapacityRuntime(self, True)
+        self.apply(engine, "MAINTENANCE_WRITE_WINDOW_SECONDS=90", "MAINTENANCE_WRITE_WINDOW_MIB=80")
+        self.assertEqual(engine.restarts, ["service"])
+        self.assertEqual(engine.values["service"]["StorageMaintenance__WriteBudget__WindowSeconds"], "90")
+        self.assertEqual(engine.values["service"]["StorageMaintenance__WriteBudget__MegabytesPerWindow"], "80")
+
     def test_failed_adoption_restores_files_and_only_changed_containers(self):
         engine = CapacityRuntime(self, True)
         before = {p: p.read_bytes() for p in (engine.attempt / "candidate.json", engine.attempt / "deployed.json", self.env)}
@@ -150,6 +157,7 @@ class CapacityTests(ReleaseFixture):
 
     def test_validates_capacity_values_and_preserves_private_env(self):
         for settings in (["DATABASE_PASSWORD=x"], ["TRN_SPLIT_PROFILE_READS=yes"], ["CHAMPION_BUILD_PARTITION_ID=-1"],
+                         ["MAINTENANCE_WRITE_WINDOW_SECONDS=0"], ["MAINTENANCE_WRITE_WINDOW_MIB=4097"],
                          ["CHAMPION_BUILD_PARTITION_MAX_ROWS=20001"], ["CHAMPION_BUILD_PARTITION_ROLE=FAKE"],
                          ["TRN_SPLIT_PROFILE_READS=false", "TRN_SPLIT_PROFILE_READS=true"]):
             with self.assertRaises(ValueError):

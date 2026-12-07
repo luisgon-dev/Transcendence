@@ -22,11 +22,11 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
     {
         var existing = db.Set<ChampionBuildWork>().AsNoTracking()
             .Where(w => w.Patch == scope.Patch && w.ChampionId == scope.ChampionId && w.Role == scope.Role);
-        var work = await existing.SingleOrDefaultAsync(ct) ?? await SliceAsync(CreateAsync, ct);
+        var work = await SliceAsync(async token => await existing.SingleOrDefaultAsync(token) ?? await CreateAsync(token), ct);
         if (work == null) return 0;
-        var pending = await db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id && p.Revision == null)
+        var pending = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id && p.Revision == null)
             .OrderBy(p => p.Bucket).ThenBy(p => p.Number).Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision))
-            .Take(pageLimit + 1).ToListAsync(ct);
+            .Take(pageLimit + 1).ToListAsync(token), ct);
         foreach (var page in pending.Take(pageLimit))
         {
             if (!await SliceAsync(token => CaptureAsync(work.Id, page, token), ct)) return 0;
@@ -130,8 +130,8 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var pages = await db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id)
-            .Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision)).ToDictionaryAsync(p => (p.Bucket, p.Number), ct);
+        var pages = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id)
+            .Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision)).ToDictionaryAsync(p => (p.Bucket, p.Number), token), ct, finalizing: true);
         var members = await SliceAsync(source.MembersAsync, ct, finalizing: true);
         var current = ReconcileMembers(members, pages, work.Buckets);
         var removed = pages.Keys.Except(current.Keys).ToList();

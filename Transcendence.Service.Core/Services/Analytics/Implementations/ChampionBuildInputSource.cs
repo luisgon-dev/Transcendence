@@ -36,7 +36,7 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
         (await QueryAsync<RevisionRow>(ids, false, ct)).ToDictionary(r => r.Id, r => r.Revision);
 
     internal static string Hash(IEnumerable<(Guid Id, string Revision)> rows) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(string.Concat(rows.OrderBy(r => r.Id).Select(r => r.Revision)))));
+        "v1." + Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(string.Concat(rows.OrderBy(r => r.Id).Select(r => r.Revision)))));
 
     private Task<List<T>> QueryAsync<T>(Guid[] ids, bool full, CancellationToken ct)
     {

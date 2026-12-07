@@ -114,13 +114,7 @@ public partial class PrecomputedAnalyticsRefresher
             catch (StorageMaintenanceDeferredException)
             {
                 if (resumable && previousClaim != scope.AttemptId)
-                {
-                    using var lease = _storageGate?.TryAcquire("champion-build-claim", ct);
-                    if (_storageGate == null || lease != null)
-                        await _context.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == patch && s.ChampionId == scope.ChampionId &&
-                            s.Role == scope.Role && s.AttemptId == scope.AttemptId && s.CompletedAtUtc == null)
-                            .ExecuteUpdateAsync(set => set.SetProperty(s => s.AttemptId, Guid.Empty), lease?.Token ?? ct);
-                }
+                    await ReleaseBuildClaimAsync(scope, ct);
                 outcome = "deferred";
                 break;
             }
@@ -146,6 +140,15 @@ public partial class PrecomputedAnalyticsRefresher
     }
 
     private int PairDeadlineSeconds(bool large) => large ? Math.Clamp(_precomputedOptions.BuildLargePairMaxSeconds, 60, 1800) : 60;
+
+    private async Task ReleaseBuildClaimAsync(ChampionBuildRefreshScope scope, CancellationToken ct)
+    {
+        using var lease = _storageGate?.TryAcquire("champion-build-claim", ct);
+        if (_storageGate != null && lease == null) return;
+        await _context.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == scope.Patch && s.ChampionId == scope.ChampionId &&
+                s.Role == scope.Role && s.AttemptId == scope.AttemptId && s.CompletedAtUtc == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.AttemptId, Guid.Empty), lease?.Token ?? ct);
+    }
 
     private async Task<bool> BuildBudgetAvailableAsync(AnalyticsProjectionMode mode, CancellationToken ct) =>
         _buildPressure == null || await _buildPressure.CanContinueAsync(mode, ct);
@@ -188,8 +191,7 @@ public partial class PrecomputedAnalyticsRefresher
                 return await PublishAsync(token);
             }, ct);
             if (result == 0)
-                await state.Where(x => x.AttemptId == claim && x.CompletedAtUtc == null)
-                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.AttemptId, Guid.Empty), ct);
+                await ReleaseBuildClaimAsync(scope, ct);
             return result;
         }
         if (scope.EligibleGames >= MinBuildGames)

@@ -2,8 +2,14 @@ using Camille.RiotGames;
 using FluentAssertions;
 using Hangfire;
 using Hangfire.Common;
+using Hangfire.PostgreSql;
+using Hangfire.PostgreSql.Factories;
+using Hangfire.Server;
 using Hangfire.States;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -13,9 +19,11 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
 using Transcendence.Data.Repositories.Implementations;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.RiotApi;
 
 namespace Transcendence.IntegrationTests;
@@ -33,7 +41,7 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
                 "../../../../../tests/Transcendence.IntegrationTests/Fixtures/timeline-discovery-2026-12-07.csv"));
             var archive = new MatchArchiveChunk { Id = Guid.NewGuid(), Patch = "16.22", RelativePath = "test", CreatedAtUtc = DateTime.UtcNow };
             db.Add(archive);
-            var expected = new HashSet<Guid>();
+            var expected = new HashSet<string>();
             var captured = 0;
             foreach (var line in File.ReadLines(source).Skip(1))
             {
@@ -53,7 +61,7 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
                     if (f[10] == 1) db.Add(new MatchArchiveEntry { Chunk = archive, MatchId = match.Id });
                     if (f[3] == 1 && (f[1] == 420 || f[1] == 0 && f[2] == 1) && f[4] > 0 && f[5] != 3 && f[10] == 0
                         && (f[8] == 0 || f[5] == 1 && f[6] < 2 || f[9] == 0) && f[7] == 0)
-                        expected.Add(match.Id);
+                        expected.Add(match.MatchId!);
                 }
             }
             await db.SaveChangesAsync();
@@ -62,8 +70,8 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
             for (var i = 0; i < 10; i++) await FeedAsync(db, queue, options);
             captured.Should().Be(144);
             expected.Should().HaveCount(16);
-            queue.Jobs.Select(j => (Guid)j.Args[0]!).Should().BeEquivalentTo(expected);
-            queue.Jobs.Should().OnlyContain(j => j.Method.Name == nameof(MatchTimelineIngestionJob.IngestDiscoveredTimelineAsync));
+            queue.Jobs.Select(j => (string)j.Args[0]!).Should().BeEquivalentTo(expected);
+            queue.Jobs.Should().OnlyContain(j => j.Method.Name == nameof(MatchTimelineIngestionJob.IngestMatchTimelineAsync));
         }
         finally { await db.Database.EnsureDeletedAsync(); }
     }
@@ -94,15 +102,65 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
             var recent = AddMatch(db, 1, "1.1", DateTime.UtcNow);
             await db.SaveChangesAsync();
             for (var i = 0; i < 6; i++) await FeedAsync(db, queue, options);
-            queue.Jobs.Select(j => (Guid)j.Args[0]!).Should().Equal(recent.Id, old.Id);
+            queue.Jobs.Select(j => (string)j.Args[0]!).Should().Equal(recent.MatchId!, old.MatchId!);
             await db.Patches.ExecuteUpdateAsync(s => s.SetProperty(p => p.IsActive, false));
             db.Add(new Patch { Version = "1.2", ReleaseDate = DateTime.UtcNow, IsActive = true });
             var next = AddMatch(db, 2, "1.2", DateTime.UtcNow);
             await db.SaveChangesAsync();
             await FeedAsync(db, queue, options);
-            queue.Jobs.Last().Args[0].Should().Be(next.Id);
+            queue.Jobs.Last().Args[0].Should().Be(next.MatchId);
         }
         finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    [Fact]
+    public async Task PressureAndExclusiveMaintenanceLimitSourcePagesBeforeDispatch()
+    {
+        await using var db = await IsolatedDatabaseAsync();
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var firstFetch = DateTime.UtcNow.AddMinutes(-20);
+            var matches = Enumerable.Range(1, 12).Select(i => AddMatch(db, i, "1.1", firstFetch.AddSeconds(i))).ToArray();
+            foreach (var match in matches) match.QueueId = 450;
+            await db.SaveChangesAsync();
+            foreach (var file in new[] { "run.lock", "exclusive.lock" }) File.Create(Path.Combine(directory.FullName, file)).Dispose();
+            using var archiveTelemetry = new MatchArchiveTelemetry();
+            var storage = new StorageMaintenanceSliceGate(Options.Create(new MatchArchiveOptions { Enabled = true,
+                MaintenanceDirectory = directory.FullName }), archiveTelemetry);
+            using var pressureTelemetry = new AnalyticsPressureTelemetry();
+            var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+            var queue = new QueueClient();
+            var options = new TimelineIngestionOptions { BackfillCurrentPatchOnly = false, BackfillBatchSize = 1 };
+            async Task FeedAtLatencyAsync(int milliseconds)
+            {
+                await cache.SetStringAsync(ForegroundLatencySample.CacheKey, System.Text.Json.JsonSerializer.Serialize(
+                    new ForegroundLatencySample(DateTimeOffset.UtcNow, 100, milliseconds)));
+                var pressure = new AnalyticsPressureGate(db, cache, Options.Create(new AnalyticsPressureOptions { IoPressureFile = "" }), pressureTelemetry);
+                await FeedAsync(db, queue, options, pressure: pressure, storage: storage);
+            }
+            var cursors = db.Set<TimelineDiscoveryCursor>().AsNoTracking();
+            await FeedAtLatencyAsync(3000);
+            (await cursors.AnyAsync()).Should().BeFalse();
+            using (var exclusive = await ArchiveMaintenanceLease.AcquireExclusiveAsync(directory.FullName, TimeSpan.Zero, default))
+            {
+                exclusive.Should().NotBeNull();
+                await FeedAtLatencyAsync(100);
+                (await cursors.AnyAsync()).Should().BeFalse();
+            }
+            await FeedAtLatencyAsync(1500);
+            (await cursors.SingleAsync(c => c.Fresh)).LastId.Should().Be(matches[0].Id);
+            (await cursors.SingleAsync(c => !c.Fresh)).LastId.Should().Be(matches[11].Id);
+            await FeedAtLatencyAsync(100);
+            (await cursors.SingleAsync(c => c.Fresh)).LastId.Should().Be(matches[4].Id);
+            (await cursors.SingleAsync(c => !c.Fresh)).LastId.Should().Be(matches[7].Id);
+            queue.Jobs.Should().BeEmpty();
+        }
+        finally
+        {
+            directory.Delete(true);
+            await db.Database.EnsureDeletedAsync();
+        }
     }
 
     [Fact]
@@ -116,7 +174,11 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
             db.Add(state);
             await db.SaveChangesAsync();
             var options = new TimelineIngestionOptions { BackfillCurrentPatchOnly = false, BackfillMaxEnqueuesPerRun = 1, BackfillReattemptCooldownMinutes = 60 };
-            var queue = new QueueClient();
+            var storageOptions = new PostgreSqlStorageOptions();
+            var storage = new PostgreSqlStorage(new NpgsqlConnectionFactory(db.Database.GetConnectionString()!, storageOptions), storageOptions);
+            fixture.Factory.Services.GetRequiredService<IBackgroundJobClientV2>().Should().NotBeNull();
+            var client = new BackgroundJobClient(storage);
+            var queue = new QueueClient(client);
             await FeedAsync(db, queue, options);
             queue.Jobs.Should().BeEmpty();
             var pending = db.Set<TimelineDiscoveryWork>();
@@ -128,20 +190,37 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
             await FeedAsync(db, queue, options, depth: 250);
             queue.Jobs.Should().BeEmpty();
             await FeedAsync(db, queue, options);
-            var first = (Guid)queue.Jobs.Single().Args[1]!;
+            var first = queue.JobIds.Single();
             await pending.ExecuteUpdateAsync(s => s.SetProperty(w => w.DueAtUtc, DateTime.UtcNow.AddMinutes(-1)));
             await FeedAsync(db, queue, options);
-            var second = (Guid)queue.Jobs.Last().Args[1]!;
+            var second = queue.JobIds.Last();
             second.Should().NotBe(first);
             var gate = new UnavailableRateGate();
             var riot = RiotGamesApi.NewInstance(new RiotGamesApiConfig.Builder("unused") { ApiUrl = "http://127.0.0.1:1", Retries = 0 }.Build());
             var ingest = new MatchTimelineIngestionJob(db, new LeagueRiotApiContext(riot), queue, gate,
                 Options.Create(options), Options.Create(new BuildLabOptions { Enabled = true }), NullLogger<MatchTimelineIngestionJob>.Instance);
-            await ingest.IngestDiscoveredTimelineAsync(match.Id, first);
-            await ingest.IngestDiscoveredTimelineAsync(match.Id, second);
-            await ingest.IngestDiscoveredTimelineAsync(match.Id, second);
+            var activator = new IngestionActivator(ingest);
+            var candidate = new BackgroundJobPerformer(JobFilterProviders.Providers, activator);
+            using var connection = storage.GetConnection();
+            void Perform(string jobId, BackgroundJobPerformer worker)
+            {
+                var stored = connection.GetJobData(jobId);
+                stored.Job.Type.Should().Be(typeof(MatchTimelineIngestionJob));
+                stored.Job.Method.Name.Should().Be("IngestMatchTimelineAsync");
+                stored.Job.Method.GetParameters().Select(p => p.ParameterType).Should().Equal(typeof(string), typeof(CancellationToken));
+                stored.Job.Args[0].Should().Be(match.MatchId);
+                var job = new BackgroundJob(jobId, stored.Job, stored.CreatedAt, stored.ParametersSnapshot);
+                worker.Perform(new PerformContext(storage, connection, job, new JobCancellationToken(false)));
+            }
+            Perform(first, candidate);
+            Perform(second, candidate);
+            Perform(second, candidate);
             gate.Calls.Should().Be(1);
             (await pending.AsNoTracking().SingleAsync()).DueAtUtc.Should().BeAfter(DateTime.UtcNow.AddMinutes(55));
+            Perform(first, new BackgroundJobPerformer(new JobFilterCollection(), activator));
+            var prior = client.Enqueue<MatchTimelineIngestionJob>(j => j.IngestMatchTimelineAsync(match.MatchId!, CancellationToken.None));
+            Perform(prior, candidate);
+            gate.Calls.Should().Be(3);
             await db.MatchTimelineFetchStates.ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, MatchTimelineFetchStatus.PermanentlyFailed));
             await pending.ExecuteUpdateAsync(s => s.SetProperty(w => w.DueAtUtc, DateTime.UtcNow.AddMinutes(-1)));
             await FeedAsync(db, queue, options);
@@ -171,19 +250,28 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
     private static void AddAnchor(TranscendenceContext db, Match match) => db.Add(new MatchParticipantTimelineSnapshot
         { Match = match, MatchId = match.Id, ParticipantId = 1, MinuteMark = 15, DerivedAtUtc = DateTime.UtcNow });
 
-    private static Task FeedAsync(TranscendenceContext db, QueueClient queue, TimelineIngestionOptions options, bool detailed = true, int depth = 0)
+    private static Task FeedAsync(TranscendenceContext db, QueueClient queue, TimelineIngestionOptions options, bool detailed = true, int depth = 0,
+        IAnalyticsPressureGate? pressure = null, IStorageMaintenanceSliceGate? storage = null)
     {
         db.ChangeTracker.Clear();
         return new MatchTimelineBackfillJob(db, queue, Options.Create(options), Options.Create(new ChampionAnalyticsIngestionJobOptions()),
             new RefreshLockRepository(db), NullLogger<MatchTimelineBackfillJob>.Instance, new Depth(depth),
-            Options.Create(new BuildLabOptions { Enabled = detailed })).ExecuteAsync();
+            Options.Create(new BuildLabOptions { Enabled = detailed }), pressure, storage).ExecuteAsync();
     }
 
-    private sealed class QueueClient : IBackgroundJobClient
+    private sealed class IngestionActivator(MatchTimelineIngestionJob job) : JobActivator
+    {
+        public override object ActivateJob(Type jobType) => jobType == typeof(MatchTimelineIngestionJob) ? job : throw new NotSupportedException();
+    }
+
+    private sealed class QueueClient(IBackgroundJobClientV2? client = null) : IBackgroundJobClientV2
     {
         public List<Job> Jobs { get; } = [];
+        public List<string> JobIds { get; } = [];
+        public JobStorage Storage => client?.Storage ?? throw new NotSupportedException();
         public bool FailNext { get; set; }
-        public string Create(Job job, IState state)
+        public string Create(Job job, IState state) => Create(job, state, new Dictionary<string, object>());
+        public string Create(Job job, IState state, IDictionary<string, object> parameters)
         {
             if (FailNext)
             {
@@ -191,7 +279,9 @@ public sealed class TimelineDiscoveryTests(PostgresIntegrationFixture fixture)
                 throw new InvalidOperationException("Queue unavailable");
             }
             Jobs.Add(job);
-            return Jobs.Count.ToString();
+            var id = client?.Create(job, state, parameters) ?? Jobs.Count.ToString();
+            JobIds.Add(id);
+            return id;
         }
         public bool ChangeState(string jobId, IState state, string? expectedState) => throw new NotSupportedException();
     }

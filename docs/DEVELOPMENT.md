@@ -1085,7 +1085,7 @@ Operational monitoring baseline:
 
 Timeline ingestion persists ranked @15 snapshots and fetch status for matchup depth analytics.
 
-The existing timeline feeder shares its queue budget between newly fetched matches and a historical sweep. Each pass reads up to four source pages per lane. Page size is `BackfillBatchSize`, capped at 1,500 rows. The feeder advances past fully captured pages. `BackfillReattemptCooldownMinutes` applies to missing anchors, schema upgrades and coaching capture, including matches that entered the queue without a fetch-state row. `BackfillQueueSoftCap` and `BackfillQueueHardCap` limit new dispatches. A patch, target schema, anchor or coaching version change restarts both scans.
+The existing timeline feeder shares its queue budget between newly fetched matches and a historical sweep. Each pass reads up to four source pages per lane under normal load and one per lane under soft analytics pressure. Hard pressure and an exclusive storage-maintenance lease defer discovery until a later recurrence. Page size is `BackfillBatchSize`, capped at 1,500 rows. The feeder advances past fully captured pages. `BackfillReattemptCooldownMinutes` applies to missing anchors, schema upgrades and coaching capture, including matches that entered the queue without a fetch-state row. `BackfillQueueSoftCap` and `BackfillQueueHardCap` limit new dispatches. A patch, target schema, anchor or coaching version change restarts both scans.
 
 ### Rune Selection Integrity Backfill
 

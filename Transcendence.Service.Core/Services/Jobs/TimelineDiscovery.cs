@@ -42,7 +42,7 @@ internal sealed class TimelineDiscovery(TranscendenceContext db, TimelineIngesti
     private TimeSpan Cooldown => TimeSpan.FromMinutes(Math.Max(0, options.BackfillReattemptCooldownMinutes));
     private DateTime LeaseUntil(DateTime now) => now + TimeSpan.FromMinutes(Math.Max(5, options.BackfillReattemptCooldownMinutes));
 
-    internal async Task<Batch> PrepareAsync(int budget, CancellationToken ct)
+    internal async Task<Batch> PrepareAsync(int budget, int pagesPerLane, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         var patch = await PatchAsync(ct);
@@ -53,8 +53,8 @@ internal sealed class TimelineDiscovery(TranscendenceContext db, TimelineIngesti
         var positions = await db.Set<TimelineDiscoveryCursor>().ToDictionaryAsync(x => x.Fresh, ct);
         var fresh = Position(true);
         var history = Position(false);
-        var scannedFresh = await DiscoverAsync(fresh, patch, now, budget, ct);
-        var scannedHistory = await DiscoverAsync(history, patch, now, budget, ct);
+        var scannedFresh = await DiscoverAsync(fresh, patch, now, budget, pagesPerLane, ct);
+        var scannedHistory = await DiscoverAsync(history, patch, now, budget, pagesPerLane, ct);
         var freshWork = await DueAsync(true, patch, budget, now, ct);
         var historyWork = await DueAsync(false, patch, budget, now, ct);
         var first = (fresh.LastDispatchAtUtc ?? DateTime.MinValue) <= (history.LastDispatchAtUtc ?? DateTime.MinValue);
@@ -62,12 +62,12 @@ internal sealed class TimelineDiscovery(TranscendenceContext db, TimelineIngesti
         while (claims.Count < budget && (freshWork.Count != 0 || historyWork.Count != 0))
         {
             var useFresh = historyWork.Count == 0 || freshWork.Count != 0 && first;
-            var work = (useFresh ? freshWork : historyWork).Dequeue();
+            var (work, riotMatchId) = (useFresh ? freshWork : historyWork).Dequeue();
             var token = Guid.NewGuid();
             work.Token = token;
             work.DueAtUtc = LeaseUntil(now);
             (useFresh ? fresh : history).LastDispatchAtUtc = now;
-            claims.Add(new Dispatch(work.MatchId, token));
+            claims.Add(new Dispatch(riotMatchId, new Claim(work.MatchId, token)));
             first = !useFresh;
         }
         await db.SaveChangesAsync(ct);
@@ -90,14 +90,14 @@ internal sealed class TimelineDiscovery(TranscendenceContext db, TimelineIngesti
         }
     }
 
-    private async Task<int> DiscoverAsync(TimelineDiscoveryCursor cursor, string patch, DateTime now, int budget, CancellationToken ct)
+    private async Task<int> DiscoverAsync(TimelineDiscoveryCursor cursor, string patch, DateTime now, int budget, int pagesPerLane, CancellationToken ct)
     {
         var size = Math.Clamp(options.BackfillBatchSize, 1, 1500);
         var capacity = Math.Max(size, budget * 2);
         var pending = await db.Set<TimelineDiscoveryWork>().Where(x => x.Fresh == cursor.Fresh && x.DueAtUtc <= now)
             .Take(capacity).CountAsync(ct);
         var scanned = 0;
-        for (var page = 0; pending < capacity && page < 4; page++)
+        for (var page = 0; pending < capacity && page < pagesPerLane; page++)
         {
             var allowance = Math.Min(size, capacity - pending);
             var rows = cursor.Fresh
@@ -135,13 +135,13 @@ internal sealed class TimelineDiscovery(TranscendenceContext db, TimelineIngesti
         return scanned;
     }
 
-    private async Task<Queue<TimelineDiscoveryWork>> DueAsync(bool fresh, string patch, int budget, DateTime now, CancellationToken ct)
+    private async Task<Queue<(TimelineDiscoveryWork Work, string RiotMatchId)>> DueAsync(bool fresh, string patch, int budget, DateTime now, CancellationToken ct)
     {
         var rows = await db.Set<TimelineDiscoveryWork>().FromSql($"""
             SELECT * FROM "TimelineDiscoveryWork" WHERE "Fresh" = {fresh} AND "DueAtUtc" <= {now}
             ORDER BY "DueAtUtc", "MatchId" LIMIT {budget} FOR UPDATE SKIP LOCKED
             """).ToListAsync(ct);
-        var ready = new Queue<TimelineDiscoveryWork>();
+        var ready = new Queue<(TimelineDiscoveryWork, string)>();
         if (rows.Count == 0) return ready;
         var states = (await InspectIdsAsync(rows.Select(r => r.MatchId).ToArray(), patch, ct)).ToDictionary(x => x.Id);
         foreach (var work in rows)
@@ -151,7 +151,7 @@ internal sealed class TimelineDiscovery(TranscendenceContext db, TimelineIngesti
             else if (NextAttempt(state.LastAttemptAtUtc, now) > now)
                 work.DueAtUtc = NextAttempt(state.LastAttemptAtUtc, now);
             else
-                ready.Enqueue(work);
+                ready.Enqueue((work, state.MatchId));
         }
         return ready;
     }
@@ -210,6 +210,7 @@ internal sealed class TimelineDiscovery(TranscendenceContext db, TimelineIngesti
 
     private sealed record Candidate(Guid Id, string MatchId, long MatchDate, DateTime? FetchedAt, DateTime? LastAttemptAtUtc, bool Eligible);
     internal sealed record Batch(List<Dispatch> Jobs, int FreshScanned, int HistoryScanned);
-    internal sealed record Dispatch(Guid MatchId, Guid Token);
+    internal sealed record Claim(Guid MatchId, Guid Token);
+    internal sealed record Dispatch(string RiotMatchId, Claim Claim);
     internal sealed record Delivery(string MatchId, Guid Token);
 }

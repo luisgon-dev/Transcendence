@@ -53,16 +53,21 @@ public class MatchTimelineIngestionJob(
         buildLabEnabled ? CurrentTimelineSchemaVersion : BaselineTimelineSchemaVersion;
 
     [Queue(HangfireQueues.TimelineIngest)]
+    [TimelineDispatch]
     public async Task IngestMatchTimelineAsync(string matchId, CancellationToken ct = default)
     {
+        if (TimelineDispatchAttribute.Current is { } claim)
+        {
+            await IngestDiscoveredTimelineAsync(claim.MatchId, claim.Token, ct);
+            return;
+        }
         var retry = await IngestAsync(matchId, verifyAnchor: false, ct);
         if (retry is { } delay)
             backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
                 job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None), delay);
     }
 
-    [Queue(HangfireQueues.TimelineIngest)]
-    public async Task IngestDiscoveredTimelineAsync(Guid match, Guid token, CancellationToken ct = default)
+    private async Task IngestDiscoveredTimelineAsync(Guid match, Guid token, CancellationToken ct)
     {
         if (!options.Value.Enabled) return;
         var discovery = new TimelineDiscovery(db, options.Value, TargetSchemaVersion(buildLabOptions.Value.Enabled));

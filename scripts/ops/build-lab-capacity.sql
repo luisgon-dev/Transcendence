@@ -6,12 +6,15 @@ WITH recent AS MATERIALIZED (
     ORDER BY "LastSuccessAtUtc" DESC, "MatchId" DESC
     LIMIT 256
 ), sample AS (
-    SELECT r."LastSuccessAtUtc" AS source, ledger."ProcessedAtUtc" AS processed
+    SELECT r."LastSuccessAtUtc" AS source, CASE WHEN serving."Patch" IS NULL THEN ledger."ProcessedAtUtc" ELSE fact."PublishedAtUtc" END AS processed
     FROM recent r
     JOIN "Matches" m ON m."Id" = r."MatchId"
     LEFT JOIN "BuildLabProcessedMatches" ledger ON ledger."MatchId" = r."MatchId"
+    LEFT JOIN "BuildLabScanCursors" serving ON serving."Mode"='FactServing' AND serving."Patch"=m."Patch"
+    LEFT JOIN "BuildLabMatchFacts" fact ON fact."MatchId"=r."MatchId" AND fact."Patch"=m."Patch"
     WHERE r."SchemaVersion" >= 2 AND m."Status" = 1 AND m."Duration" >= 300
-      AND (ledger."ProcessedAtUtc" IS NULL OR ledger."ProcessedAtUtc" >= r."LastSuccessAtUtc")
+      AND (CASE WHEN serving."Patch" IS NULL THEN ledger."ProcessedAtUtc" ELSE fact."PublishedAtUtc" END IS NULL
+           OR CASE WHEN serving."Patch" IS NULL THEN ledger."ProcessedAtUtc" ELSE fact."PublishedAtUtc" END >= r."LastSuccessAtUtc")
       AND (m."QueueId" = 420 OR (m."QueueId" = 0 AND m."QueueType" = '420'))
       AND m."Patch" = (SELECT "Version" FROM "Patches" WHERE "IsActive" ORDER BY "ReleaseDate" DESC, "Version" DESC LIMIT 1)
 ), backlog AS (

@@ -39,7 +39,7 @@ public sealed class BuildLabStatsRefresher(
     public const string AllRegions = "ALL";
     private const int RetentionBatchSize = 500;
     private const int RetentionMaxSeconds = 5;
-    private const int BacklogSampleMaxSeconds = 5;
+    private const int BacklogSampleMaxSeconds = 20;
     private const string BacklogMode = "Backlog";
     private const string OverlapMode = "Overlap";
     private const string FreshMode = "Fresh";
@@ -58,9 +58,6 @@ public sealed class BuildLabStatsRefresher(
             WHERE source."Patch" = @patch LIMIT @batch
         ))
         """;
-    private static readonly HashSet<string> Roles =
-        new(["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"], StringComparer.Ordinal);
-
     private readonly BuildLabOptions options = optionsAccessor.Value;
 
     public Task<BuildLabRefreshResult> RefreshAsync(CancellationToken ct) =>
@@ -97,6 +94,8 @@ public sealed class BuildLabStatsRefresher(
             var initialWal = retry != null ? retry.InitialWal : await ReadWalPositionAsync(ct);
 
             var refreshed = retained.Take(1 + Math.Max(0, options.PriorPatchesToRefresh)).ToList();
+            var serving = options.ServeMatchFacts ? await context.Set<BuildLabScanCursor>()
+                .Where(c => c.Mode == "FactServing" && refreshed.Contains(c.Patch)).Select(c => c.Patch).ToListAsync(ct) : [];
             var budget = Math.Max(1, options.MaxMatchesPerRun);
             if (retry != null)
             {
@@ -141,7 +140,7 @@ public sealed class BuildLabStatsRefresher(
             async Task RunPagesAsync(string cursorMode, int pageBudget, int matchBudget)
             {
                 var patches = cursorMode == FreshMode ? refreshed.Take(1) : refreshed;
-                var pending = patches.ToList();
+                var pending = patches.Except(serving).ToList();
                 var discoveryPages = 0;
                 var countedAtStart = counted;
                 while (pending.Count > 0 && counted < budget && counted - countedAtStart < matchBudget && discoveryPages < pageBudget)
@@ -462,8 +461,9 @@ public sealed class BuildLabStatsRefresher(
     // captured at the detailed schema (the item events and one-minute frames only exist there). Query
     // filters are bypassed throughout: they only re-check the match status this predicate already pins,
     // at the cost of a join back to Matches on every read.
-    private IQueryable<Match> EligibleUncounted(IReadOnlyCollection<string> patches) =>
-        context.Matches.IgnoreQueryFilters().AsNoTracking()
+    private IQueryable<Match> EligibleUncounted(IReadOnlyCollection<string> patches, bool publishedFacts)
+    {
+        var eligible = context.Matches.IgnoreQueryFilters().AsNoTracking()
             .Where(match =>
                 match.Patch != null &&
                 patches.Contains(match.Patch) &&
@@ -474,8 +474,12 @@ public sealed class BuildLabStatsRefresher(
                 context.MatchTimelineFetchStates.IgnoreQueryFilters().Any(state =>
                     state.MatchId == match.Id &&
                     state.Status == MatchTimelineFetchStatus.Success &&
-                    state.SchemaVersion >= 2) &&
-                !context.BuildLabProcessedMatches.Any(processed => processed.MatchId == match.Id));
+                    state.SchemaVersion >= 2));
+        return publishedFacts
+            ? eligible.Where(match => !context.Set<BuildLabMatchFact>().Any(f => f.Patch == match.Patch &&
+                f.MatchId == match.Id && f.PublishedRevision != null))
+            : eligible.Where(match => !context.BuildLabProcessedMatches.Any(processed => processed.MatchId == match.Id));
+    }
 
     private async Task<BacklogSample> ReadBacklogSampleAsync(
         IReadOnlyCollection<string> patches, Func<Task<bool>> canContinue, CancellationToken ct)
@@ -500,7 +504,14 @@ public sealed class BuildLabStatsRefresher(
         {
             var now = DateTime.UtcNow;
             var observedAt = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerMicrosecond, DateTimeKind.Utc);
-            var count = await EligibleUncounted(patches).LongCountAsync(timeout.Token);
+            await using var sampleTransaction = context.Database.CurrentTransaction == null
+                ? await context.Database.BeginTransactionAsync(timeout.Token) : null;
+            if (sampleTransaction != null) await context.Database.ExecuteSqlRawAsync("SET LOCAL enable_nestloop=off", timeout.Token);
+            var factPatches = options.ServeMatchFacts ? await context.Set<BuildLabScanCursor>()
+                .Where(c => c.Mode == "FactServing" && patches.Contains(c.Patch)).Select(c => c.Patch).ToListAsync(timeout.Token) : [];
+            var legacyPatches = patches.Except(factPatches).ToArray();
+            var count = legacyPatches.Length == 0 ? 0 : await EligibleUncounted(legacyPatches, false).LongCountAsync(timeout.Token);
+            if (factPatches.Count > 0) count += await EligibleUncounted(factPatches, true).LongCountAsync(timeout.Token);
             await context.Database.ExecuteSqlAsync($"""
                 INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "BacklogScope", "LastBacklog", "LastBacklogSampledAtUtc")
                 VALUES ({activePatch}, {BacklogMode}, {scope}, {count}, {observedAt})
@@ -511,6 +522,7 @@ public sealed class BuildLabStatsRefresher(
                 WHERE "BuildLabScanCursors"."LastBacklogSampledAtUtc" IS NULL
                     OR "BuildLabScanCursors"."LastBacklogSampledAtUtc" < EXCLUDED."LastBacklogSampledAtUtc"
                 """, timeout.Token);
+            if (sampleTransaction != null) await sampleTransaction.CommitAsync(timeout.Token);
             return new BacklogSample(count, observedAt);
         }
         catch (Exception exception) when (!ct.IsCancellationRequested && context.Database.CurrentTransaction is null &&
@@ -846,110 +858,17 @@ public sealed class BuildLabStatsRefresher(
         Dictionary<OpeningBuyRejection, int> rejected,
         CancellationToken ct)
     {
-        var participants = await context.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
-            .Where(participant => matchIds.Contains(participant.MatchId))
-            .Select(participant => new ParticipantRow(
-                participant.Id,
-                participant.MatchId,
-                participant.ParticipantId,
-                participant.TeamId,
-                participant.ChampionId,
-                (participant.TeamPosition ?? "").ToUpper(),
-                participant.Win,
-                participant.SummonerSpell1Id,
-                participant.SummonerSpell2Id,
-                participant.GameEndedInEarlySurrender ?? false,
-                participant.Match.PlatformRegion ?? ""))
-            .ToListAsync(ct);
-        var events = (await context.MatchParticipantItemEvents.IgnoreQueryFilters().AsNoTracking()
-                .Where(itemEvent => matchIds.Contains(itemEvent.MatchId))
-                .Select(itemEvent => new
-                {
-                    itemEvent.MatchId,
-                    itemEvent.ParticipantId,
-                    Event = new BuildLabItemEvent(
-                        itemEvent.EventIndex,
-                        itemEvent.EventType,
-                        itemEvent.TimestampMs,
-                        itemEvent.ItemId,
-                        itemEvent.BeforeId,
-                        itemEvent.AfterId,
-                        itemEvent.BuildCategory)
-                })
-                .ToListAsync(ct))
-            .ToLookup(row => (row.MatchId, row.ParticipantId), row => row.Event);
-        var teamGold = (await context.MatchParticipantTimelineSnapshots.IgnoreQueryFilters().AsNoTracking()
-                .Where(frame => matchIds.Contains(frame.MatchId))
-                .Select(frame => new { frame.MatchId, frame.ParticipantId, frame.MinuteMark, frame.Gold })
-                .ToListAsync(ct))
-            .Join(participants,
-                frame => (frame.MatchId, frame.ParticipantId),
-                participant => (participant.MatchId, participant.ParticipantId),
-                (frame, participant) => (frame.MatchId, participant.TeamId, frame.MinuteMark, frame.Gold))
-            .GroupBy(frame => (frame.MatchId, frame.TeamId, frame.MinuteMark))
-            .ToDictionary(group => group.Key, group => group.Sum(frame => frame.Gold));
-        var participantIds = participants.Select(participant => participant.Id).ToList();
-        var skills = (await context.MatchParticipantSkillOrders.AsNoTracking()
-                .Where(order => matchIds.Contains(order.MatchId))
-                .Select(order => new { order.MatchId, order.ParticipantId, order.MaxOrder, order.FirstThree })
-                .ToListAsync(ct))
-            .ToDictionary(order => (order.MatchId, order.ParticipantId));
-        var runes = (await context.MatchParticipantRunes.IgnoreQueryFilters().AsNoTracking()
-                .Where(rune => participantIds.Contains(rune.MatchParticipantId))
-                .Select(rune => new
-                {
-                    rune.MatchParticipantId,
-                    Rune = new BuildLabRune(rune.SelectionTree, rune.SelectionIndex, rune.RuneId)
-                })
-                .ToListAsync(ct))
-            .ToLookup(row => row.MatchParticipantId, row => row.Rune);
-
+        var facts = await BuildLabFactCapture.ReadAsync(context, matchIds, prices, rejected, ct);
         var counts = new Dictionary<StatKey, Counts>();
-        foreach (var match in participants.GroupBy(participant => participant.MatchId))
+        foreach (var fact in facts.Values)
+        foreach (var decision in fact.Decisions)
         {
-            ct.ThrowIfCancellationRequested();
-            // A remake or early surrender says nothing about which build is better.
-            if (match.Any(participant => participant.EarlySurrender))
-                continue;
-            foreach (var participant in match)
-            {
-                if (!Roles.Contains(participant.Role))
-                    continue;
-                var opponent = match.FirstOrDefault(other =>
-                    other.TeamId != participant.TeamId && other.Role == participant.Role)?.ChampionId ?? 0;
-
-                var itemEvents = events[(participant.MatchId, participant.ParticipantId)].ToList();
-                var opening = BuildLabDecisions.OpeningBuy(itemEvents, prices);
-                if (opening.Rejection is OpeningBuyRejection.OverBudget or OpeningBuyRejection.UnknownPrice)
-                    rejected[opening.Rejection] = rejected.GetValueOrDefault(opening.Rejection) + 1;
-                var decisions = (opening.Decision is { } start ? [start] : Array.Empty<BuildLabDecision>())
-                    .Concat(BuildLabDecisions.Items(itemEvents))
-                    .Concat(BuildLabDecisions.Runes(runes[participant.Id]))
-                    .Concat(BuildLabDecisions.Spells(participant.Spell1Id, participant.Spell2Id))
-                    .Concat(skills.TryGetValue((participant.MatchId, participant.ParticipantId), out var skill)
-                        ? BuildLabDecisions.Skills(skill.MaxOrder, skill.FirstThree)
-                        : []);
-                foreach (var decision in decisions)
-                {
-                    var bucket = decision.TimestampMs is { } timestamp and > 0
-                        ? BuildLabDecisions.GoldBucket(TeamGoldDifference(teamGold, participant, timestamp))
-                        : BuildLabDecisions.NeutralGoldBucket;
-                    var timingSeconds = (decision.TimestampMs ?? 0) / 1000;
-                    Add(counts, participant, 0, AllRegions, decision, bucket, timingSeconds);
-                    if (!BuildLabDecisions.CountsInNarrowScopes(decision))
-                        continue;
-                    if (opponent > 0)
-                        Add(counts, participant, opponent, AllRegions, decision, bucket, timingSeconds);
-                    if (participant.Region.Length > 0)
-                        Add(counts, participant, 0, participant.Region, decision, bucket, timingSeconds);
-                }
-            }
+            Add(counts, decision, 0, AllRegions);
+            if (!decision.Narrow) continue;
+            if (decision.Opponent > 0) Add(counts, decision, decision.Opponent, AllRegions);
+            if (fact.Region.Length > 0) Add(counts, decision, 0, fact.Region);
         }
-
-        var regionByMatch = participants
-            .GroupBy(participant => participant.MatchId)
-            .ToDictionary(match => match.Key, match => match.First().Region);
-        var regions = matchIds.Select(id => regionByMatch.GetValueOrDefault(id, "")).ToArray();
+        var regions = matchIds.Select(id => facts[id].Region).ToArray();
 
         await UpsertAsync(patch, counts, ct);
         await context.Database.ExecuteSqlRawAsync(
@@ -974,45 +893,28 @@ public sealed class BuildLabStatsRefresher(
         return counts.Count;
     }
 
-    private static int? TeamGoldDifference(
-        IReadOnlyDictionary<(Guid MatchId, int TeamId, int Minute), int> teamGold,
-        ParticipantRow participant,
-        int timestampMs)
-    {
-        // The frame at minute m is the state at m:00, so it precedes every decision inside that minute.
-        var minute = timestampMs / 60_000;
-        var enemyTeam = participant.TeamId == 100 ? 200 : 100;
-        return teamGold.TryGetValue((participant.MatchId, participant.TeamId, minute), out var own) &&
-               teamGold.TryGetValue((participant.MatchId, enemyTeam, minute), out var enemy)
-            ? own - enemy
-            : null;
-    }
-
     private static void Add(
         Dictionary<StatKey, Counts> counts,
-        ParticipantRow participant,
+        ParticipantDecision decision,
         int opponent,
-        string region,
-        BuildLabDecision decision,
-        short bucket,
-        long timingSeconds)
+        string region)
     {
         var key = new StatKey(
-            participant.ChampionId,
-            participant.Role,
+            decision.ChampionId,
+            decision.Role,
             opponent,
             region,
-            BuildLabPath.Hash(decision.Prefix),
+            decision.PrefixHash,
             decision.Family,
             decision.Stage,
             decision.ActionKey,
-            bucket);
+            decision.GoldBucket);
         ref var value = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
             counts, key, out _);
         value.Games++;
-        if (participant.Win)
+        if (decision.Win)
             value.Wins++;
-        value.TimingSecondsSum += timingSeconds;
+        value.TimingSecondsSum += decision.TimingSeconds;
     }
 
     internal const string MergeStagingSql = """
@@ -1113,19 +1015,6 @@ public sealed class BuildLabStatsRefresher(
         public int BatchSize { get; } = batchSize;
         public int MinimumSize { get; } = minimumSize;
     }
-    private sealed record ParticipantRow(
-        Guid Id,
-        Guid MatchId,
-        int ParticipantId,
-        int TeamId,
-        int ChampionId,
-        string Role,
-        bool Win,
-        int Spell1Id,
-        int Spell2Id,
-        bool EarlySurrender,
-        string Region);
-
     private readonly record struct StatKey(
         int ChampionId,
         string Role,

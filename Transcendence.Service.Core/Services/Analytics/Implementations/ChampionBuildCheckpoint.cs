@@ -12,7 +12,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 
 internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionBuildRefreshScope scope, Guid claim,
     IStorageMaintenanceSliceGate? gate, IAnalyticsPressureGate? pressure, AnalyticsProjectionMode mode, ChampionBuildReadBudget? readBudget,
-    PrecomputedAnalyticsTelemetry? telemetry)
+    PrecomputedAnalyticsTelemetry? telemetry, bool retainPublishedInputs = false)
 {
     private const int PageSize = 256;
     private readonly ChampionBuildInputSource source = new(db, scope.Patch, scope.ChampionId, scope.Role);
@@ -112,10 +112,7 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
     private async Task<bool> CaptureAsync(Guid workId, Page page, CancellationToken ct)
     {
         var (revision, inputs) = await source.CaptureAsync(Unpack(page.Members), ct);
-        using var encoded = new MemoryStream();
-        using (var compressor = new BrotliStream(encoded, CompressionLevel.Fastest, true))
-            await JsonSerializer.SerializeAsync(compressor, inputs, cancellationToken: ct);
-        var bytes = encoded.ToArray();
+        var bytes = await EncodeInputsAsync(inputs, ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (!await OwnsScopeAsync(ct)) return false;
         var updated = await db.Set<ChampionBuildWorkPage>().Where(p => p.WorkId == workId && p.Bucket == page.Bucket &&
@@ -124,6 +121,14 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         await transaction.CommitAsync(ct);
         if (updated == 1) telemetry?.RecordBuildCheckpointPage("capture");
         return updated == 1;
+    }
+
+    private static async Task<byte[]> EncodeInputsAsync(List<ChampionBuildInput> inputs, CancellationToken ct)
+    {
+        using var encoded = new MemoryStream();
+        using (var compressor = new BrotliStream(encoded, CompressionLevel.Fastest, true))
+            await JsonSerializer.SerializeAsync(compressor, inputs, cancellationToken: ct);
+        return encoded.ToArray();
     }
 
     private async Task<int> VerifyAndPublishAsync(ChampionBuildWork work, int repairsAvailable, Func<List<ChampionBuildInput>, CancellationToken, Task<int>> publish,
@@ -168,10 +173,13 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         }
 
         var inputs = new List<ChampionBuildInput>(members.Count);
+        var revised = new List<(Page Page, string Revision, byte[] Inputs)>();
         foreach (var page in changed.Values)
         {
             var capture = await SliceAsync(token => source.CaptureAsync(Unpack(page.Members), token), ct, finalizing: true);
             inputs.AddRange(capture.Inputs);
+            if (retainPublishedInputs)
+                revised.Add((page, capture.Revision, await EncodeInputsAsync(capture.Inputs, ct)));
             telemetry?.RecordBuildCheckpointPage("capture");
         }
         var orderedPages = pages.Values.OrderBy(p => p.Bucket).ThenBy(p => p.Number);
@@ -196,7 +204,20 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         {
             if (!await OwnsScopeAsync(token)) return 0;
             var count = await publish(inputs, token);
-            await db.Set<ChampionBuildWork>().Where(w => w.Id == work.Id).ExecuteDeleteAsync(token);
+            if (retainPublishedInputs && count > 0)
+            {
+                foreach (var (bucket, number) in removed)
+                    await db.Set<ChampionBuildWorkPage>().Where(p => p.WorkId == work.Id && p.Bucket == bucket && p.Number == number).ExecuteDeleteAsync(token);
+                foreach (var (page, revision, bytes) in revised)
+                    await db.Database.ExecuteSqlAsync($"""
+                        INSERT INTO "ChampionBuildWorkPage" ("WorkId","Bucket","Number","Members","Revision","Inputs")
+                        VALUES ({work.Id},{page.Bucket},{page.Number},{page.Members},{revision},{bytes})
+                        ON CONFLICT ("WorkId","Bucket","Number") DO UPDATE SET "Members"=excluded."Members",
+                            "Revision"=excluded."Revision","Inputs"=excluded."Inputs"
+                        """, token);
+            }
+            else
+                await db.Set<ChampionBuildWork>().Where(w => w.Id == work.Id).ExecuteDeleteAsync(token);
             await transaction.CommitAsync(token);
             return count;
         }, ct, finalizing: true);

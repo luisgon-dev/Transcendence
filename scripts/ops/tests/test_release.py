@@ -614,6 +614,20 @@ class BackupTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / 'database.dump').exists())
             self.assertFalse((Path(tmp) / 'textfile/database_backup.prom').exists())
 
+    def test_native_capture_allows_shared_analytics_and_fences_archive_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'TRN_BACKUP_ARCHIVE_STATE_DIR': tmp}):
+            with backup.archive_guard(shared=True) as directory:
+                for name in ('exclusive.lock', 'run.lock'):
+                    with (directory / name).open() as reader:
+                        backup.fcntl.flock(reader, backup.fcntl.LOCK_SH | backup.fcntl.LOCK_NB)
+                    with (directory / name).open() as writer:
+                        with self.assertRaises(BlockingIOError):
+                            backup.fcntl.flock(writer, backup.fcntl.LOCK_EX | backup.fcntl.LOCK_NB)
+            with backup.archive_guard() as directory:
+                with (directory / 'exclusive.lock').open() as reader:
+                    with self.assertRaises(BlockingIOError):
+                        backup.fcntl.flock(reader, backup.fcntl.LOCK_SH | backup.fcntl.LOCK_NB)
+
     def test_backup_and_restore_guard_exclude_archiver_and_release_lock_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.dict(os.environ, {'TRN_BACKUP_ARCHIVE_STATE_DIR': tmp}):

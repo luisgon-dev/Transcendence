@@ -241,6 +241,7 @@ services:
       # The serving layer reads the same flag as the worker: BuildLabService answers "not enabled"
       # without it, so the API would stay dark even while the worker counts.
       Analytics__BuildLab__Enabled: ${BUILD_LAB_ENABLED:-false}
+      Analytics__BuildLab__ServeMatchFacts: ${BUILD_LAB_SERVE_MATCH_FACTS:-true}
       Analytics__ClickHouse__User: research_reader
       Analytics__Compute__UseProPlayrateProjection: ${PRO_PLAYRATE_PROJECTION_ENABLED:-false}
       Analytics__ClickHouse__Password: ${CLICKHOUSE_READER_PASSWORD:-}
@@ -278,6 +279,7 @@ services:
       # One switch for Build Lab: the stats refresh AND the detailed timeline capture it reads (see
       # BuildLabOptions.Enabled). Turning it off stops that capture as well as the refresh.
       Analytics__BuildLab__Enabled: ${BUILD_LAB_ENABLED:-false}
+      Analytics__BuildLab__ServeMatchFacts: ${BUILD_LAB_SERVE_MATCH_FACTS:-true}
       ArchiveRetention__Enabled: ${MATCH_ARCHIVE_ENABLED:-false}
       ArchiveRetention__RequireHistoricalFacts: ${MATCH_ARCHIVE_REQUIRE_HISTORICAL_FACTS:-true}
       ArchiveRetention__RequireCoachingFacts: ${MATCH_ARCHIVE_REQUIRE_COACHING_FACTS:-true}
@@ -311,6 +313,8 @@ services:
       Jobs__TimelineIngestion__BackfillMaxEnqueuesPerRun: ${TIMELINE_BACKFILL_ENQUEUES:-25}
       Jobs__TimelineIngestion__BackfillQueueSoftCap: ${TIMELINE_QUEUE_SOFT_CAP:-100}
       Jobs__TimelineIngestion__BackfillQueueHardCap: ${TIMELINE_QUEUE_HARD_CAP:-250}
+      Analytics__Precompute__RetainPublishedBuildInputs: ${CHAMPION_BUILD_RETAIN_INPUTS:-true}
+      Analytics__BuildLab__CaptureMatchFacts: ${BUILD_LAB_CAPTURE_MATCH_FACTS:-true}
       Analytics__BuildLab__UseContributionJournal: ${BUILD_LAB_USE_JOURNAL:-true}
       Analytics__BuildLab__CapacityAwareScheduling: ${BUILD_LAB_CAPACITY_AWARE_SCHEDULING:-true}
       StorageMaintenance__WriteBudget__Enabled: ${MAINTENANCE_WRITE_BUDGET_ENABLED:-true}

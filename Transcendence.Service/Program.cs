@@ -307,6 +307,7 @@ builder.Services.AddTranscendenceLeagueRiot(builder.Configuration);
 // add data repositories
 builder.Services.AddProjectSyndraRepositories();
 
+builder.Services.AddHostedService<BuildLabFactWorker>();
 var host = builder.Build();
 
 // The MeterProvider is resolved FIRST. It is otherwise built when the host starts, after this line, and
@@ -345,6 +346,14 @@ if (builder.Configuration.GetValue("Analytics:ClickHouse:PublishOnce", false))
     var patch = builder.Configuration["Analytics:Compute:PublishOncePatch"];
     if (!string.IsNullOrWhiteSpace(patch))
     {
+        if (builder.Configuration.GetValue("Analytics:BuildLab:VerifyFactsOnce", false))
+        {
+            var pipeline = scope.ServiceProvider.GetRequiredService<BuildLabFactPipeline>();
+            if (await pipeline.CaptureAsync(true, CancellationToken.None) != 3 ||
+                await pipeline.PublishAsync(true, CancellationToken.None) != 3 ||
+                !await pipeline.VerifySampleAsync(patch, CancellationToken.None))
+                throw new InvalidOperationException("Staged Build Lab match decisions failed publication verification.");
+        }
         await scope.ServiceProvider.GetRequiredService<ProPlayrateProjection>().RefreshAsync(CancellationToken.None);
         var snapshots = scope.ServiceProvider.GetRequiredService<IPrecomputedAnalyticsRefresher>();
         await snapshots.RefreshBuildsAsync(patch, CancellationToken.None);

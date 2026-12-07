@@ -388,13 +388,15 @@ Enable this only after both `exclusive.lock` and `run.lock` exist, including on 
 
 When the old-patch archive job is installed, set
 `TRN_BACKUP_ARCHIVE_STATE_DIR=/var/lib/transcendence-archive` to its actual state
-directory. Backups and restore drills announce exclusive work through `exclusive.lock`, then
-take the existing `run.lock`. New heavy analytics work yields while existing work drains; the
-managed archive actor uses the same protocol. Legacy cron also yields on `run.lock`. The
-backup captures the resume state alongside the database in the same encrypted
-snapshot while that lock is held. Restore both the database and the saved archive
-state together before resuming pruning; never drop a nonempty frozen work table
-or invent a replacement state file.
+directory. Native database capture holds both lock files in shared mode so ordinary analytics can continue.
+The archive actor, restores and deploys remain exclusive during capture. The native backup copies maintenance
+state and records the exact database chunk membership, per-file SHA-256 digests and prune progress. It releases
+the lease before artifact verification and restic upload. Set `TRN_BACKUP_ARCHIVE_FILES_DIR` to the host's
+archive mount (default `/mnt/transcendence-match-archive`). The encrypted snapshot includes each referenced file
+and manifest at its original path. The first such backup reads the referenced archive corpus. Subsequent backups
+use the previous snapshot as their restic parent. Recovery verifies the restored database catalog and every
+referenced archive file in the isolated workspace. Earlier snapshots use their original recovery contract.
+Restore the matching archive state before resuming pruning.
 
 Archived match chunks already live separately on Unraid under
 `/mnt/user/backup/transcendence-match-archive`. Database snapshots contain only data
@@ -581,3 +583,9 @@ Before starting the production migration worker, the controller checks the EF hi
 The existing web and API containers continue serving during the concurrent build. Monitor `pg_stat_progress_create_index` for progress. The controller checks the history row and index again before changing the active application or route. If this check fails, it records diagnostics and verifies the previously accepted release at its existing route. Inspect the migration and index state before retrying.
 
 The isolated stage activates pro projection and the champion 157 middle-lane build partition on patch 99.1. Its one-shot worker uses the real publishers and verifies three complete tracked-player totals and 800 unique champion-build participants with 400 wins. The fixture's one-shot process disables host pressure sampling inside the resource-limited disposable stage. Production publishers retain their pressure and maintenance gates.
+
+
+The signed stack reapplies its idempotent ClickHouse schema to existing volumes before worker promotion.
+`BUILD_LAB_CAPTURE_MATCH_FACTS` enables revisioned capture. `BUILD_LAB_SERVE_MATCH_FACTS` permits verified patches to switch readers.
+The worker and API must share the serving setting. With serving disabled, the journal remains the read and write path.
+Use the existing signed rollback mechanism to return to the journal-aware release. Retain the PostgreSQL fact payloads and both ClickHouse and journal volumes across rollback.

@@ -24,7 +24,7 @@ def command_timeout():
 
 
 @contextlib.contextmanager
-def archive_guard():
+def archive_guard(shared=False):
     configured = os.environ.get("TRN_BACKUP_ARCHIVE_STATE_DIR")
     if not configured:
         yield None
@@ -35,17 +35,13 @@ def archive_guard():
     directory = directory.resolve()
     if directory == Path("/"):
         raise ValueError("Archive state cannot resolve to the filesystem root")
-    # Match archive-old-patches.sh's lock so cron yields without changing frozen
-    # IDs, resume state or chunk exports while a backup/restore is running.
-    # Announce exclusive work before waiting: new analytics readers must yield while
-    # existing readers drain, rather than starving a backup under continuous load.
     with contextlib.ExitStack() as locks:
         deadline = time.monotonic() + command_timeout()
         for name in ("exclusive.lock", "run.lock"):
             lock = locks.enter_context((directory / name).open("a"))
             while True:
                 try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
@@ -237,7 +233,8 @@ def main():
     args.state.mkdir(parents=True, exist_ok=True)
     with (args.state / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with archive_guard() as archive_state:
+        native_capture = args.action in ("backup-native", "backup-native-full")
+        with (contextlib.nullcontext() if native_capture else archive_guard()) as archive_state:
             if args.action in ("backup-native", "backup-native-full", "restore-native"):
                 spec = importlib.util.spec_from_file_location("release_pg_backup", Path(__file__).with_name("release_pg_backup.py"))
                 native = importlib.util.module_from_spec(spec)
@@ -251,7 +248,7 @@ def main():
                     full = args.action == "backup-native-full"
                     if full:
                         engine.prepare_source()
-                    if engine.backup(full, archive_state) is None:
+                    if engine.backup(full) is None:
                         return
             elif args.action == "backup":
                 backup(args.state, args.container, args.reserve_gib * 1024**3, archive_state)

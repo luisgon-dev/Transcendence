@@ -176,7 +176,7 @@ public partial class PrecomputedAnalyticsRefresher
         }
         if (scope.EligibleGames >= MinBuildGames && _context.Database.IsNpgsql() && _buildService is ChampionBuildComputeService calculator)
         {
-            var checkpoint = new ChampionBuildCheckpoint(_context, scope, claim, _storageGate, _buildPressure, mode, _buildReadBudget, _telemetry);
+            var checkpoint = new ChampionBuildCheckpoint(_context, scope, claim, _storageGate, _buildPressure, mode, _buildReadBudget, _telemetry, _precomputedOptions.RetainPublishedBuildInputs);
             var pageLimit = mode == AnalyticsProjectionMode.Incremental ? 1 : Math.Clamp(_precomputedOptions.BuildCheckpointPagesPerRun, 1, 128);
             var result = await checkpoint.AdvanceAsync(pageLimit, async (inputs, token) =>
             {

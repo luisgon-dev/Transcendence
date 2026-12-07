@@ -9,6 +9,8 @@ public sealed class BuildLabOptions
     /// stops that capture, so the data it needs stops arriving.
     /// </summary>
     public bool Enabled { get; set; }
+    public bool CaptureMatchFacts { get; set; }
+    public bool ServeMatchFacts { get; set; }
 
     /// <summary>Matches counted per transaction.</summary>
     public int MatchBatchSize { get; set; } = 25;

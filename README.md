@@ -466,7 +466,7 @@ poller's runbook remains in [`scripts/ops/README.md`](scripts/ops/README.md).
 ## Local development
 
 **Prerequisites:**
-- [.NET SDK 11.0.100](global.json)
+- [.NET SDK 11.0.101](global.json)
 - [Node 26](.nvmrc), the same version the web and perf images run
 - [pnpm 10.22.0](package.json), pinned through `packageManager` (`corepack enable` works)
 - Docker

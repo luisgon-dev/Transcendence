@@ -14,7 +14,7 @@ This repo contains a .NET 11 backend (API + background worker) and a Next.js web
 
 ## Prerequisites
 
-- .NET SDK 11.0.100 (see `global.json`; stable patches within this SDK feature band are allowed)
+- .NET SDK 11.0.101 (see `global.json`; stable patches within this SDK feature band are allowed)
 - Docker Desktop (recommended) or local:
   - PostgreSQL 18 (Compose pins the Docker Official PostgreSQL 18.7 Alpine image by OCI index, retaining `/var/lib/postgresql/18/docker`)
   - Redis 8 (Compose uses `redis:8-alpine`, retaining append-only data and Data Protection keys)
@@ -1308,9 +1308,13 @@ once listeners are ready, with cancel/reopen coverage.
 ## .NET 11 runtime and tooling
 
 All backend and test projects target `net11.0`, and API/worker containers use pinned
-.NET 11 images. CI selects SDK 11.0.100 from `global.json`; prerelease and future
+.NET 11 images. CI selects SDK 11.0.101 from `global.json`; prerelease and future
 major SDKs are excluded. Hosting, authentication, Data Protection, and Extensions
 packages use 11.0.0.
+The API and worker base images run .NET 11.0.1. The shared backend project pins
+Microsoft.Bcl.Cryptography 11.0.1 to override the affected IdentityModel dependency
+for CVE-2026-128145. Remove the explicit reference once IdentityModel resolves a
+patched version without it.
 
 EF Core, `dotnet-ef`, the Npgsql driver and provider, and the SQLite/InMemory test
 providers are paired at stable 11.0.0. Upgrade these together to keep the runtime,

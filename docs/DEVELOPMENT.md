@@ -656,7 +656,10 @@ Host-level concurrency is configurable without rebuilding:
 Tune worker pools against observed database/Riot capacity rather than host CPU alone. Production
 Compose separately caps WebAPI connections at 20 and worker connections at 35, leaving 45 connections
 of a 100-connection PostgreSQL server for migrations, exporters, and operations. The same Compose file
-sets CPU/memory/PID guardrails for web (2 CPU/1 GiB), API (4 CPU/2 GiB), and worker (8 CPU/6 GiB).
+sets CPU and task ceilings for web (2 CPUs/256 tasks), API (4/512), worker (8/1024), and ClickHouse (2/512).
+The main and release-edge Compose files do not impose per-container memory limits. Those services
+still share the enclosing host memory budget. Staging, performance tests, and recovery jobs retain
+their separate resource budgets.
 
 Production defaults in `Transcendence.Service/appsettings.json` are coverage-first for LoL:
 - `stable` keeps adaptive refresh (self-paced, ramp-aware), champion analytics ingestion, summoner maintenance, high-elo profile refresh, pro-roster discovery, and low-frequency timeline backfill enabled.

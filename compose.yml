@@ -86,7 +86,6 @@ services:
       wud.watch: "false"
     restart: unless-stopped
     cpus: "2"
-    mem_limit: 2g
     pids_limit: 512
     environment:
       CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS: "1"
@@ -139,7 +138,6 @@ services:
       wud.watch: "false"
     restart: unless-stopped
     cpus: "${WEB_CPUS:-2.0}"
-    mem_limit: "${WEB_MEMORY_LIMIT:-1g}"
     pids_limit: 256
     environment:
       NODE_ENV: production
@@ -209,7 +207,6 @@ services:
       wud.watch: "false"
     restart: unless-stopped
     cpus: "${WEBAPI_CPUS:-4.0}"
-    mem_limit: "${WEBAPI_MEMORY_LIMIT:-2g}"
     pids_limit: 512
     environment:
       ASPNETCORE_ENVIRONMENT: Production
@@ -270,7 +267,6 @@ services:
       wud.watch: "false"
     restart: unless-stopped
     cpus: "${SERVICE_CPUS:-8.0}"
-    mem_limit: "${SERVICE_MEMORY_LIMIT:-6g}"
     pids_limit: 1024
     environment:
       DOTNET_ENVIRONMENT: Production

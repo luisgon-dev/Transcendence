@@ -3,8 +3,6 @@ services:
   release-edge:
     image: traefik:v3.7.19@sha256:b7b1b31e6440de0b1f7c4e0f6cf0a0f3f004866761d30c025fe00c80daaf7d9c
     restart: unless-stopped
-    cpus: "0.5"
-    pids_limit: 128
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

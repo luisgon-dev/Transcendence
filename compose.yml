@@ -85,8 +85,6 @@ services:
     labels:
       wud.watch: "false"
     restart: unless-stopped
-    cpus: "2"
-    pids_limit: 512
     environment:
       CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS: "1"
       RESEARCH_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:-}
@@ -137,8 +135,6 @@ services:
     labels:
       wud.watch: "false"
     restart: unless-stopped
-    cpus: "${WEB_CPUS:-2.0}"
-    pids_limit: 256
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -206,8 +202,6 @@ services:
     labels:
       wud.watch: "false"
     restart: unless-stopped
-    cpus: "${WEBAPI_CPUS:-4.0}"
-    pids_limit: 512
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
@@ -266,8 +260,6 @@ services:
     labels:
       wud.watch: "false"
     restart: unless-stopped
-    cpus: "${SERVICE_CPUS:-8.0}"
-    pids_limit: 1024
     environment:
       DOTNET_ENVIRONMENT: Production
       OperationalLogs__DirectoryPath: /var/log/transcendence

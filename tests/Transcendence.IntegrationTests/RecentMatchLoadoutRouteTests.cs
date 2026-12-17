@@ -23,8 +23,11 @@ using Xunit.Abstractions;
 namespace Transcendence.IntegrationTests;
 
 [Collection(PostgresIntegrationCollection.Name)]
-public sealed class RecentMatchLoadoutRouteTests(PostgresIntegrationFixture fixture, ITestOutputHelper output)
+public sealed class RecentMatchLoadoutRouteTests(PostgresIntegrationFixture fixture, ITestOutputHelper output) : IAsyncLifetime
 {
+    public Task InitializeAsync() => Task.CompletedTask;
+    public Task DisposeAsync() { fixture.RestoreHangfireLogger(); return Task.CompletedTask; }
+
     [Fact]
     public async Task RecentRoute_ReusesLoadoutsAfterResponseInvalidation_AndAcrossFilters()
     {
@@ -61,7 +64,7 @@ public sealed class RecentMatchLoadoutRouteTests(PostgresIntegrationFixture fixt
             await using var db = CreateContext();
             var source = await db.MatchParticipants.Where(p => p.SummonerId == id)
                 .Select(p => new { p.Id, Revision = EF.Property<Guid?>(p, "LoadoutRevision") }).ToListAsync();
-            loadoutKeys = source.Select(p => $"match:recent-loadout:v1:{p.Id:N}:{p.Revision?.ToString("N") ?? "legacy"}").ToList();
+            loadoutKeys = source.Select(p => $"match:recent-loadout:v2:{p.Id:N}:{p.Revision?.ToString("N") ?? "legacy"}").ToList();
         }
         recorder.Reset();
         for (var i = 0; i < 20; i++)

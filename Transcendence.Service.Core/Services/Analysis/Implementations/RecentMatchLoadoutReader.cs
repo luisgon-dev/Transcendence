@@ -102,5 +102,5 @@ internal static class RecentMatchLoadoutReader
         finally { gate.Release(); }
     }
 
-    private static string Key(Guid id, Guid? revision) => $"match:recent-loadout:v1:{id:N}:{revision?.ToString("N") ?? "legacy"}";
+    private static string Key(Guid id, Guid? revision) => $"match:recent-loadout:v2:{id:N}:{revision?.ToString("N") ?? "legacy"}";
 }

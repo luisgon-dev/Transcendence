@@ -13,8 +13,8 @@ using Transcendence.Data;
 namespace Transcendence.Service.Migrations;
 
 [DbContext(typeof(TranscendenceContext))]
-[Migration("20261217014057_RecentParticipantLoadoutRevision")]
-partial class _20261217014057_RecentParticipantLoadoutRevision
+[Migration("20261217022353_DatabaseOwnedLoadoutRevision")]
+partial class _20261217022353_DatabaseOwnedLoadoutRevision
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -22,7 +22,8 @@ partial class _20261217014057_RecentParticipantLoadoutRevision
 #pragma warning disable 612, 618
         modelBuilder
             .HasAnnotation("ProductVersion", "11.0.0")
-            .HasAnnotation("Relational:MaxIdentifierLength", 63);
+            .HasAnnotation("Relational:MaxIdentifierLength", 63)
+            .HasAnnotation("Transcendence:LoadoutRevisionProtocol", 1);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
@@ -3890,6 +3891,7 @@ partial class _20261217014057_RecentParticipantLoadoutRevision
                     .HasColumnType("integer");
 
                 b.Property<Guid?>("LoadoutRevision")
+                    .ValueGeneratedOnAddOrUpdate()
                     .HasColumnType("uuid");
 
                 b.Property<int>("MagicDamageDealtToChampions")
@@ -3962,7 +3964,10 @@ partial class _20261217014057_RecentParticipantLoadoutRevision
 
                 b.HasIndex(new[] { "MatchId" }, "IX_MatchParticipants_MatchId_Covering");
 
-                b.ToTable("MatchParticipants");
+                b.ToTable("MatchParticipants", t =>
+                    {
+                        t.HasTrigger("TR_MatchParticipants_LoadoutRevision_Insert");
+                    });
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Match.MatchParticipantItem", b =>

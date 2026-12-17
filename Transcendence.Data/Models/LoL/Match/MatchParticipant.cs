@@ -42,7 +42,7 @@ public class MatchParticipant
     public int TotalMinionsKilled { get; set; }
     public int NeutralMinionsKilled { get; set; }
 
-    // Changes with tracked item/rune writes; nullable for existing rows (no eager rewrite).
+    // Database-owned token for committed loadout changes; legacy rows need no eager rewrite.
     public Guid? LoadoutRevision { get; set; }
 
     // Spells

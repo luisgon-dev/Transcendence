@@ -1,3 +1,6 @@
+using Hangfire;
+using Hangfire.AspNetCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.PostgreSql;
@@ -47,6 +50,11 @@ public sealed class PostgresIntegrationFixture : IAsyncLifetime
             throw;
         }
     }
+
+    // Hangfire's log provider is process-global. A disposed derived API host must not leave
+    // later collection tests pointing at its disposed ILoggerFactory.
+    public void RestoreHangfireLogger() => GlobalConfiguration.Configuration.UseLogProvider(
+        new AspNetCoreLogProvider(Factory.Services.GetRequiredService<ILoggerFactory>()));
 
     public async Task DisposeAsync()
     {

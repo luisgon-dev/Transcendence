@@ -219,6 +219,25 @@ Automatic migrations on startup (`Database:AutoMigrate`):
 - The release migration phase can apply EF-generated concurrent indexes without blocking normal ingestion writes. Blocking DDL must be redesigned before merging; do not manually mark a migration as applied.
 - **CI applies the full chain to real Postgres.** Because prod auto-migrates on worker startup, a migration that compiles and passes the drift check but fails at *runtime* (PG-specific DDL, ordering, or type error) would crash-loop the worker while the deploy still reports success. The `migration-apply` job (`.github/workflows/ci-web-backend.yml`) spins up an ephemeral `postgres:18` service (the same major as prod and the integration tests) and runs `dotnet ef database update` from an empty database on every PR to surface those failures pre-merge — SQLite/InMemory tests cannot. It applies to an *empty* DB, so data-dependent migration failures still need a seeded follow-up. The `Transcendence.IntegrationTests` tier (see Backend Tests) additionally applies the chain **in-process** against a Testcontainers Postgres 18 and asserts every migration is applied with none pending — catching migration/model drift and PG-runtime faults from within `dotnet test`.
 
+#### Database-owned loadout revisions
+
+`LoadoutRevisionModel` declares the revision protocol and read-only property. EF does not scaffold
+PostgreSQL trigger bodies, so `LoadoutRevisionDesignTimeServices` extends the pinned EF differ for
+that model annotation; `Schema/LoadoutRevisionDesignTimeServices.cs` is the source of the protocol
+SQL. Generate migrations with the normal worker EF CLI command above. Do not edit generated
+migrations or snapshots. A protocol change must define the supported annotation transition in
+that differ and regenerate through EF CLI; verify with `migrations has-pending-model-changes`.
+The generated DDL sets a five-second transaction-local lock timeout before the nullable column
+and trigger installation, with no volatile column default or existing-row rewrite.
+
+All item/rune INSERT (including COPY), UPDATE and DELETE operations advance surviving parent
+revisions through PostgreSQL. EF ignores attempts to assign the property. Repair code needs no
+special cache invalidation or second revision mechanism. Use bounded DELETE for destructive
+child maintenance: the database rejects TRUNCATE because it has no transition rows and would
+otherwise need to rewrite every parent. Parent cascades remain supported. SQLite EnsureCreated
+unit fixtures do not install PostgreSQL triggers; use `LoadoutRevisionPostgresTests` for revision,
+mixed-model, rollback, concurrency, lock-timeout and write-amplification verification.
+
 #### Applying index migrations to hot tables
 
 Large, continuously written tables cannot tolerate a blocking index build. Configure each new hot-table index in the EF model with `.HasAnnotation("Npgsql:CreatedConcurrently", true)`, then generate the migration using the EF CLI. Do not hand-edit migration files or insert rows into `__EFMigrationsHistory` to bypass migration execution.

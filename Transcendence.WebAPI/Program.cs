@@ -204,6 +204,7 @@ builder.Services.AddOpenTelemetry()
         .AddMeter(Transcendence.Service.Core.Services.Summoners.Implementations.SummonerProfileService.MeterName)
         .AddMeter(Transcendence.Service.Core.Services.Analytics.Historical.ResearchDimensionReader.MeterName)
         .AddMeter(Transcendence.Service.Core.Services.Operations.OperationTelemetry.MeterName)
+        .AddMeter("Transcendence.RecentMatchLoadouts")
         .AddMeter("Microsoft.Extensions.Caching.Hybrid")
         .AddPrometheusExporter());
 

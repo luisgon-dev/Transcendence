@@ -722,6 +722,36 @@ Backend uses a layered approach (see source and README):
 - Persistent storage (PostgreSQL) for canonical match/summoner data
 - Summoner stats cache entries are tagged per summoner (`summoner-stats:{summonerId}`) so refresh jobs can invalidate all related stats keys in one operation
 
+### Recent-match loadout reuse
+
+Recent-match pages still select the viewed summoner's participants through the existing query
+filters and pagination. The item/rune source rows for that bounded page are cached separately
+in HybridCache under `match:recent-loadout:v1:{participantId}:{LoadoutRevision}`, with a one-hour
+L2 expiry and ten-minute L1 expiry. Distinct pages, filters and summoner response invalidations
+reuse these entries. Cold participants are loaded with one item query and one rune query, not
+one query per participant. Empty loadouts are cacheable; failed source reads never publish a
+partial entry. Rune patch, tree, selection index and style, and item slot/patch are retained;
+metadata fallback and the HTTP payload mapping remain in the match-history service.
+
+`MatchParticipant.LoadoutRevision` is nullable so the migration adds no eager data rewrite or
+background rebuild. `TranscendenceContext.SaveChanges[Async]` assigns it on ingestion and
+advances it for tracked item/rune additions, edits and deletes. Parent revisions and child
+changes commit together. The rune selection integrity repair's delete-and-replace transaction
+uses this boundary too. Re-ingestion with new participants naturally uses new keys. Any future
+bulk SQL/`ExecuteUpdate` or delete-only `ExecuteDelete` correction retaining a participant
+must also advance its `LoadoutRevision` in the same transaction: bulk operations bypass the
+change tracker. Existing whole-response TTLs and summoner invalidation stay unchanged (up to
+five minutes of response reuse); a new source revision becomes visible on the next response
+recomputation. Old entries expire and are never selected by a newer revision.
+
+A fixed set of 1,024 process-local semaphore stripes coalesces overlapping page/filter misses
+for a summoner while preserving sequential use of the scoped DbContext. Different API processes
+can each perform a cold batch; no distributed lock is required for correctness. Cache failures
+fall back to the same bounded source reads. Cancellation cannot abandon a database fill on a
+disposed request context: the host's existing FillToCompletionHybridCache remains in use.
+The API exports the `Transcendence.RecentMatchLoadouts` meter: participant hit/miss/cache_error
+counts and source batch counts, without summoner/participant identifiers as metric labels.
+
 Production connection pools are explicitly budgeted below PostgreSQL's `max_connections=100`:
 WebAPI 20 + worker 35, leaving headroom for migrations, monitoring, and operators. `Application Name`
 separates API and worker sessions in `pg_stat_activity`. Container CPU/memory/PID limits bound an

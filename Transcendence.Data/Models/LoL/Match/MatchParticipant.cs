@@ -42,6 +42,9 @@ public class MatchParticipant
     public int TotalMinionsKilled { get; set; }
     public int NeutralMinionsKilled { get; set; }
 
+    // Changes with tracked item/rune writes; nullable for existing rows (no eager rewrite).
+    public Guid? LoadoutRevision { get; set; }
+
     // Spells
     public int SummonerSpell1Id { get; set; }
     public int SummonerSpell2Id { get; set; }

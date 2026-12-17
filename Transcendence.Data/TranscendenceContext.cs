@@ -90,12 +90,14 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        CaptureLoadoutChangesAsync(CancellationToken.None).GetAwaiter().GetResult();
         CaptureProjectionChanges();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
+        await CaptureLoadoutChangesAsync(cancellationToken);
         CaptureProjectionChanges();
         try
         {
@@ -109,6 +111,35 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             // One bounded retry: a second collision is allowed to fail fast and be retried by the
             // surrounding job. Only LastActiveAtUtc is mergeable; profile fields never silently win.
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+    }
+
+    private async Task CaptureLoadoutChangesAsync(CancellationToken ct)
+    {
+        // Ingestion adds no lookup queries: added participants already carry their children.
+        var changedIds = ChangeTracker.Entries()
+            .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Select(e => e.Entity switch
+            {
+                MatchParticipantItem item => (Guid?)item.MatchParticipantId,
+                MatchParticipantRune rune => rune.MatchParticipantId,
+                _ => null
+            }).Where(id => id.HasValue).Select(id => id!.Value).ToHashSet();
+        var tracked = ChangeTracker.Entries<MatchParticipant>().ToList();
+        foreach (var entry in tracked)
+        {
+            var childrenChanged = changedIds.Remove(entry.Entity.Id);
+            if (entry.State != EntityState.Deleted && (entry.State == EntityState.Added || childrenChanged))
+                entry.Entity.LoadoutRevision = Guid.NewGuid();
+        }
+
+        // Repair jobs may attach only replacement children. Commit the parent's revision
+        // atomically with those changes, including replacements after ExecuteDelete.
+        if (changedIds.Count > 0)
+        {
+            var parents = await MatchParticipants.IgnoreQueryFilters()
+                .Where(p => changedIds.Contains(p.Id)).ToListAsync(ct).ConfigureAwait(false);
+            foreach (var parent in parents) parent.LoadoutRevision = Guid.NewGuid();
         }
     }
 

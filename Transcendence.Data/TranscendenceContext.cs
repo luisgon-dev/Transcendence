@@ -167,6 +167,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        LoadoutRevisionModel.Configure(modelBuilder);
         modelBuilder.Entity<ProPlayrateChange>().ToTable("ProPlayrateChanges").HasKey(x => x.Id);
         modelBuilder.Entity<RankedRefreshChange>().ToTable("RankedRefreshChanges").HasKey(x => x.Id);
         modelBuilder.Entity<RankedRefreshCursor>().ToTable("RankedRefreshCursors").HasKey(x => x.Id);

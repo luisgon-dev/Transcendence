@@ -748,6 +748,50 @@ Backend uses a layered approach (see source and README):
 - Persistent storage (PostgreSQL) for canonical match/summoner data
 - Summoner stats cache entries are tagged per summoner (`summoner-stats:{summonerId}`) so refresh jobs can invalidate all related stats keys in one operation
 
+### Recent-match loadout reuse
+
+Recent-match pages still select the viewed summoner's participants through the existing query
+filters and pagination. The item/rune source rows for that bounded page are cached separately
+in HybridCache under `match:recent-loadout:v2:{participantId}:{LoadoutRevision}`, with a one-hour
+L2 expiry and ten-minute L1 expiry. Distinct pages, filters and summoner response invalidations
+reuse these entries. Cold participants are loaded with one item query and one rune query, not
+one query per participant. Empty loadouts are cacheable; failed source reads never publish a
+partial entry. Rune patch, tree, selection index and style, and item slot/patch are retained;
+metadata fallback and the HTTP payload mapping remain in the match-history service.
+
+PostgreSQL owns `MatchParticipant.LoadoutRevision`. The EF-generated migration adds a nullable
+column without a default/rewrite, and installs triggers atomically under a transaction-local
+five-second DDL lock timeout. A parent insert receives a fresh transaction token before its
+children arrive. Statement-level item/rune INSERT, UPDATE and DELETE triggers use transition
+rows to update only affected surviving parents. A transaction-local token coalesces repairs
+and delete/reinsert work to one revision update per existing parent per transaction. New
+participants need zero extra parent updates. No-op child updates preserve the token; moving a
+child invalidates both parents. Parent cascade deletes do not rewrite surviving participants.
+COPY, bulk SQL and old EF models use the same boundary. TRUNCATE of either child table is
+rejected; bounded DELETE maintains revisions without an unbounded parent rewrite.
+
+There is no application-side revision setter or repair-specific invalidation path. EF treats
+the field as database-generated/read-only, and the page projection reads its committed value.
+Existing null revisions remain reusable until the first child change. Source changes and the
+new token commit together; concurrent writers serialize affected parent revisions while normal
+MVCC reads remain available. The token is per transaction, but cache keys also contain participant
+ID. The HTTP readers use separate committed-read request contexts; ingestion/repair transactions
+do not invoke this cache.
+
+The canonical migration-only phase finishes before candidate startup. Database triggers remain
+when an application release is rolled back, so pre-revision workers still advance tokens.
+Blue/green warming, rollback and later re-adoption therefore require no Redis cleanup or cache
+epoch protocol. Existing whole-response TTLs and summoner invalidation stay unchanged (up to
+five minutes of response reuse). Old raw entries expire and are not selected after source changes.
+
+A fixed set of 1,024 process-local semaphore stripes coalesces overlapping page/filter misses
+for a summoner while preserving sequential use of the scoped DbContext. Different API processes
+can each perform a cold batch; no distributed lock is required for correctness. Cache failures
+fall back to the same bounded source reads. Cancellation cannot abandon a database fill on a
+disposed request context: the host's existing FillToCompletionHybridCache remains in use.
+The API exports the `Transcendence.RecentMatchLoadouts` meter: participant hit/miss/cache_error
+counts and source batch counts, without summoner/participant identifiers as metric labels.
+
 Production connection pools are explicitly budgeted below PostgreSQL's `max_connections=100`:
 WebAPI 20 + worker 35, leaving headroom for migrations, monitoring, and operators. `Application Name`
 separates API and worker sessions in `pg_stat_activity`. Container CPU/memory/PID limits bound an

@@ -132,6 +132,7 @@ public class SummonerMatchHistoryService(
                 .Take(pageSize)
                 .Select(mp => new RecentMatchProjection(
                     mp.Id,
+                    mp.LoadoutRevision,
                     mp.MatchId,
                     mp.Match.MatchId,
                     mp.Match.MatchDate,
@@ -172,55 +173,16 @@ public class SummonerMatchHistoryService(
             participantData.Select(value => value.MatchEntityId).Distinct().ToList(),
             ct);
 
-        // Get items and runes for these participants. The participant ids come from the filtered page
-        // query above, so the item/rune query filters (a join back through MatchParticipants to
-        // Matches per row) cannot exclude anything; IgnoreQueryFilters reads the rows by primary key
-        // alone. Items are read flat and grouped here: a grouped projection made EF emit the whole
-        // filtered join twice.
-        var participantIds = participantData.Select(p => p.ParticipantId).Distinct().ToList();
+        var loadouts = await RecentMatchLoadoutReader.LoadAsync(db, cache, logger, summonerId,
+            participantData.ToDictionary(p => p.ParticipantId, p => p.LoadoutRevision), ct);
+        // Rendering pads item lists in place. Copy raw cache values on every render.
+        var itemsByParticipant = loadouts.ToDictionary(entry => entry.Key,
+            entry => entry.Value.Items.OrderBy(i => i.SlotIndex).Select(i => i.ItemId).ToList());
+        var runesByParticipant = loadouts.ToDictionary(entry => entry.Key,
+            entry => entry.Value.Runes.Select(r => new StoredRuneSelection(
+                r.RuneId, r.SelectionTree, r.SelectionIndex, r.StyleId)).ToList());
 
-        var itemRows = await db.Set<Data.Models.LoL.Match.MatchParticipantItem>()
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => participantIds.Contains(i.MatchParticipantId))
-            .OrderBy(i => i.MatchParticipantId)
-            .ThenBy(i => i.SlotIndex)
-            .Select(i => new { i.MatchParticipantId, i.ItemId })
-            .ToListAsync(ct);
-        var itemsByParticipant = itemRows
-            .GroupBy(i => i.MatchParticipantId)
-            .ToDictionary(g => g.Key, g => g.Select(i => i.ItemId).ToList());
-
-        // Get runes with explicit selection hierarchy (plus metadata fallback fields)
-        var runeRows = await db.Set<Data.Models.LoL.Match.MatchParticipantRune>()
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(r => participantIds.Contains(r.MatchParticipantId))
-            .Select(r => new
-            {
-                r.MatchParticipantId,
-                r.RuneId,
-                r.PatchVersion,
-                r.SelectionTree,
-                r.SelectionIndex,
-                r.StyleId
-            })
-            .ToListAsync(ct);
-
-        var runesByParticipant = runeRows
-            .GroupBy(r => r.MatchParticipantId)
-            .ToDictionary(
-                g => g.Key,
-                g => g
-                    .Select(r => new StoredRuneSelection(
-                        r.RuneId,
-                        r.SelectionTree,
-                        r.SelectionIndex,
-                        r.StyleId))
-                    .ToList());
-
-        // Get rune metadata for all runes we need to process
-        var allRuneIds = runeRows.Select(r => r.RuneId).Distinct().ToList();
+        var allRuneIds = loadouts.Values.SelectMany(value => value.Runes).Select(r => r.RuneId).Distinct().ToList();
         var patches = participantData
             .Select(p => NormalizePatchVersion(p.Patch))
             .Where(p => !string.IsNullOrWhiteSpace(p))
@@ -398,6 +360,7 @@ public class SummonerMatchHistoryService(
                     .Select(mp => new
                     {
                         mp.Id,
+                        mp.LoadoutRevision,
                         mp.MatchId,
                         mp.Win,
                         mp.ChampionId,
@@ -440,6 +403,7 @@ public class SummonerMatchHistoryService(
 
                 projections.Add(new RecentMatchProjection(
                     participant.Id,
+                    participant.LoadoutRevision,
                     participant.MatchId,
                     match.MatchId,
                     match.MatchDate,
@@ -834,6 +798,7 @@ public class SummonerMatchHistoryService(
         string? Patch);
     private sealed record RecentMatchProjection(
         Guid ParticipantId,
+        Guid? LoadoutRevision,
         Guid MatchEntityId,
         string? MatchId,
         long MatchDate,

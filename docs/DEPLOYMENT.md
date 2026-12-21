@@ -121,6 +121,23 @@ before retrying the release; an application rollback does not remove the index.
 
 `AnalyticsThroughputCheckpoints` expands cursor, source-watermark and priority state and generates concurrent indexes `IX_Matches_AnalyticsScan`, `IX_Matches_AnalyticsFetched`, `IX_Matches_BuildLabDiscovery` and `IX_MatchTimelineFetchStates_AnalyticsSuccess`. Confirm disk headroom for all four before promotion. Monitor `pg_stat_progress_create_index` and `pg_index.indisvalid` for each; interrupted concurrent index creation can leave an invalid index that requires reviewed recovery before retry. Existing facts and aggregates remain readable. Older coaching source-watermark records are repaired conservatively before the new archive gate accepts them. Neither release rollback nor a queue pause resets or deletes prior counts.
 
+### Recent-match loadout revision adoption
+
+`DatabaseOwnedLoadoutRevision` adds a nullable token without rewriting existing participants
+and installs its parent-insert and child statement triggers in the same migration transaction.
+DDL lock acquisition is bounded to five seconds; a busy-table failure aborts before candidate
+startup and leaves the prior application serving. Retry through the reviewed release flow after
+checking the failure evidence; do not mark the migration applied manually.
+
+Normal blue-green ordering remains migration -> candidate warmup -> worker replacement -> traffic
+switch. The old worker may keep writing during that overlap: PostgreSQL advances the revision
+for its old-column INSERT/UPDATE/DELETE statements too. Application rollback retains the column
+and triggers, so old-writer repairs and later re-adoption cannot reuse a pre-correction raw cache
+entry. No Redis flush, manual source-key cleanup or application-only writer fence is required.
+The API and worker need their existing table write privileges; the trigger functions use invoker
+privileges with a fixed search path. No new role or cache permission is introduced. Existing
+whole-response cache freshness remains up to five minutes.
+
 ### Adopting the analytical store
 
 CT104 runs ClickHouse as part of the signed Transcendence stack. The release controller starts the digest-pinned service on the existing private Docker network and allocates a local named volume. Its 2 CPU and 2 GiB limits apply independently of PostgreSQL. The WebAPI uses a read-only account. The worker publisher has table-level data privileges in the research database and read access to partition inventory.

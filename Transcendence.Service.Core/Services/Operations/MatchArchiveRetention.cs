@@ -140,6 +140,14 @@ public sealed class MatchArchiveRetention(
     MaintenanceWriteBudget? writeBudget = null)
 {
     private const string AdvisoryName = "transcendence-match-archive-v1";
+
+    internal static Task<bool> HasOverdueChunkAsync(TranscendenceContext db, CancellationToken ct)
+    {
+        var cutoff = DateTime.UtcNow.AddDays(-1);
+        return db.MatchArchiveChunks.AnyAsync(c => c.CompletedAtUtc == null &&
+            c.VerifiedAtUtc != null && c.CreatedAtUtc < cutoff, ct);
+    }
+
     private MatchArchiveOptions Settings => options.Value;
     private readonly MaintenanceWriteBudget budget = writeBudget ?? new(db, Options.Create(new MaintenanceWriteBudgetOptions()));
 

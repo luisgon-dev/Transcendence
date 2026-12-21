@@ -55,6 +55,12 @@ cascade coverage must match the verified manifest. Frozen timelines stop accepti
 new raw imports outside the same window retain only small identity/status tombstones. Compact
 per-summoner facts, season aggregates and analytics inclusion ledgers have separate retention.
 
+If a verified chunk exceeds the 24-hour target under sustained soft pressure, check
+the historical and coaching frozen cursors across successive backfill runs. Each run
+can inspect one page and repair up to eight matches when incremental limits allow.
+The archive worker still verifies all required records before pruning. Persistent
+hard pressure or an exclusive storage lease can defer the repair.
+
 The archive job, logical backups and restore drills take an exclusive host maintenance lease. Native backups share the reader lease during database capture and upload the immutable snapshot after releasing it.
 Disk-heavy periodic analytics take shared leases and defer to the next recurrence while an exclusive
 owner is active. Foreground refresh/import work is outside that deferral policy. An exclusive maintenance operation can

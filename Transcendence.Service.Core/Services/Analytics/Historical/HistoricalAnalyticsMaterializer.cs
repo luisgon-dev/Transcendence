@@ -115,7 +115,20 @@ public sealed class HistoricalAnalyticsMaterializer(TranscendenceContext db,
         }
         try
         {
-            if (!await WithinBudget()) { success = true; return; }
+            if (!await WithinBudget())
+            {
+                // Sustained soft pressure must not strand the same verified archive forever.
+                if (deferred && mode == AnalyticsProjectionMode.Backfill &&
+                    await pressure!.CanContinueAsync(AnalyticsProjectionMode.Incremental, token) &&
+                    await MatchArchiveRetention.HasOverdueChunkAsync(db, token))
+                {
+                    var size = Math.Min(8, Math.Min(batchSize, max));
+                    completed = await StorageMaintenanceSlices.RunAsync(storage, "historical-frozen",
+                        slice => MaterializeRawBatchAsync(size, preferFrozen: true, slice), token);
+                }
+                success = true;
+                return;
+            }
             wal = await ReadWalAsync(token);
             if (mode == AnalyticsProjectionMode.Archive)
             {
@@ -215,7 +228,7 @@ public sealed class HistoricalAnalyticsMaterializer(TranscendenceContext db,
             db.ChangeTracker.Clear();
             return new ProjectionBatch(0, true);
         }
-        cursor.NextBackfillStream = (stream + 1) % 3;
+        if (forcedStream is null) cursor.NextBackfillStream = (stream + 1) % 3;
         Guid[] selected = [];
         var exhausted = false;
         if (stream == 0)

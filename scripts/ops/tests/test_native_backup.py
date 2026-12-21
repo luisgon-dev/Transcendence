@@ -47,7 +47,9 @@ class NativeImageTests(unittest.TestCase):
                                  ["docker", "image", "inspect", "--platform", native.PLATFORM, official])
             with patch.object(native.os, "getuid", create=True, return_value=0), \
                  patch.object(native.os, "getgid", create=True, return_value=0):
-                self.assertIn("--pull=never", engine.tool(official, tmp, ["pg_verifybackup"]))
+                command = engine.tool(official, tmp, ["pg_verifybackup"])
+                self.assertIn("--pull=never", command)
+                self.assertEqual(command[-6:], ["ionice", "-c", "2", "-n", "7", "pg_verifybackup"])
 
     def test_offline_archive_uses_content_address_never_a_tag(self):
         info, _, root, child = self.fixture()
@@ -303,6 +305,15 @@ class NativeExtractionTests(unittest.TestCase):
 
 
 class NativeBackupGuardTests(unittest.TestCase):
+    def test_full_backup_preserves_longer_or_unlimited_summary_retention(self):
+        for minutes, changed in [(0, False), (1440, True), (20160, False), (40320, False)]:
+            with self.subTest(minutes=minutes), tempfile.TemporaryDirectory() as tmp:
+                engine = native.NativeBackups(Mock(), Path(tmp))
+                with patch.object(engine, "sql", side_effect=[str(minutes)] + [""] * (1 + changed) + ["on"]) as sql:
+                    engine.prepare_source()
+                    commands = [c.args[0] for c in sql.call_args_list]
+                    self.assertEqual("ALTER SYSTEM SET wal_summary_keep_time = '14d';" in commands, changed)
+
     def test_walsender_exit_between_discovery_and_ionice_is_safe(self):
         with tempfile.TemporaryDirectory() as temporary:
             engine = native.NativeBackups(Mock(), Path(temporary))
@@ -310,7 +321,7 @@ class NativeBackupGuardTests(unittest.TestCase):
             seen = set()
             with patch.object(engine, 'sql', side_effect=['123', '']), \
                  patch.object(engine, 'call', side_effect=RuntimeError('ionice failed')) as ionice:
-                engine.idle_backends(application, seen)
+                engine.lower_backup_priority(application, seen)
                 ionice.assert_called_once()
                 self.assertEqual(seen, set())
 
@@ -321,7 +332,7 @@ class NativeBackupGuardTests(unittest.TestCase):
             with patch.object(engine, 'sql', return_value='123'), \
                  patch.object(engine, 'call', side_effect=RuntimeError('ionice failed')):
                 with self.assertRaisesRegex(RuntimeError, 'ionice failed'):
-                    engine.idle_backends(application, set())
+                    engine.lower_backup_priority(application, set())
 
     def test_successful_walsender_priority_change_is_not_repeated(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -329,10 +340,10 @@ class NativeBackupGuardTests(unittest.TestCase):
             application = 'trn-native-backup-001122aabbcc'
             seen = set()
             with patch.object(engine, 'sql', return_value='123'), patch.object(engine, 'call') as ionice:
-                engine.idle_backends(application, seen)
-                engine.idle_backends(application, seen)
+                engine.lower_backup_priority(application, seen)
+                engine.lower_backup_priority(application, seen)
                 ionice.assert_called_once_with(['docker', 'exec', '--user', 'postgres', engine.container,
-                                                'ionice', '-c', '3', '-p', '123'])
+                                                'ionice', '-c', '2', '-n', '7', '-p', '123'])
                 self.assertEqual(seen, {123})
 
     def test_daily_without_a_verified_parent_never_starts_a_full_scan(self):

@@ -24,6 +24,7 @@ using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.Analytics.Historical;
+using Transcendence.Service.Core.Services.Coaching;
 using Transcendence.Service.Core.Services.Analytics;
 using Xunit.Abstractions;
 
@@ -642,10 +643,59 @@ public sealed partial class MatchArchivePostgresTests(PostgresIntegrationFixture
         (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(5);
     }
 
+    [Fact]
+    public async Task Overdue_archive_repairs_only_one_frozen_slice_under_soft_pressure_and_none_under_hard_pressure()
+    {
+        var now = DateTime.UtcNow;
+        var gate = new HistoricalPressureTestGate();
+        var options = Options.Create(new HistoricalAnalyticsOptions { MatchBatchSize = 50 });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(),
+            NullLogger<HistoricalArchiveReplay>.Instance);
+        var historical = new HistoricalAnalyticsMaterializer(db, options, replay,
+            NullLogger<HistoricalAnalyticsMaterializer>.Instance, pressure: gate);
+        var coaching = new CoachingFactMaterializer(db, Options.Create(new CoachingOptions { BatchSize = 50 }),
+            NullLogger<CoachingFactMaterializer>.Instance, pressure: gate);
+        var other = await SeedCompetitiveAsync(now.AddDays(-100), 103, 112);
+        var chunk = new MatchArchiveChunk { Id = Guid.NewGuid(), Patch = "archive-old", RelativePath = "archive-old/pressure",
+            FrozenMatches = 9, CreatedAtUtc = now, VerifiedAtUtc = now };
+        db.MatchArchiveChunks.Add(chunk);
+        for (var i = 0; i < 9; i++)
+        {
+            var match = await SeedCompetitiveAsync(now.AddDays(-90 + i), 103, 112);
+            db.MatchArchiveEntries.Add(new MatchArchiveEntry { ChunkId = chunk.Id, MatchId = match.Id, Chunk = chunk });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        async Task Check(int expected)
+        {
+            await historical.RunAsync(AnalyticsProjectionMode.Backfill, default);
+            var result = await coaching.RefreshAsync(AnalyticsProjectionMode.Backfill, default);
+            result.PressureDeferred.Should().BeTrue();
+            result.Benchmarks.Should().Be(0);
+            (await db.Set<HistoricalMatchManifest>().CountAsync()).Should().Be(expected);
+            (await db.Set<CoachingMatchMaterialization>().CountAsync()).Should().Be(expected);
+            (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == other.Id)).Should().BeFalse();
+            (await db.Set<CoachingMatchMaterialization>().AnyAsync(m => m.MatchId == other.Id)).Should().BeFalse();
+        }
+        gate.IncrementalOnly = true;
+        await Check(0);
+        await db.MatchArchiveChunks.Where(c => c.Id == chunk.Id).ExecuteUpdateAsync(s =>
+            s.SetProperty(c => c.CreatedAtUtc, now.AddDays(-2)));
+        gate.IncrementalOnly = false;
+        await Check(0);
+        gate.IncrementalOnly = true;
+        await Check(8);
+        await Check(9);
+        (await db.MatchArchiveEntries.CountAsync()).Should().Be(9);
+    }
+
     private sealed class HistoricalPressureTestGate : IAnalyticsPressureGate
     {
         public bool Allowed { get; set; }
-        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) => ValueTask.FromResult(Allowed);
+        public bool IncrementalOnly { get; set; }
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Allowed || IncrementalOnly && mode == AnalyticsProjectionMode.Incremental);
     }
 
     private Task<HistoricalArchiveImport> ImportAsync(MatchArchiveChunk chunk) => db.Set<HistoricalArchiveImport>().AsNoTracking()

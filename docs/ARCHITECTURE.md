@@ -494,6 +494,10 @@ also verify that the unique exported match IDs contain every pending ID. A misma
 deletion and leaves the source intact. Timeline workers skip excluded and unsuccessful raw
 matches, including work already in the queue. Outstanding Build Lab captures drain locally
 when publication is off or ClickHouse is unavailable. The archiver still waits for capture.
+When soft pressure blocks ordinary backfill and a verified chunk has been frozen for
+more than 24 hours, each historical and coaching backfill job can repair one frozen
+page of up to eight matches under the incremental pressure limits. The jobs retain
+their storage gate and time limits. Only the archive worker can authorize pruning.
 Verified files are never replaced after partial pruning. The active/retained patch is rechecked
 inside each small prune transaction, serialized with patch promotion. Source deletion and removal
 of frozen IDs commit together. `_DONE` is written only when the complete cohort has been pruned.

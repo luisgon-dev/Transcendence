@@ -311,17 +311,27 @@ not expose a database port, create another always-on service, or need new creden
 installation must permit that local backup connection. Only default tablespaces are currently
 supported; another layout fails preflight rather than producing an incomplete backup.
 
-`backup-native-full` explicitly enables `summarize_wal` and retains fourteen days of WAL summaries
-with a PostgreSQL reload. An incremental never silently falls back to a full scan if a parent,
+`backup-native-full` enables `summarize_wal` and sets a minimum of fourteen days of WAL summary
+retention on reload. Longer and unlimited retention settings are preserved.
+An incremental never silently falls back to a full scan if a parent,
 summary range, compatible image or checksum setting is unavailable. Take an explicit new full
 baseline after a PostgreSQL image/checksum change or a gap longer than summary retention.
 
 Defaults limit the temporary client to one CPU/512 MiB, full reads to 16 MiB/s and changed-block
-reads to 4 MiB/s. Replication backends belonging to that run receive idle I/O priority; their
-unique application name scopes cancellation and priority changes. Native units also use nice 19,
-idle I/O, a one-CPU quota and 1 GiB memory for the controller/restic work. Backup deadlines and disk
-headroom guards remain enforced. These are ceilings, not promised completion times; foreground
-activity can make low-priority backups take longer.
+reads to 4 MiB/s. The backup client, its run-specific replication backends and the
+native backup and PostgreSQL report units use best-effort I/O priority 7 to make
+progress on busy disks. The controller and restic retain nice 19, a one-CPU quota
+and 1 GiB memory. The backup deadlines and free-space checks still apply.
+
+Check `pg_stat_progress_basebackup` against the configured rate and deadline.
+For example, 144 GB takes at least 9.5 hours at 4 MiB/s. Set
+`TRN_BACKUP_INCREMENTAL_RATE_KIB` and `TRN_BACKUP_INCREMENTAL_TIMEOUT_SECONDS`
+for the expected changed blocks. Allow extra time in the service timeout for
+verification and encrypted upload. A WAL retention buffer needs separate free
+space on the database volume. Check both WAL segment availability and continuous
+summary coverage from the parent manifest before retrying a failed incremental.
+After promotion, update the installed backup and performance report units from the
+signed bundle and reload systemd. Preserve host-specific overrides.
 
 Each backup validates data-file checksums with `pg_verifybackup`, validates the included WAL with
 `pg_waldump`, uploads encrypted artifacts, checks restic, and reads back the manifest. Only then is

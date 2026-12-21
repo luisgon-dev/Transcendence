@@ -18,6 +18,8 @@ import tempfile
 import time
 
 TAG = "transcendence-postgres-native"
+# Idle-class reads can starve indefinitely on a busy HDD. Keep the lowest best-effort priority.
+LOW_IO = ["ionice", "-c", "2", "-n", "7"]
 METADATA = "native-backup.json"
 SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
 LSN = re.compile(r"[0-9A-F]+/[0-9A-F]+")
@@ -134,8 +136,10 @@ class NativeBackups:
                          input=("SET statement_timeout='10s';\n" + query + "\n").encode()).decode().strip()
 
     def prepare_source(self):
-        self.sql("ALTER SYSTEM SET summarize_wal = on;\n"
-                 "ALTER SYSTEM SET wal_summary_keep_time = '14d';\nSELECT pg_reload_conf();")
+        minutes = int(self.sql("SELECT setting FROM pg_settings WHERE name='wal_summary_keep_time';"))
+        if 0 < minutes < 14 * 1440:
+            self.sql("ALTER SYSTEM SET wal_summary_keep_time = '14d';")
+        self.sql("ALTER SYSTEM SET summarize_wal = on;\nSELECT pg_reload_conf();")
         for _ in range(10):
             if self.sql("SHOW summarize_wal;") == "on":
                 return
@@ -264,7 +268,7 @@ class NativeBackups:
                    "--mount", f"type=bind,src={directory},dst={directory}"]
         if name:
             command += ["--name", name, "--env", "PGAPPNAME=" + name]
-        return command + [image, "ionice", "-c", "3"] + arguments
+        return command + [image, *LOW_IO] + arguments
 
     def active_walsenders(self, application):
         if not re.fullmatch(r"trn-native-backup-[0-9a-f]{12}", application):
@@ -273,11 +277,11 @@ class NativeBackups:
                           f"AND application_name='{application}';")
         return {int(line) for line in output.splitlines() if line.isdecimal()}
 
-    def idle_backends(self, application, seen):
+    def lower_backup_priority(self, application, seen):
         for pid in self.active_walsenders(application) - seen:
             try:
                 self.call(["docker", "exec", "--user", "postgres", self.container,
-                           "ionice", "-c", "3", "-p", str(pid)])
+                           *LOW_IO, "-p", str(pid)])
             except RuntimeError:
                 if pid in self.active_walsenders(application):
                     raise
@@ -431,7 +435,7 @@ class NativeBackups:
                             while process.poll() is None:
                                 if time.monotonic() >= deadline or shutil.disk_usage(self.state).free < self.reserve:
                                     raise RuntimeError("Native backup stopped to preserve headroom or meet its deadline")
-                                self.idle_backends(application, seen)
+                                self.lower_backup_priority(application, seen)
                                 time.sleep(2)
                             if process.returncode:
                                 (self.state / "last-command.log").write_bytes((directory / "client.log").read_bytes()[-65536:])

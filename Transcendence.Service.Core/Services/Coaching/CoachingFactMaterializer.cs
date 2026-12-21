@@ -57,13 +57,14 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         var priorityTicketsCompleted = 0;
         var discoveryPages = 0;
         var pressureDeferred = false;
+        var frozenOnly = false;
         var storageDeferred = false;
         void DeferStorage() { storageDeferred = true; db.ChangeTracker.Clear(); }
         db.Database.SetCommandTimeout(Math.Clamp(policy.CommandTimeoutSeconds, 5, 120));
         async Task<bool> WithinBudgetAsync(double timeFraction)
         {
             if (storageDeferred || run.Elapsed.TotalSeconds >= maxRunSeconds * timeFraction) return false;
-            if (pressure is not null && !await pressure.CanContinueAsync(mode, ct))
+            if (pressure is not null && !await pressure.CanContinueAsync(frozenOnly ? AnalyticsProjectionMode.Incremental : mode, ct))
             {
                 pressureDeferred = true;
                 return false;
@@ -74,6 +75,17 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         Task<bool> WithinPriorityBudgetAsync() => WithinBudgetAsync(.4);
         try
         {
+            if (!incremental && pressure is not null && !await pressure.CanContinueAsync(mode, ct))
+            {
+                pressureDeferred = true;
+                if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct) ||
+                    !await MatchArchiveRetention.HasOverdueChunkAsync(db, ct))
+                    return new(0, 0, 0, PressureDeferred: true);
+                frozenOnly = true;
+                maximumMatches = Math.Min(maximumMatches, SourceSliceSize);
+                maximumPages = 1;
+                maximumScopes = 0;
+            }
             if (incremental && await WithinPriorityBudgetAsync())
             {
                 var priority = await MaterializePriorityAsync(Math.Min(Math.Clamp(policy.IncrementalPriorityMatchesPerRun, 0, 500),
@@ -85,7 +97,7 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
                 priorityTicketsCompleted += priority.TicketsCompleted;
             }
             var sourceUpperBound = DateTime.UtcNow.AddSeconds(-Math.Clamp(policy.IncrementalVisibilityLagSeconds, 0, 300));
-            var discoveryOrder = matched < maximumMatches && await WithinFactBudgetAsync()
+            var discoveryOrder = frozenOnly ? new Queue<string>([FrozenScope]) : matched < maximumMatches && await WithinFactBudgetAsync()
                 ? await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-discovery", token => incremental
                     ? IncrementalDiscoveryOrderAsync(token) : BackfillDiscoveryOrderAsync(token), ct)
                 : new Queue<string>();
@@ -113,7 +125,7 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
                     continue;
                 }
                 var page = await StorageMaintenanceSlices.RunAsync(storageGate, "coaching-discovery", token =>
-                    LoadBackfillPageAsync(scope, Math.Min(batchSize, maximumMatches - matched), token), ct);
+                    LoadBackfillPageAsync(scope, Math.Min(batchSize, maximumMatches - matched), token, frozenOnly), ct);
                 discoveryPages++;
                 var progress = await MaterializeSlicesAsync(page.Candidates, WithinFactBudgetAsync, DeferStorage, ct);
                 factsWritten += progress.Facts;
@@ -253,10 +265,10 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
         return new Queue<string>(scopes.OrderBy(scope => visits.GetValueOrDefault(scope) ?? DateTime.MinValue));
     }
 
-    private async Task<DiscoveryPage> LoadBackfillPageAsync(string scope, int take, CancellationToken ct)
+    private async Task<DiscoveryPage> LoadBackfillPageAsync(string scope, int take, CancellationToken ct, bool frozenOnly)
     {
         var cursor = await db.Set<CoachingScanCursor>().AsNoTracking().SingleOrDefaultAsync(x => x.Scope == scope, ct);
-        var pageSize = Math.Clamp(options.Value.DiscoveryPageSize, take, 5_000);
+        var pageSize = Math.Clamp(options.Value.DiscoveryPageSize, take, frozenOnly ? 2 * SourceSliceSize : 5_000);
         if (scope == FrozenScope) return await LoadFrozenPageAsync(cursor?.LastMatchId, take, pageSize, ct);
         var patch = scope.StartsWith(PatchScopePrefix, StringComparison.Ordinal) ? scope[PatchScopePrefix.Length..] : null;
         var query = patch is not null

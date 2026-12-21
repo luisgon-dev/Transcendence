@@ -135,6 +135,13 @@ class ContractTests(ReleaseFixture):
         unit = 'scripts/ops/transcendence-release.service'
         self.assertIn(unit, manifest['files'])
         self.assertIn('TimeoutStartSec=3h', (self.bundle / unit).read_text().splitlines())
+        self.assertIn('scripts/ops/postgres-performance-report.sh', manifest['files'])
+        for name in ('backup', 'backup-full', 'postgres-performance-report'):
+            unit = f'scripts/ops/transcendence-{name}.service'
+            self.assertIn(unit, manifest['files'])
+            lines = (self.bundle / unit).read_text().splitlines()
+            self.assertIn('IOSchedulingClass=best-effort', lines)
+            self.assertIn('IOSchedulingPriority=7', lines)
         (self.bundle / 'compose.yml').write_text('changed configuration')
         with self.assertRaisesRegex(ValueError, 'checksum'):
             deploy.load_manifest(self.bundle)

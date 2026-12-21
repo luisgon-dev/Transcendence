@@ -102,6 +102,10 @@ Backend diagnostics must return HTTP 200 and `ok: true` in the response body.
 
 Application failures preserve bounded private diagnostics before rolling back the
 whole application to its captured configuration. Database changes are retained.
+Interrupted replacement releases recover the previous application directly. Only blue-green
+releases restore the saved traffic file. Older replacement recovery records may still contain
+a traffic path, which the recovery handler ignores.
+
 **Migrations must support both the previous and new application versions**:
 expand first, migrate data separately, remove obsolete schema in a later release
 after rollback support expires. Destructive/hot-table migrations require a
@@ -589,3 +593,43 @@ The signed stack reapplies its idempotent ClickHouse schema to existing volumes 
 `BUILD_LAB_CAPTURE_MATCH_FACTS` enables revisioned capture. `BUILD_LAB_SERVE_MATCH_FACTS` permits verified patches to switch readers.
 The worker and API must share the serving setting. With serving disabled, the journal remains the read and write path.
 Use the existing signed rollback mechanism to return to the journal-aware release. Retain the PostgreSQL fact payloads and both ClickHouse and journal volumes across rollback.
+
+## One-time retirement of stale live checks and superseded runs
+
+Use this only for an existing backlog on the PostgreSQL Hangfire store. The updated worker
+expires stale live checks before polling Riot. No periodic cleanup command is required.
+Keep the three SQL files and Python runner together. On the Docker host, set `MAINTENANCE` to the
+worker's actual maintenance volume path containing both `run.lock` and `exclusive.lock`.
+Preview one page first. The default container is `transcendence-postgres`.
+
+```sh
+python3 scripts/ops/retire-stale-jobs.py --maintenance "$MAINTENANCE" --size 25
+```
+
+With approval for live queue changes, add `--apply`. Each transaction scans at most
+`--size` unfetched queue rows (maximum 5,000). It locks the queue row, job and owning
+operation, skips contention, and verifies the affected counts before commit. Only unstarted,
+unambiguously owned live checks older than 15 minutes qualify. The operation ends with
+`probe_expired`. Its Hangfire deletion record expires after one day. This leaves player
+refreshes, active and previously attempted checks, recurring IDs, snapshots and archives intact.
+
+Use `--pending` to preview one page of undispatched live checks. With `--pending --apply`
+the runner takes both dispatch and execution locks and works from the oldest pending
+requests on every page. Recheck the Hangfire queue from zero afterward. Duplicate
+deliveries are eligible only after the owning operation has expired and the stored
+lock handle matches the job. A second pass can therefore retire duplicates skipped
+while the owning job was still queued.
+
+With separate approval, `--superseded` targets repeated runs of the eight stateless
+maintenance and analytics schedules marked `SkipSuperseded`. Preview before adding
+`--apply`. The runner checks the schedule ID, method, arguments, queue, and newer
+unfetched replacement identified by `LastJobId`. It leaves the replacement in place
+and skips manual jobs, previously started runs, regional work and all other schedules.
+The schedule definitions stay active. Deleted jobs retain a one-day audit record.
+
+Use `--batches` for a bounded run, `--delay` for pacing in seconds and `--after` with a
+reported committed queue ID to resume. If the storage gate is closed, wait for it to reopen.
+A timeout rolls back the current batch. Reduce the size and repeat from the last printed
+cursor. Rechecking from zero is safe and catches skipped locks. A dry run shows candidates
+before lock checks. Verify the remaining candidates, worker heartbeat and storage pressure.
+Never install this script as a timer or purge a whole queue.

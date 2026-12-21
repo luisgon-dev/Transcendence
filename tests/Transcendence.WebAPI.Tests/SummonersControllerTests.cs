@@ -118,6 +118,59 @@ public class SummonersControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task Analytics_lock_without_operation_returns_retryable_busy_after_rechecking()
+    {
+        var locks = new Mock<IRefreshLockRepository>();
+        locks.Setup(x => x.GetAsync(It.IsAny<string>(), default))
+            .ReturnsAsync(new Data.Models.Service.RefreshLock { Key = "analytics", OwnerToken = Guid.NewGuid() });
+        var tracker = new Mock<IBackgroundOperationTracker>();
+        tracker.Setup(x => x.JoinAsync(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<OperationOwner>(), default))
+            .ThrowsAsync(new OperationBusyException());
+        var controller = BuildController(refreshLockRepository: locks.Object, tracker: tracker.Object);
+        var action = () => controller.RefreshByRiotId("na1", "Name", "Tag", default);
+        var failure = await action.Should().ThrowAsync<OperationBusyException>();
+        locks.Verify(x => x.TryAcquireOwnedAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), default), Times.Exactly(2));
+        var handler = new Transcendence.WebAPI.Errors.ApiExceptionHandler(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Transcendence.WebAPI.Errors.ApiExceptionHandler>.Instance,
+            Mock.Of<IProblemDetailsService>());
+        await handler.TryHandleAsync(controller.HttpContext, failure.Which, default);
+        controller.Response.StatusCode.Should().Be(429);
+        controller.Response.Headers.RetryAfter.ToString().Should().Be("5");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancelled_enqueue_releases_each_owned_lease_with_an_independent_token(bool failPriority)
+    {
+        var locks = new Mock<IRefreshLockRepository>();
+        using var cancellation = new CancellationTokenSource();
+        var main = Guid.NewGuid();
+        var priority = Guid.NewGuid();
+        var attempt = 0;
+        locks.Setup(x => x.TryAcquireOwnedAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), cancellation.Token))
+            .Returns(() =>
+            {
+                if (++attempt == 1) return Task.FromResult<Guid?>(main);
+                cancellation.Cancel();
+                return failPriority ? Task.FromCanceled<Guid?>(cancellation.Token) : Task.FromResult<Guid?>(priority);
+            });
+        locks.Setup(x => x.ReleaseOwnedAsync(It.IsAny<string>(), main, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("release failure"));
+        var tracker = new Mock<IBackgroundOperationTracker>();
+        tracker.Setup(x => x.CreateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<OperationResource>(),
+            It.IsAny<Guid>(), It.IsAny<OperationOwner>(), It.IsAny<OperationDispatch>(), cancellation.Token))
+            .ThrowsAsync(new OperationCanceledException());
+        var action = () => BuildController(refreshLockRepository: locks.Object, tracker: tracker.Object)
+            .RefreshByRiotId("na1", "Name", "Tag", cancellation.Token);
+        await action.Should().ThrowAsync<OperationCanceledException>();
+        locks.Verify(x => x.ReleaseOwnedAsync(It.IsAny<string>(), main,
+            It.Is<CancellationToken>(t => !t.IsCancellationRequested)), Times.Once);
+        locks.Verify(x => x.ReleaseOwnedAsync(It.IsAny<string>(), priority,
+            It.Is<CancellationToken>(t => !t.IsCancellationRequested)), failPriority ? Times.Never() : Times.Once());
+    }
+
+    [Fact]
     public async Task RefreshByRiotId_WhenLockHeld_ReturnsOwnedOperationWithoutEnqueueing()
     {
         var refreshLockRepository = new Mock<IRefreshLockRepository>();
@@ -251,7 +304,8 @@ public class SummonersControllerTests : IDisposable
         IBackgroundJobClient? backgroundJobClient = null,
         ISummonerStatsService? statsService = null,
         IMultiSearchService? multiSearchService = null,
-        IRefreshLockLifecycleTelemetry? refreshLockTelemetry = null)
+        IRefreshLockLifecycleTelemetry? refreshLockTelemetry = null,
+        IBackgroundOperationTracker? tracker = null)
     {
         var effectiveSummonerRepository = summonerRepository ?? Mock.Of<ISummonerRepository>();
         var effectiveRefreshLockRepository = refreshLockRepository ?? Mock.Of<IRefreshLockRepository>();
@@ -264,7 +318,7 @@ public class SummonersControllerTests : IDisposable
                 cacheProvider.GetRequiredService<HybridCache>()),
             new SummonerRefreshCoordinator(
                 effectiveRefreshLockRepository,
-                NewTracker(),
+                tracker ?? NewTracker(),
                 NewDispatcher(effectiveBackgroundJobClient),
                 refreshLockTelemetry ?? Mock.Of<IRefreshLockLifecycleTelemetry>(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SummonerRefreshCoordinator>.Instance),

@@ -51,30 +51,36 @@ public sealed class SummonerRefreshCoordinator(
                 seconds,
                 traceId);
 
-            if (existing?.OwnerToken is not { } token)
-                throw new InvalidOperationException("Refresh lease changed; retry the request.");
-            var joined = await operations.JoinAsync(key, token, owner, ct);
-            return RefreshEnqueueOutcome.InProgress(joined.OperationId);
+            if (existing?.OwnerToken is { } token)
+            {
+                try
+                {
+                    var joined = await operations.JoinAsync(key, token, owner, ct);
+                    return RefreshEnqueueOutcome.InProgress(joined.OperationId);
+                }
+                catch (OperationBusyException)
+                {
+                    // Analytics owns the same lease without publishing a user operation.
+                }
+            }
+            keyToken = await refreshLockRepository.TryAcquireOwnedAsync(key, RefreshLockTtl, ct);
+            if (keyToken is null) throw new OperationBusyException();
         }
 
         EmitTelemetry(() => lockTelemetry.RecordLifecycleOutcome(key, "acquired", telemetrySource));
-
-        var priorityToken = await refreshLockRepository.TryAcquireOwnedAsync(priorityKey, RefreshLockTtl, ct);
-        if (priorityToken is null)
-        {
-            EmitTelemetry(() =>
-            {
-                lockTelemetry.RecordLifecycleOutcome(priorityKey, "contention", telemetrySource);
-                lockTelemetry.RecordContentionWaitHint(
-                    priorityKey,
-                    (int)RefreshLockTtl.TotalSeconds,
-                    telemetrySource);
-            });
-        }
-
-        TrackedOperation? tracked = null;
+        Guid? priorityToken = null;
+        TrackedOperation tracked;
         try
         {
+            priorityToken = await refreshLockRepository.TryAcquireOwnedAsync(priorityKey, RefreshLockTtl, ct);
+            if (priorityToken is null)
+            {
+                EmitTelemetry(() =>
+                {
+                    lockTelemetry.RecordLifecycleOutcome(priorityKey, "contention", telemetrySource);
+                    lockTelemetry.RecordContentionWaitHint(priorityKey, (int)RefreshLockTtl.TotalSeconds, telemetrySource);
+                });
+            }
             var priorityHandle = priorityToken.HasValue
                 ? RefreshLockKeys.BuildOwnedHandle(priorityKey, priorityToken.Value)
                 : null;
@@ -84,14 +90,9 @@ public sealed class SummonerRefreshCoordinator(
         }
         catch (Exception ex)
         {
-            if (tracked is not null)
-            {
-                using var failureTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await operations.FailAsync(tracked.ExecutionId, "enqueue_failed", failureTimeout.Token);
-            }
-            await refreshLockRepository.ReleaseOwnedAsync(key, keyToken.Value, ct);
-            if (priorityToken is not null)
-                await refreshLockRepository.ReleaseOwnedAsync(priorityKey, priorityToken.Value, ct);
+            await ReleaseAfterFailureAsync(key, keyToken.Value);
+            if (priorityToken is { } priority)
+                await ReleaseAfterFailureAsync(priorityKey, priority);
 
             logger.LogError(
                 ex,
@@ -118,6 +119,13 @@ public sealed class SummonerRefreshCoordinator(
             traceId);
 
         return RefreshEnqueueOutcome.Queued(tracked.OperationId);
+    }
+
+    private async Task ReleaseAfterFailureAsync(string key, Guid token)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try { await refreshLockRepository.ReleaseOwnedAsync(key, token, timeout.Token); }
+        catch (Exception ex) { logger.LogWarning(ex, "Failed to release refresh lock {Key} after enqueue failure.", key); }
     }
 
     public async Task<RefreshProgress?> GetProgressAsync(

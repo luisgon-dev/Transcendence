@@ -47,6 +47,7 @@ public class SummonerMaintenanceJob(
 
     [Queue(HangfireQueues.RefreshLow)]
     [DisableConcurrentExecution(timeoutInSeconds: 10 * 60)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct = default)
     {
         // Self-pacing: one fast heartbeat cron fires this dispatcher; the pacing slot decides whether

@@ -231,6 +231,13 @@ public sealed class MatchArchiveRetention(
                 chunk.VerifiedAtUtc = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
             }
+            await HistoricalArchiveReplay.ReadVerifiedManifestAsync(directory, chunk, 500, ct);
+            if (chunk.LegacySource)
+            {
+                var pending = await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id)
+                    .Select(x => x.MatchId).Take(501).ToListAsync(ct);
+                await HistoricalArchiveReplay.VerifyLegacyMembersAsync(directory, manifest, pending, ct);
+            }
             // Verify every cascade member before EACH prune window; a stale/corrupt NAS is never authority to delete.
             if (!tables.Select(x => x.Name).ToHashSet().SetEquals(manifest.Rows.Keys))
                 throw new InvalidDataException("Verified archive no longer covers the complete match cascade");
@@ -470,19 +477,18 @@ public sealed class MatchArchiveRetention(
         if (ids.Count > frozen || ids.Count > 500) throw new InvalidDataException("Legacy frozen count does not match its checkpoint");
         var chunk = new MatchArchiveChunk
         {
-            Id = Guid.NewGuid(), Patch = lines[0], RelativePath = relative, FrozenMatches = frozen,
+            Id = Guid.NewGuid(), Patch = lines[0], RelativePath = relative, FrozenMatches = frozen, ManifestJson = "",
             PrunedMatches = frozen - ids.Count, CreatedAtUtc = DateTime.UtcNow, LegacySource = true
         };
         if (lines[3] == "1")
         {
-            var manifestPath = Path.Combine(directory, "_manifest.json");
-            chunk.ManifestJson = await File.ReadAllTextAsync(manifestPath, ct);
-            var manifest = JsonSerializer.Deserialize<ArchiveManifest>(chunk.ManifestJson, MatchArchiveFiles.Json)
-                ?? throw new InvalidDataException("Missing verified legacy manifest");
+            var (manifest, text) = await HistoricalArchiveReplay.ReadVerifiedManifestAsync(directory, chunk, 500, ct);
+            chunk.ManifestJson = text;
             if (manifest.Patch != chunk.Patch || manifest.FrozenMatches != frozen ||
                 !MatchArchiveCatalog.Build(db.Model, chunk.Id).Select(x => x.Name).ToHashSet().SetEquals(manifest.Rows.Keys))
                 throw new InvalidDataException("Legacy manifest does not cover the current raw-match cascade");
-            foreach (var file in manifest.Rows)
+            await HistoricalArchiveReplay.VerifyLegacyMembersAsync(directory, manifest, ids, ct);
+            foreach (var file in manifest.Rows.Where(file => file.Key != "Matches"))
                 await MatchArchiveFiles.VerifyAsync(Path.Combine(directory, file.Key + ".csv.gz"), file.Value, ct);
             chunk.VerifiedAtUtc = DateTime.UtcNow;
         }

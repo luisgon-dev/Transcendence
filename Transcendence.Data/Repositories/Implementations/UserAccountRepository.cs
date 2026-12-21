@@ -92,18 +92,6 @@ public class UserAccountRepository(TranscendenceContext db) : IUserAccountReposi
         return tokens.Count;
     }
 
-    public Task<UserRefreshToken?> GetActiveRefreshTokenAsync(string tokenHash, CancellationToken ct = default)
-    {
-        var now = DateTime.UtcNow;
-        return db.Set<UserRefreshToken>()
-            .Include(x => x.UserAccount)
-            .ThenInclude(x => x.Roles)
-            .FirstOrDefaultAsync(x =>
-                x.TokenHash == tokenHash &&
-                x.RevokedAtUtc == null &&
-                x.ExpiresAtUtc > now, ct);
-    }
-
     public Task<UserRefreshToken?> GetRefreshTokenByHashAsync(string tokenHash, CancellationToken ct = default)
     {
         // Any state — revoked/expired included — so the refresh flow can distinguish "never existed"
@@ -115,11 +103,14 @@ public class UserAccountRepository(TranscendenceContext db) : IUserAccountReposi
             .FirstOrDefaultAsync(x => x.TokenHash == tokenHash, ct);
     }
 
-    public Task RevokeRefreshTokenAsync(UserRefreshToken token, string? replacedByTokenHash, CancellationToken ct = default)
+    public async Task WithLoginLockAsync(UserAccount account, Func<Task> apply, CancellationToken ct)
     {
-        token.RevokedAtUtc = DateTime.UtcNow;
-        token.ReplacedByTokenHash = replacedByTokenHash;
-        return Task.CompletedTask;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockAccountAsync(account.Id, ct);
+        await db.Entry(account).ReloadAsync(ct);
+        if (db.Entry(account).State == EntityState.Detached) return;
+        await apply();
+        await transaction.CommitAsync(ct);
     }
 
     public async Task<bool> TryRotateRefreshTokenAsync(string currentHash, UserRefreshToken replacement,

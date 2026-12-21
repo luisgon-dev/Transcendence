@@ -20,6 +20,7 @@ public sealed class RefreshProAnalyticsJob(
     ILogger<RefreshProAnalyticsJob> logger)
 {
     [Queue(HangfireQueues.AnalyticsWarm)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();

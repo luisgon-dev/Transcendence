@@ -23,7 +23,11 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
     IStorageMaintenanceSliceGate? storage = null)
 {
     private const int Version = HistoricalParticipantFact.CurrentSchemaVersion;
-    private const int MaxSelectedMatchesPerChunk = 500;
+    internal const int MaxSelectedMatchesPerChunk = 500;
+    internal const int MaxParticipantsPerMatch = 20;
+    internal const int MaxItemsPerMatch = 200;
+    internal const int MaxSnapshotsPerMatch = 1500;
+    internal const int MaxPurchasesPerMatch = 400;
     private int MaxChunk => Math.Clamp(options.Value.MaxArchiveChunkMatches, 1, 5000);
     public bool Enabled => archive.Value.Enabled && options.Value.ReplayVerifiedArchives;
 
@@ -89,7 +93,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
             logger.LogInformation("Historical archive {Chunk}: {Done}/{Eligible} analytical and {Coaching}/{Eligible} coaching matches materialized.", candidate.RelativePath, historicalPresent.Count, roster.Matches.Count, coachingPresent.Count, roster.Matches.Count);
             return imported;
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or FormatException or JsonException or OverflowException or MalformedLineException or ArgumentException or UnauthorizedAccessException)
+        catch (Exception error) when (IsArchiveError(error))
         {
             db.ChangeTracker.Clear();
             var failure = await imports.SingleOrDefaultAsync(i => i.SchemaVersion == Version && i.RelativePath == candidate.RelativePath, ct);
@@ -109,6 +113,10 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
         }
         finally { db.ChangeTracker.Clear(); }
     }
+
+    private static bool IsArchiveError(Exception error) =>
+        error is IOException or InvalidDataException or FormatException or JsonException or OverflowException
+            or MalformedLineException or ArgumentException or UnauthorizedAccessException;
 
     private sealed record ReplayStage(ArchiveRoster Roster, HashSet<Guid> HistoricalPresent, HashSet<Guid> CoachingPresent,
         HistoricalSourceMatch[] Pending, ArchiveProjection Payload);
@@ -156,23 +164,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
     {
         var directory = MatchArchiveFiles.Resolve(archive.Value.Directory, candidate.RelativePath);
         AssertRegularFile(Path.Combine(directory, "_DONE"));
-        var manifestPath = Path.Combine(directory, "_manifest.json");
-        AssertRegularFile(manifestPath);
-        if (new FileInfo(manifestPath).Length > 1_048_576) throw new InvalidDataException("Archive manifest exceeds the replay size bound.");
-        var manifestText = await File.ReadAllTextAsync(manifestPath, ct);
-        var manifest = JsonSerializer.Deserialize<ArchiveManifest>(manifestText, MatchArchiveFiles.Json)
-            ?? throw new InvalidDataException("Archive manifest is missing.");
-        if (manifest.Patch != candidate.Patch || manifest.FrozenMatches is < 1 || manifest.FrozenMatches > MaxChunk ||
-            (candidate.FrozenMatches > 0 && manifest.FrozenMatches != candidate.FrozenMatches) || manifest.Rows is null || manifest.Rows.Values.Any(row => row is null))
-            throw new InvalidDataException("Archive manifest patch/count is invalid or outside configured replay budget.");
-        if (candidate.ManifestJson != "")
-        {
-            var committed = JsonSerializer.Deserialize<ArchiveManifest>(candidate.ManifestJson, MatchArchiveFiles.Json);
-            if (committed is null || committed.Patch != manifest.Patch || committed.FrozenMatches != manifest.FrozenMatches ||
-                committed.Rows is null || committed.Rows.Count != manifest.Rows.Count ||
-                committed.Rows.Any(row => !manifest.Rows.TryGetValue(row.Key, out var value) || value != row.Value))
-                throw new InvalidDataException("NAS archive differs from its committed manifest.");
-        }
+        var (manifest, manifestText) = await ReadVerifiedManifestAsync(directory, candidate, MaxChunk, ct);
         var manifestHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifestText))).ToLowerInvariant();
         var ledger = await db.Set<HistoricalArchiveImport>().AsNoTracking().SingleOrDefaultAsync(i => i.SchemaVersion == Version && i.RelativePath == candidate.RelativePath, ct);
         if (ledger?.ManifestSha256 is { Length: > 0 } previousHash && previousHash != manifestHash)
@@ -200,7 +192,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
                 telemetry?.Columnar("converted");
                 logger.LogInformation("Historical archive {Chunk} published verified columnar projection.", source.RelativePath);
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or FormatException or JsonException or OverflowException or MalformedLineException or ArgumentException or UnauthorizedAccessException)
+            catch (Exception error) when (IsArchiveError(error))
             {
                 telemetry?.Columnar("conversion_failed");
                 logger.LogWarning(error, "Historical columnar conversion deferred for {Chunk}; verified raw remains canonical.", source.RelativePath);
@@ -228,23 +220,11 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
             cursor = cursor with { InFlightAttempts = cursor.InFlightAttempts + 1, ResumeAtUtc = null };
             await columnar.WriteCursorAsync(archive.Value.Directory, cursor, ct);
             var managed = await db.MatchArchiveChunks.AsNoTracking().SingleOrDefaultAsync(c => c.RelativePath == inFlight, ct);
-            var retry = managed is { CompletedAtUtc: not null, VerifiedAtUtc: not null } ? managed : managed is null &&
-                await db.Set<HistoricalArchiveImport>().AsNoTracking().AnyAsync(i => i.SchemaVersion == Version && i.RelativePath == inFlight, ct)
-                ? new MatchArchiveChunk { Id = inFlightId, RelativePath = inFlight, Patch = inFlight.Split('/')[0], ManifestJson = "", LegacySource = true }
-                : null;
-            if (retry is not null)
-            {
-                try
-                {
-                    var source = await VerifiedSourceAsync(retry, ct);
-                    if (!await columnar.IsCurrentAsync(source, ct)) return source;
-                }
-                catch (Exception error) when (error is IOException or InvalidDataException or FormatException or JsonException or OverflowException or ArgumentException or UnauthorizedAccessException)
-                {
-                    telemetry?.Columnar("conversion_failed");
-                    logger.LogWarning(error, "Historical in-flight columnar source {Chunk} is invalid; proceeding with other work.", inFlight);
-                }
-            }
+            var retry = managed is { CompletedAtUtc: not null, VerifiedAtUtc: not null } ? managed : null;
+            if (managed is null && await db.Set<HistoricalArchiveImport>().AsNoTracking()
+                .AnyAsync(i => i.SchemaVersion == Version && i.RelativePath == inFlight, ct))
+                retry = LegacyChunk(inFlightId, inFlight);
+            if (retry is not null && await PendingSourceAsync(retry, isRetry: true) is { } pending) return pending;
         }
         if (cursor.InFlightRelativePath is not null)
         {
@@ -270,23 +250,30 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
             if (exhausted.Count == 3) cursor = cursor with { ResumeAtUtc = DateTime.UtcNow.AddHours(1) };
             await columnar.WriteCursorAsync(archive.Value.Directory, cursor, ct);
             if (candidate is null || !examined.Add(candidate.RelativePath)) continue;
-            try
-            {
-                var source = await VerifiedSourceAsync(candidate, ct);
-                if (!await columnar.IsCurrentAsync(source, ct))
-                {
-                    cursor = cursor with { InFlightRelativePath = candidate.RelativePath, InFlightChunkId = candidate.Id, InFlightAttempts = 1, ResumeAtUtc = null };
-                    await columnar.WriteCursorAsync(archive.Value.Directory, cursor, ct);
-                    return source;
-                }
-            }
-            catch (Exception error) when (error is IOException or InvalidDataException or FormatException or JsonException or OverflowException or MalformedLineException or ArgumentException or UnauthorizedAccessException)
-            {
-                telemetry?.Columnar("conversion_failed");
-                logger.LogWarning(error, "Historical columnar source {Chunk} is invalid; no derived data was published.", candidate.RelativePath);
-            }
+            if (await PendingSourceAsync(candidate, isRetry: false) is { } source) return source;
         }
         return null;
+
+        async Task<HistoricalColumnarSource?> PendingSourceAsync(MatchArchiveChunk chunk, bool isRetry)
+        {
+            try
+            {
+                var source = await VerifiedSourceAsync(chunk, ct);
+                if (await columnar.IsCurrentAsync(source, ct)) return null;
+                if (!isRetry)
+                {
+                    cursor = cursor with { InFlightRelativePath = chunk.RelativePath, InFlightChunkId = chunk.Id, InFlightAttempts = 1 };
+                    await columnar.WriteCursorAsync(archive.Value.Directory, cursor, ct);
+                }
+                return source;
+            }
+            catch (Exception error) when (IsArchiveError(error))
+            {
+                telemetry?.Columnar("conversion_failed");
+                logger.LogWarning(error, "Historical columnar source {Chunk} is invalid; no derived data was published.", chunk.RelativePath);
+                return null;
+            }
+        }
     }
 
     private async Task<(MatchArchiveChunk? Chunk, Guid? Key)> ColumnarCandidateAsync(HistoricalColumnarScanCursor cursor, int stream, CancellationToken ct)
@@ -315,9 +302,13 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
         var entry = await imports.OrderBy(i => i.ArchiveChunkId).FirstOrDefaultAsync(ct);
         if (entry is null) return (null, null);
         var existing = await db.MatchArchiveChunks.AsNoTracking().SingleOrDefaultAsync(c => c.RelativePath == entry.RelativePath, ct);
-        return (existing ?? new MatchArchiveChunk { Id = entry.ArchiveChunkId, RelativePath = entry.RelativePath,
-            Patch = entry.RelativePath.Split('/')[0], ManifestJson = "", LegacySource = true }, entry.ArchiveChunkId);
+        return (existing ?? LegacyChunk(entry.ArchiveChunkId, entry.RelativePath), entry.ArchiveChunkId);
     }
+
+    private static MatchArchiveChunk LegacyChunk(Guid id, string relativePath) => new()
+    {
+        Id = id, Patch = relativePath.Split('/')[0], RelativePath = relativePath, ManifestJson = "", LegacySource = true
+    };
 
     internal async Task<HashSet<Guid>> VerifiedHistoricalIdsAsync(IReadOnlyCollection<HistoricalSourceMatch> matches, CancellationToken ct)
     {
@@ -374,11 +365,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
         }
         if (known is null) return null;
         var existing = await db.MatchArchiveChunks.AsNoTracking().SingleOrDefaultAsync(c => c.RelativePath == known.RelativePath, ct);
-        return new ReplayCandidate(existing ?? new MatchArchiveChunk
-        {
-            Id = known.ArchiveChunkId, Patch = known.RelativePath.Split('/')[0], RelativePath = known.RelativePath,
-            ManifestJson = "", LegacySource = true
-        }, Known: true);
+        return new ReplayCandidate(existing ?? LegacyChunk(known.ArchiveChunkId, known.RelativePath), Known: true);
     }
 
     private async Task RecordAttemptAsync(ReplayCandidate selection, DateTime now, CancellationToken ct)
@@ -451,11 +438,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
                 var already = await db.Set<HistoricalArchiveImport>().AsNoTracking().AnyAsync(i => i.SchemaVersion == Version && i.RelativePath == relative, ct);
                 var managed = await db.MatchArchiveChunks.AsNoTracking().AnyAsync(c => c.RelativePath == relative, ct);
                 if (!already && !managed && File.Exists(Path.Combine(directory, "_DONE")))
-                    return new MatchArchiveChunk
-                    {
-                        Id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("historical-legacy:" + relative)).AsSpan(0, 16)),
-                        Patch = patch, RelativePath = relative, ManifestJson = "", LegacySource = true
-                    };
+                    return LegacyChunk(new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("historical-legacy:" + relative)).AsSpan(0, 16)), relative);
                 if (++examined >= chunkPageSize)
                 {
                     await AdvanceCursorAsync(relative, ct);
@@ -524,7 +507,7 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
         }, ct);
         var ids = matches.Select(m => m.Id).ToHashSet();
         if (ids.Count != matches.Count) throw new InvalidDataException("Duplicate archived match IDs.");
-        await ReadTableAsync(directory, manifest, "MatchParticipants", size * 20L, row =>
+        await ReadTableAsync(directory, manifest, "MatchParticipants", (long)size * MaxParticipantsPerMatch, row =>
         {
             var matchId = row.Guid("MatchId"); if (!ids.Contains(matchId)) return;
             participants.Add(new(row.Guid("Id"), matchId, row.Guid("SummonerId"), row.Int("ParticipantId"), row.Int("TeamId"), row.Int("ChampionId"),
@@ -550,9 +533,6 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
     internal sealed record ArchiveProjection(IReadOnlyList<HistoricalSourceItem> Items, IReadOnlyList<HistoricalSourceAnchor> Anchors,
         IReadOnlyCollection<ArchivedCoachingFrame>? Frames, IReadOnlyCollection<ArchivedCoachingPurchase>? Purchases);
 
-    [Flags]
-    internal enum ProjectionTables { Items = 1, Timeline = 2, Purchases = 4, All = Items | Timeline | Purchases }
-
     internal static async Task<ArchiveProjection> ReadProjectionAsync(string directory, ArchiveManifest manifest, ArchiveRoster roster,
         HashSet<Guid> selectedIds, CancellationToken ct)
     {
@@ -560,47 +540,87 @@ public sealed class HistoricalArchiveReplay(TranscendenceContext db, IOptions<Hi
         var anchors = new List<HistoricalSourceAnchor>();
         var frames = new List<ArchivedCoachingFrame>();
         var purchases = new List<ArchivedCoachingPurchase>();
-        await StreamProjectionAsync(directory, manifest, roster, selectedIds, items.Add, anchors.Add, frames.Add, purchases.Add, ct);
-        return new(items, anchors, manifest.Rows.ContainsKey("MatchParticipantTimelineSnapshots") ? frames : null,
-            manifest.Rows.ContainsKey("MatchParticipantItemPurchases") ? purchases : null);
+        await StreamItemsAsync(directory, manifest, roster, selectedIds, (_, item) => items.Add(item), ct);
+        await StreamTimelineAsync(directory, manifest, selectedIds, anchors.Add, frames.Add, ct);
+        await StreamPurchasesAsync(directory, manifest, selectedIds, purchases.Add, ct);
+        return new(items, anchors, manifest.HasTimelineSource ? frames : null, manifest.HasPurchaseSource ? purchases : null);
     }
 
-    internal static async Task StreamProjectionAsync(string directory, ArchiveManifest manifest, ArchiveRoster roster,
-        HashSet<Guid> selectedIds, Action<HistoricalSourceItem> item, Action<HistoricalSourceAnchor> anchor,
-        Action<ArchivedCoachingFrame> frame, Action<ArchivedCoachingPurchase> purchase, CancellationToken ct,
-        ProjectionTables tables = ProjectionTables.All)
+    internal static Task StreamItemsAsync(string directory, ArchiveManifest manifest, ArchiveRoster roster,
+        HashSet<Guid> selectedIds, Action<Guid, HistoricalSourceItem> item, CancellationToken ct)
     {
-        var size = manifest.FrozenMatches;
-        var participantIds = roster.Participants.Where(p => selectedIds.Contains(p.MatchId)).Select(p => p.Id).ToHashSet();
-        if ((tables & ProjectionTables.Items) != 0)
-            await ReadTableAsync(directory, manifest, "MatchParticipantItems", size * 200L, row =>
-            {
-                var participantId = row.Guid("MatchParticipantId");
-                if (participantIds.Contains(participantId)) item(new(participantId, row.Int("ItemId")));
-            }, ct);
-        if ((tables & ProjectionTables.Timeline) != 0 && manifest.Rows.ContainsKey("MatchParticipantTimelineSnapshots"))
+        var matches = roster.Participants.Where(p => selectedIds.Contains(p.MatchId)).ToDictionary(p => p.Id, p => p.MatchId);
+        return ReadTableAsync(directory, manifest, "MatchParticipantItems", (long)manifest.FrozenMatches * MaxItemsPerMatch, row =>
         {
-            await ReadTableAsync(directory, manifest, "MatchParticipantTimelineSnapshots", size * 1500L, row =>
-            {
-                var matchId = row.Guid("MatchId");
-                if (!selectedIds.Contains(matchId) || !row.Has("FrameTimestampMs")) return;
-                if (row.Int("MinuteMark") == 15)
-                    anchor(new(matchId, row.Int("ParticipantId"), row.Int("Gold"), row.Int("Xp"), row.Int("Cs"), row.Int("FrameTimestampMs"), row.Optional("QualityFlags")));
-                if (row.Has("Level") && row.Int("FrameTimestampMs") >= 0)
-                    frame(new ArchivedCoachingFrame(matchId, row.Int("ParticipantId"), row.Int("FrameTimestampMs"), row.Int("Gold"),
-                        row.Int("Xp"), row.Int("Cs"), row.Int("Level")));
-            }, ct);
-        }
-        if ((tables & ProjectionTables.Purchases) != 0 && manifest.Rows.ContainsKey("MatchParticipantItemPurchases"))
+            var participantId = row.Guid("MatchParticipantId");
+            if (matches.TryGetValue(participantId, out var matchId))
+                item(matchId, new(participantId, row.Int("ItemId")));
+        }, ct);
+    }
+
+    internal static Task StreamTimelineAsync(string directory, ArchiveManifest manifest, HashSet<Guid> selectedIds,
+        Action<HistoricalSourceAnchor> anchor, Action<ArchivedCoachingFrame> frame, CancellationToken ct)
+    {
+        if (!manifest.HasTimelineSource) return Task.CompletedTask;
+        return ReadTableAsync(directory, manifest, "MatchParticipantTimelineSnapshots", (long)manifest.FrozenMatches * MaxSnapshotsPerMatch, row =>
         {
-            await ReadTableAsync(directory, manifest, "MatchParticipantItemPurchases", manifest.FrozenMatches * 400L, row =>
-            {
-                var id = row.Guid("MatchId");
-                if (!selectedIds.Contains(id)) return;
-                if (Enum.TryParse<BuildItemCategory>(row.Get("Category"), out var category) && Enum.IsDefined(category))
-                    purchase(new ArchivedCoachingPurchase(id, row.Int("ParticipantId"), row.Int("ItemId"), row.Int("TimestampMs"), category.ToString()));
-            }, ct);
+            var matchId = row.Guid("MatchId");
+            if (!selectedIds.Contains(matchId) || !row.Has("FrameTimestampMs")) return;
+            if (row.Int("MinuteMark") == 15)
+                anchor(new(matchId, row.Int("ParticipantId"), row.Int("Gold"), row.Int("Xp"), row.Int("Cs"), row.Int("FrameTimestampMs"), row.Optional("QualityFlags")));
+            if (row.Has("Level") && row.Int("FrameTimestampMs") >= 0)
+                frame(new(matchId, row.Int("ParticipantId"), row.Int("FrameTimestampMs"), row.Int("Gold"),
+                    row.Int("Xp"), row.Int("Cs"), row.Int("Level")));
+        }, ct);
+    }
+
+    internal static Task StreamPurchasesAsync(string directory, ArchiveManifest manifest, HashSet<Guid> selectedIds,
+        Action<ArchivedCoachingPurchase> purchase, CancellationToken ct)
+    {
+        if (!manifest.HasPurchaseSource) return Task.CompletedTask;
+        return ReadTableAsync(directory, manifest, "MatchParticipantItemPurchases", (long)manifest.FrozenMatches * MaxPurchasesPerMatch, row =>
+        {
+            var id = row.Guid("MatchId");
+            if (!selectedIds.Contains(id)) return;
+            if (Enum.TryParse<BuildItemCategory>(row.Get("Category"), out var category) && Enum.IsDefined(category))
+                purchase(new(id, row.Int("ParticipantId"), row.Int("ItemId"), row.Int("TimestampMs"), category.ToString()));
+        }, ct);
+    }
+
+    internal static async Task<(ArchiveManifest Manifest, string Text)> ReadVerifiedManifestAsync(
+        string directory, MatchArchiveChunk candidate, int maxChunk, CancellationToken ct)
+    {
+        var manifestPath = Path.Combine(directory, "_manifest.json");
+        AssertRegularFile(manifestPath);
+        if (new FileInfo(manifestPath).Length > 1_048_576) throw new InvalidDataException("Archive manifest exceeds the replay size bound.");
+        var manifestText = await File.ReadAllTextAsync(manifestPath, ct);
+        var manifest = JsonSerializer.Deserialize<ArchiveManifest>(manifestText, MatchArchiveFiles.Json)
+            ?? throw new InvalidDataException("Archive manifest is missing.");
+        if (manifest.Patch != candidate.Patch || manifest.FrozenMatches is < 1 || manifest.FrozenMatches > maxChunk ||
+            (candidate.FrozenMatches > 0 && manifest.FrozenMatches != candidate.FrozenMatches) || manifest.Rows is null || manifest.Rows.Values.Any(row => row is null))
+            throw new InvalidDataException("Archive manifest patch/count is invalid or outside configured replay budget.");
+        if (candidate.ManifestJson != "")
+        {
+            var committed = JsonSerializer.Deserialize<ArchiveManifest>(candidate.ManifestJson, MatchArchiveFiles.Json);
+            if (committed is null || committed.Patch != manifest.Patch || committed.FrozenMatches != manifest.FrozenMatches ||
+                committed.Rows is null || committed.Rows.Count != manifest.Rows.Count ||
+                committed.Rows.Any(row => !manifest.Rows.TryGetValue(row.Key, out var value) || value != row.Value))
+                throw new InvalidDataException("NAS archive differs from its committed manifest.");
         }
+        return (manifest, manifestText);
+    }
+
+    internal static async Task VerifyLegacyMembersAsync(string directory, ArchiveManifest manifest,
+        IReadOnlyCollection<Guid> pending, CancellationToken ct)
+    {
+        var archived = new HashSet<Guid>();
+        await ReadTableAsync(directory, manifest, "Matches", manifest.FrozenMatches, row =>
+        {
+            if (!archived.Add(row.Guid("Id")))
+                throw new InvalidDataException("Duplicate match ID in legacy archive.");
+        }, ct);
+        if (!archived.IsSupersetOf(pending))
+            throw new InvalidDataException("Pending match IDs are absent from the verified legacy archive.");
     }
 
     private static async Task ReadTableAsync(string directory, ArchiveManifest manifest, string table, long maxRows, Action<CsvRow> consume, CancellationToken ct)

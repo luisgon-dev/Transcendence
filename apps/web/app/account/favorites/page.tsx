@@ -3,7 +3,7 @@ import type { components } from "@transcendence/api-client";
 import { FavoriteListClient } from "@/components/FavoriteListClient";
 import { RiotAccountPanel } from "@/components/RiotAccountPanel";
 import { Toolbar } from "@/components/ui/Toolbar";
-import { getAccessTokenOrRefresh } from "@/lib/sessionToken";
+import { getRenderAccessToken } from "@/lib/sessionToken";
 import { getTrnClient } from "@/lib/trnClient";
 
 type FavoriteSummonerDto = components["schemas"]["FavoriteSummonerDto"];
@@ -15,7 +15,7 @@ type FavoritesLoadResult = {
 };
 
 async function loadFavorites(): Promise<FavoritesLoadResult> {
-  const token = await getAccessTokenOrRefresh();
+  const token = await getRenderAccessToken();
   if (!token.ok) {
     return {
       authenticated: false,

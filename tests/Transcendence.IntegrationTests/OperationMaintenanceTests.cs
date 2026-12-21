@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.Service;
+using Transcendence.Data.Models.LiveGame;
 using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.IntegrationTests;
@@ -10,6 +11,40 @@ namespace Transcendence.IntegrationTests;
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class OperationMaintenanceTests(PostgresIntegrationFixture fixture)
 {
+    [Fact]
+    public async Task Live_snapshots_page_past_inactive_players_and_preserve_region_heads_and_recent_rows()
+    {
+        await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString).Options);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var now = DateTime.UtcNow;
+        var puuid = Guid.NewGuid().ToString();
+        LiveGameSnapshot Snapshot(string region, int days) => new()
+        {
+            Id = Guid.NewGuid(), Puuid = puuid, PlatformRegion = region, State = "offline",
+            ObservedAtUtc = now.AddDays(-days), NextPollAtUtc = now.AddDays(-days)
+        };
+        var other = Snapshot("KR", 30);
+        var obsolete = Snapshot("NA1", 20);
+        var latest = Snapshot("NA1", 10);
+        var duplicate = Snapshot("NA1", 10);
+        var recent = Snapshot("EUW1", 2);
+        db.AddRange(other, obsolete, latest, duplicate, recent, Snapshot("EUW1", 1));
+        await db.SaveChangesAsync();
+        using var telemetry = new OperationTelemetry();
+        var maintenance = new OperationMaintenance(db, Options.Create(new OperationRetentionOptions { BatchSize = 1 }), telemetry);
+        (DateTime Due, Guid Id)? cursor = null;
+        for (var i = 0; i < 20; i++)
+        {
+            cursor = await maintenance.PruneSnapshotsAsync(now, cursor, default);
+            if (cursor == null) break;
+        }
+        cursor.Should().BeNull();
+        var ids = await db.LiveGameSnapshots.Where(s => s.Puuid == puuid).Select(s => s.Id).ToListAsync();
+        ids.Should().HaveCount(4).And.Contain(other.Id).And.Contain(recent.Id).And.NotContain(obsolete.Id);
+        ids.Should().Contain(new[] { latest.Id, duplicate.Id }.Max());
+    }
+
     [Fact]
     public async Task Pending_scan_uses_partial_index_with_realistic_terminal_history()
     {

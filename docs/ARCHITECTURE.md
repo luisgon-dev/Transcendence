@@ -143,10 +143,24 @@ budget. Late Hangfire state filters publish retries/exhausted failure/deletion w
 codes; only domain jobs certify success. Terminal writes are revision-guarded and monotonic.
 Full-history continuations retain their execution identity; newer requests wait for the older active
 cursor owner rather than taking over its stored progress. Exhausted history failures update the
-matching stored history row, fenced by operation ID. These records currently have no automatic
-purge; status clients treat missing/expired records as errors, never successful completion.
+matching stored history row, fenced by operation ID. The worker expires completed leaf
+operations in batches after seven days by default. Status clients treat missing or expired
+records as errors. Live checks that have waited 15 minutes expire before a fresh Riot call.
+Maintenance, lock cleanup and cache warming ticks coalesce by method. When a newer tick of
+the same recurring schedule is pending, running or successful, the worker skips its superseded
+tick. Manual jobs and regional fan-out retain their individual arguments.
+
+Login verifies credentials before acquiring the account lock. It reloads the account and
+checks the verified hash and lockout again under the same lock used by password reset.
+Only the navigation proxy and writable route handlers rotate session cookies. Server
+component renders read existing credentials and leave renewal to a writable request.
 
 ### Full-History Profile Backfill
+
+- A new operation resets progress counters. A continuation preserves its cursor and counts.
+  The worker fetches existing failure records once per page and counts successful retries.
+  A full page without cursor progress gets one delayed retry, then completes with gaps.
+  Explicit Riot rate limits preserve the cursor without consuming that retry.
 
 - A manual signed-in profile refresh is the opt-in trigger for exhaustive profile history. Routine analytics ingestion stays current-patch/ranked-head focused and does not scan an arbitrary player's ancient history.
 - `FullHistoryBackfillJob` pages Match-V5 by PUUID with `count=100`, a time cursor (`endTime`), and no queue filter, so it discovers every queue that Riot's account match history can search for that player. The lower bound is configurable as `Jobs:FullHistoryBackfill:MinimumMatchStartEpochSeconds` (default June 16, 2021, the Match-V5 historical floor the app targets).
@@ -242,6 +256,9 @@ Operational implication:
   narrow status-preserving HTTP adapter because the SDK collapses 404/204/422 to null; only actual
   404 verifies offline. Other unverified outcomes retry/fail without publishing a fresh snapshot.
   Favorite polling remains the proactive background path, not a prerequisite for a manual live check.
+- Snapshot retention walks bounded pages using the next-poll index. It preserves the newest
+  observation for each player and platform, plus the operation retention window. Successful
+  operations embed the exact observed response and remain independently readable.
 - Each snapshot stores its complete response as PostgreSQL `jsonb` alongside indexed
   state/game/timing columns. This preserves participant spells/runes and computed scouting analysis
   across the worker-to-Web-API boundary. Snapshots written before the payload column remain readable
@@ -472,6 +489,11 @@ The job derives its raw table cascade from EF foreign-key metadata, streams Post
 through gzip directly to NFS/SMB, counts logical CSV records including quoted newlines, and reads
 back each file to verify its count and SHA-256. Per-table checkpoints survive cancellation and
 rollout. A complete manifest must cover every current cascade table before pruning is allowed.
+Every resumed prune compares the NAS manifest with PostgreSQL. Legacy adoption and resume
+also verify that the unique exported match IDs contain every pending ID. A mismatch stops
+deletion and leaves the source intact. Timeline workers skip excluded and unsuccessful raw
+matches, including work already in the queue. Outstanding Build Lab captures drain locally
+when publication is off or ClickHouse is unavailable. The archiver still waits for capture.
 Verified files are never replaced after partial pruning. The active/retained patch is rechecked
 inside each small prune transaction, serialized with patch promotion. Source deletion and removal
 of frozen IDs commit together. `_DONE` is written only when the complete cohort has been pruned.
@@ -983,7 +1005,7 @@ PostgreSQL owns match identity, corrections, processing checkpoints and the coun
 
 Historical research uses a private ClickHouse MergeTree store for item and opponent breakdowns. A canonical PostgreSQL correction changes the affected champion's revision in the same transaction. The worker writes one staged champion partition, reads every cell back, compares its dimensions and counters, replaces the published partition, then records its revision and row count in PostgreSQL. The API accepts a grouped result only if the revision is current and its partition count agrees. It queries PostgreSQL when a publication is incomplete, missing, oversized or unreachable. Trend, rank and provenance counts continue to come from PostgreSQL. Redis keeps its existing serving-cache role.
 
-Historical replay can project a verified archive chunk into typed Parquet on the existing archive mount. The worker uses DuckDB to select the source rows needed for a replay checkpoint. Each derived manifest identifies the source manifest and checksums its files. The original archive remains available for independent verification and recovery.
+Historical replay can project a verified archive chunk into typed Parquet on the existing archive mount. The worker uses DuckDB to select the source rows needed for a replay checkpoint. Each derived manifest identifies the source manifest and checksums its files. The worker applies the same source, row count and file size checks when resuming a checkpoint and reading a published archive. A checkpoint may omit whole stages. It cannot claim timeline or purchase rows absent from the source. The original archive remains available for independent verification and recovery.
 
 Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
 

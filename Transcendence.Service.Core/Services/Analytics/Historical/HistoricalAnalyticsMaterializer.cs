@@ -20,6 +20,7 @@ public sealed class HistoricalAnalyticsOptions
     public int ColumnarThreads { get; set; } = 1;
     public int ColumnarMemoryMegabytes { get; set; } = 256;
     public int ColumnarTempMegabytes { get; set; } = 1024;
+    internal int ColumnarSpillMegabytes => Math.Clamp(ColumnarTempMegabytes, 128, 4096);
     public int ColumnarMaxChunkMegabytes { get; set; } = 512;
     public int ColumnarConversionSeconds { get; set; } = 180;
     public int ColumnarReadSeconds { get; set; } = 30;

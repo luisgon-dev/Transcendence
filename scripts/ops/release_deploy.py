@@ -523,7 +523,7 @@ SELECT false;
         write_json(transaction, dict(release=self.release, current=current, previous=str(previous),
             pointer=str(prior_pointer) if prior_pointer else None, mode=mode, base_url=base_url,
             api_url=api_url, profile=profile, research_store="clickhouse" in config["services"],
-            traffic_file=str(traffic_file) if traffic_file else None))
+            traffic_file=str(traffic_file) if mode == "blue-green" else None))
         changed = False
         traffic_previous = None
         candidate = None
@@ -659,7 +659,7 @@ SELECT false;
         current_path = self.state / "current.json"
         current = record["current"]
         try:
-            if record["traffic_file"]:
+            if record["mode"] == "blue-green" and record["traffic_file"]:
                 path = Path(record["traffic_file"])
                 temporary = path.with_suffix(".recover.tmp")
                 temporary.write_bytes((self.attempt / "prior-traffic.yml").read_bytes())

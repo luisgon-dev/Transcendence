@@ -14,6 +14,7 @@ using Transcendence.Service.Core.Services.Jobs.Interfaces;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.RiotApi;
 using Transcendence.Service.Core.Services.RiotApi.Interfaces;
+using FetchStatus = Transcendence.Data.Models.LoL.Match.FetchStatus;
 using DataMatch = Transcendence.Data.Models.LoL.Match.Match;
 
 namespace Transcendence.Service.Core.Services.Jobs;
@@ -47,17 +48,19 @@ public class SummonerRefreshJob(
         public HashSet<string> Failed { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Deferred { get; } = new(StringComparer.Ordinal);
         public bool UnknownDeferred { get; set; }
-        public void Resolve(IEnumerable<string> ids)
+        public void Observe(string id, FetchStatus status)
         {
-            Failed.ExceptWith(ids);
-            Deferred.ExceptWith(ids);
+            Failed.Remove(id);
+            Deferred.Remove(id);
+            if (status is FetchStatus.Unfetched or FetchStatus.TemporaryFailure) Deferred.Add(id);
+            if (status == FetchStatus.PermanentlyUnfetchable) Failed.Add(id);
         }
         public void Persist(IEnumerable<DataMatch> requested, IEnumerable<DataMatch> saved)
         {
             var ids = saved.Select(x => x.MatchId).OfType<string>().ToHashSet(StringComparer.Ordinal);
             Persisted.UnionWith(ids);
             Failed.UnionWith(requested.Select(x => x.MatchId).OfType<string>().Except(ids));
-            Resolve(ids);
+            foreach (var match in saved) Observe(match.MatchId, match.Status);
         }
     }
 
@@ -484,10 +487,9 @@ public class SummonerRefreshJob(
             if (coachingPriorityMatches is not null && coachingPriorityMatches.Count < CoachingPriorityWriter.MaxRankedHeadMatchIds)
                 coachingPriorityMatches.AddRange(pageIds.Take(CoachingPriorityWriter.MaxRankedHeadMatchIds - coachingPriorityMatches.Count));
 
-            var existingMatchIds = await matchRepository.GetExistingMatchIdsAsync(pageIds, ct);
-            accounting?.Resolve(existingMatchIds);
+            var existingMatchIds = await ReadExistingMatchesAsync(pageIds, accounting, ct);
             var pendingIds = pageIds
-                .Where(id => !existingMatchIds.Contains(id))
+                .Where(id => !existingMatchIds.ContainsKey(id))
                 .ToList();
 
             if (pendingIds.Count == 0)
@@ -708,31 +710,11 @@ public class SummonerRefreshJob(
             if (pageIds.Count == 0)
                 break;
 
-            var existingRows = await db.Matches
-                .AsNoTracking()
-                .Where(m => m.MatchId != null && pageIds.Contains(m.MatchId))
-                .Select(m => new { m.MatchId, m.MatchDate })
-                .ToListAsync(ct);
+            var existingMatchIds = await ReadExistingMatchesAsync(pageIds, accounting, ct);
+            foreach (var date in existingMatchIds.Values)
+                if (date > 0) oldestSeenEpochSeconds = Math.Min(oldestSeenEpochSeconds, date / 1000);
 
-            foreach (var row in existingRows)
-            {
-                if (row.MatchDate <= 0)
-                    continue;
-
-                var epochSeconds = row.MatchDate / 1000;
-                if (epochSeconds < oldestSeenEpochSeconds)
-                    oldestSeenEpochSeconds = epochSeconds;
-            }
-
-            var existingMatchIds = existingRows
-                .Select(x => x.MatchId)
-                .Where(x => !string.IsNullOrWhiteSpace(x))
-                .ToHashSet(StringComparer.Ordinal);
-
-            var pendingIds = pageIds
-                .Where(id => !existingMatchIds.Contains(id))
-                .ToList();
-            accounting?.Resolve(existingMatchIds.OfType<string>());
+            var pendingIds = pageIds.Where(id => !existingMatchIds.ContainsKey(id)).ToList();
 
             var matchesToPersist = new List<DataMatch>(pendingIds.Count);
             var processedCount = 0;
@@ -944,6 +926,17 @@ public class SummonerRefreshJob(
         return set;
     }
 
+    private async Task<Dictionary<string, long>> ReadExistingMatchesAsync(
+        List<string> pageIds, ImportAccounting? accounting, CancellationToken ct)
+    {
+        var rows = await db.Matches.IgnoreQueryFilters().AsNoTracking()
+            .Where(m => m.MatchId != null && pageIds.Contains(m.MatchId))
+            .Select(m => new { m.MatchId, m.MatchDate, m.Status })
+            .ToListAsync(ct);
+        foreach (var row in rows) accounting?.Observe(row.MatchId!, row.Status);
+        return rows.ToDictionary(m => m.MatchId!, m => m.MatchDate, StringComparer.Ordinal);
+    }
+
     private Task EnqueueTimelineForRankedMatchesAsync(IReadOnlyList<DataMatch> matches, CancellationToken ct)
     {
         if (!timelineIngestionOptions.Value.Enabled || matches.Count == 0)
@@ -951,7 +944,7 @@ public class SummonerRefreshJob(
 
         foreach (var match in matches)
         {
-            if (!QueueCatalog.IsRankedAnalyticsQueue(match.QueueId))
+            if (match.Status != FetchStatus.Success || !QueueCatalog.IsRankedAnalyticsQueue(match.QueueId))
                 continue;
 
             backgroundJobClient.Enqueue<MatchTimelineIngestionJob>(

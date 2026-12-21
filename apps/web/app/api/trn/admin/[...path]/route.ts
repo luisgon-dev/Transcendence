@@ -14,7 +14,7 @@ async function handler(req: NextRequest, ctx: Ctx) {
     return NextResponse.json({ message: "Invalid origin." }, { status: 403 });
   }
 
-  const me = await getSessionMe();
+  const me = await getSessionMe("route");
   if (!me.authenticated) {
     return NextResponse.json({ message: "Not authenticated." }, { status: 401 });
   }

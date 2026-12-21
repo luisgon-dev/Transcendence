@@ -18,6 +18,7 @@ public sealed class RefreshLeaderboardsJob(
     ILogger<RefreshLeaderboardsJob> logger)
 {
     [Queue(HangfireQueues.AnalyticsWarm)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct)
     {
         var updated = await db.AnalyticsResponseSnapshots.AsNoTracking()

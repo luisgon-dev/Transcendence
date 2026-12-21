@@ -18,6 +18,7 @@ public class RefreshLockLifecycleJob(
     private const int ForensicsWindowMinutesCap = 24 * 60;
 
     [Queue(HangfireQueues.RefreshLow)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct = default)
     {
         var startedUtc = DateTime.UtcNow;

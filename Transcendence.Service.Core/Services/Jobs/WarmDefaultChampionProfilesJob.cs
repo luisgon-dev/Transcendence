@@ -34,6 +34,7 @@ public class WarmDefaultChampionProfilesJob(
     HybridCache cache)
 {
     [Queue(HangfireQueues.AnalyticsWarm)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct)
     {
         var opts = options.Value;

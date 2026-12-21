@@ -17,7 +17,23 @@ public sealed class BuildLabFactWorker(IServiceScopeFactory scopes, IOptions<Bui
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!settings.Value.Enabled || !settings.Value.CaptureMatchFacts) return;
+        // Local facts already owed to the archiver must drain even when publication is paused.
+        bool publish;
+        using (var scope = scopes.CreateScope())
+            publish = settings.Value.Enabled && settings.Value.CaptureMatchFacts &&
+                scope.ServiceProvider.GetRequiredService<ResearchClickHouse>().Enabled;
+        if (!publish)
+        {
+            if (settings.Value.Enabled && settings.Value.CaptureMatchFacts)
+                logger.LogWarning("Build Lab publication is paused until ClickHouse credentials are configured.");
+            await RunAsync("pending capture", async (pipeline, ct) =>
+            {
+                var fresh = await pipeline.CaptureAsync(true, ct, 24);
+                return fresh + await pipeline.CaptureAsync(false, ct, 24);
+            }, 60, stoppingToken);
+            return;
+        }
+
         await Task.WhenAll(
             RunCaptureLaneAsync(true, stoppingToken),
             RunCaptureLaneAsync(false, stoppingToken),
@@ -85,8 +101,6 @@ public sealed class BuildLabFactWorker(IServiceScopeFactory scopes, IOptions<Bui
             try
             {
                 using var scope = scopes.CreateScope();
-                if (!scope.ServiceProvider.GetRequiredService<ResearchClickHouse>().Enabled)
-                    throw new InvalidOperationException("Build Lab fact publication requires configured ClickHouse credentials.");
                 var pipeline = scope.ServiceProvider.GetRequiredService<BuildLabFactPipeline>();
                 var gate = scope.ServiceProvider.GetRequiredService<IStorageMaintenanceSliceGate>();
                 if (await StorageMaintenanceSlices.RunAsync(gate, "build-lab-facts", token => work(pipeline, token), ct) == 0) delay = TimeSpan.FromSeconds(idleSeconds);

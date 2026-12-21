@@ -30,8 +30,8 @@ public sealed class OperationExecutionFilter(IServiceScopeFactory scopes) : JobF
             db.Database.OpenConnection();
             if (!held.TryAcquire($"operation-execution:{id:N}")) throw new OperationExecutionBusyException();
             var row = db.BackgroundOperations.AsNoTracking().Where(x => x.Id == id)
-                .Select(x => new { x.Status, x.ResourceKey }).Single();
-            if (OperationStatuses.IsTerminal(row.Status)) { held.Dispose(); context.Canceled = true; return; }
+                .Select(x => new { x.Status, x.ResourceKey }).SingleOrDefault();
+            if (row is null || OperationStatuses.IsTerminal(row.Status)) { held.Dispose(); context.Canceled = true; return; }
             if (!held.TryAcquire($"operation-resource:{row.ResourceKey}")) throw new OperationExecutionBusyException();
             context.Items[HeldLock] = held;
         }
@@ -113,6 +113,8 @@ public sealed class OperationOutcomeFilter(IServiceScopeFactory scopes) : JobFil
         }
         else if (context.NewState is DeletedState)
         {
+            // Late duplicate delivery can outlive the retention window of the completed operation.
+            if (!scope.ServiceProvider.GetRequiredService<TranscendenceContext>().BackgroundOperations.Any(x => x.Id == id)) return;
             tracker.FailAsync(id, "job_cancelled").GetAwaiter().GetResult();
             MarkHistoryFailed(scope.ServiceProvider, id);
         }

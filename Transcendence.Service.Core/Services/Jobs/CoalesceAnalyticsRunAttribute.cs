@@ -1,17 +1,37 @@
 using Hangfire.Client;
 using Hangfire.Common;
 using Hangfire.States;
+using Hangfire.Server;
 using Hangfire.Storage;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
 [AttributeUsage(AttributeTargets.Method)]
-public sealed class CoalesceAnalyticsRunAttribute : JobFilterAttribute, IClientFilter
+public sealed class CoalesceAnalyticsRunAttribute : JobFilterAttribute, IClientFilter, IServerFilter
 {
+    public bool SkipSuperseded { get; set; }
     private const string LeaseItem = "analytics-recurring-creation-lease";
     private const string JobIdField = "JobId";
 
     private static string Key(Job job) => $"analytics:pending:{job.Type.FullName}:{job.Method.Name}";
+
+    // Drain ticks created before coalescing was enabled. Never skip a manual invocation
+    // or a different schedule that happens to use the same job method.
+    public void OnPerforming(PerformingContext context)
+    {
+        if (!SkipSuperseded || context.BackgroundJob.Job.Args.Any(arg => arg is not CancellationToken)) return;
+        var recurringId = context.GetJobParameter<string>("RecurringJobId", allowStale: true);
+        if (string.IsNullOrEmpty(recurringId)) return;
+        var latestId = context.Connection.GetAllEntriesFromHash("recurring-job:" + recurringId)?.GetValueOrDefault("LastJobId");
+        if (string.IsNullOrEmpty(latestId) || latestId == context.BackgroundJob.Id) return;
+        var latest = context.Connection.GetJobData(latestId);
+        if (latest?.Job?.Method == context.BackgroundJob.Job.Method &&
+            latest.CreatedAt > context.BackgroundJob.CreatedAt &&
+            latest.State is "Enqueued" or "Processing" or "Succeeded")
+            context.Canceled = true;
+    }
+
+    public void OnPerformed(PerformedContext context) { }
 
     public void OnCreating(CreatingContext context)
     {

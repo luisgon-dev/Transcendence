@@ -12,7 +12,7 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
 {
     private HistoricalAnalyticsOptions Settings => options.Value;
     private long MaximumBytes => Math.Clamp(Settings.ColumnarMaxChunkMegabytes, 1, 2048) * 1024L * 1024L;
-    private long MaximumSpillBytes => Math.Clamp(Settings.ColumnarTempMegabytes, 128, 4096) * 1024L * 1024L;
+    private long MaximumSpillBytes => Settings.ColumnarSpillMegabytes * 1024L * 1024L;
     public override bool Enabled => Settings.ColumnarEnabled;
 
     internal override async Task<IHistoricalColumnarReader?> TryOpenAsync(HistoricalColumnarSource source, CancellationToken ct)
@@ -21,18 +21,14 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(Settings.ColumnarReadSeconds, 1, 120)));
         ColumnarScratch? local = null;
-        ColumnarDuckDb? engine = null;
         try
         {
             var manifest = await ColumnarStorage.ReadCurrentManifestAsync(source, MaximumBytes, timeout.Token);
             if (manifest is null) return null;
-            local = new ColumnarScratch();
-            local.EnsureSpace(manifest.Files.Values.Sum(f => f.Bytes) + MaximumSpillBytes);
+            local = new ColumnarScratch(manifest.TotalBytes + MaximumSpillBytes);
             await ColumnarStorage.StageAsync(source, manifest, local, MaximumBytes, timeout.Token);
-            engine = new ColumnarDuckDb(local.SpillPath, Settings, timeout.Token);
-            var reader = new ColumnarReader(source, manifest, local, engine, logger);
+            var reader = new ColumnarReader(source, manifest, local, Settings, timeout.Token, logger);
             local = null;
-            engine = null;
             return reader;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
@@ -48,11 +44,7 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
                 await InvalidateAsync(source, logger, ct);
             return null;
         }
-        finally
-        {
-            engine?.Dispose();
-            local?.Dispose();
-        }
+        finally { local?.Dispose(); }
     }
 
     internal override async Task<bool> IsCurrentAsync(HistoricalColumnarSource source, CancellationToken ct)
@@ -75,17 +67,16 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
             var progress = await StorageMaintenanceSlices.RunAsync(storage, "historical-columnar-checkpoint",
                 token => ColumnarStorage.ReadPartialAsync(source, MaximumBytes, token), ct);
             HistoricalArchiveReplay.ArchiveRoster? roster = null;
-            for (var stage = 0; stage < ColumnarDuckDb.Stages.Length; stage++)
+            foreach (var stage in ColumnarDuckDb.Stages)
             {
-                if (ColumnarDuckDb.Stages[stage].All(progress.Files.ContainsKey)) continue;
+                if (stage.All(table => progress.Files.ContainsKey(table.Name))) continue;
                 progress = await StorageMaintenanceSlices.RunAsync(storage, "historical-columnar-table", async token =>
                 {
                     roster ??= await HistoricalArchiveReplay.ReadRosterAsync(source.Directory, source.Manifest, token);
-                    using var local = new ColumnarScratch();
-                    var remainingBytes = MaximumBytes - progress.Files.Values.Sum(f => f.Bytes);
-                    local.EnsureSpace(remainingBytes + MaximumSpillBytes);
+                    var remainingBytes = MaximumBytes - progress.TotalBytes;
+                    using var local = new ColumnarScratch(remainingBytes + MaximumSpillBytes);
                     using var engine = new ColumnarDuckDb(local.SpillPath, Settings, token);
-                    var rows = await engine.BuildStageAsync(source, roster, local.DirectoryPath, stage,
+                    var rows = await engine.BuildStageAsync(source, roster, local.DirectoryPath, stage.Key,
                         remainingBytes, token);
                     return await ColumnarStorage.CommitStageAsync(source, progress, local, rows, MaximumBytes, token);
                 }, ct);
@@ -132,8 +123,10 @@ internal sealed class DuckDbHistoricalColumnarArchive(IOptions<HistoricalAnalyti
     }
 
     private sealed class ColumnarReader(HistoricalColumnarSource source, ColumnarManifest manifest,
-        ColumnarScratch local, ColumnarDuckDb engine, ILogger logger) : IHistoricalColumnarReader
+        ColumnarScratch local, HistoricalAnalyticsOptions settings, CancellationToken openToken, ILogger logger) : IHistoricalColumnarReader
     {
+        private readonly ColumnarDuckDb engine = new(local.SpillPath, settings, openToken);
+
         public Task<HistoricalArchiveReplay.ArchiveRoster> ReadRosterAsync(CancellationToken ct) =>
             ReadAsync(() => engine.ReadRoster(local.DirectoryPath, manifest, ct), ct);
 

@@ -11,7 +11,7 @@ public sealed class OperationRetentionOptions
     public int CompletedDays { get; set; } = 7;
     public int ExpiredTokenDays { get; set; } = 1;
     public int BatchSize { get; set; } = 500;
-    public int IntervalMinutes { get; set; } = 60;
+    public int IntervalMinutes { get; set; } = 1;
 }
 
 public sealed class OperationTelemetry : IDisposable
@@ -46,6 +46,32 @@ public sealed class OperationTelemetry : IDisposable
 public sealed class OperationMaintenance(TranscendenceContext db, IOptions<OperationRetentionOptions> options,
     OperationTelemetry telemetry)
 {
+    // Page before testing for a successor. A long run of inactive players must not
+    // trigger an unbounded search or starve later pages. Restarting the scan is safe.
+    internal async Task<(DateTime Due, Guid Id)?> PruneSnapshotsAsync(DateTime now,
+        (DateTime Due, Guid Id)? after, CancellationToken ct)
+    {
+        var batch = Math.Clamp(options.Value.BatchSize, 1, 5000);
+        var before = now.AddDays(-Math.Clamp(options.Value.CompletedDays, 1, 365));
+        var query = db.LiveGameSnapshots.AsNoTracking().Where(x => x.NextPollAtUtc < before);
+        if (after is { } cursor)
+            query = query.Where(x => x.NextPollAtUtc > cursor.Due ||
+                x.NextPollAtUtc == cursor.Due && x.Id.CompareTo(cursor.Id) > 0);
+        var page = await query.OrderBy(x => x.NextPollAtUtc).ThenBy(x => x.Id)
+            .Select(x => new { x.NextPollAtUtc, x.Id }).Take(batch).ToListAsync(ct);
+        if (page.Count == 0) return null;
+
+        // Owned operation responses embed their exact observation independently.
+        var ids = page.Select(x => x.Id).ToArray();
+        telemetry.Deleted("live_snapshot", await db.LiveGameSnapshots
+            .Where(x => ids.Contains(x.Id) && x.ObservedAtUtc < before &&
+                db.LiveGameSnapshots.Any(y => y.Puuid == x.Puuid && y.PlatformRegion == x.PlatformRegion &&
+                    (y.ObservedAtUtc > x.ObservedAtUtc ||
+                     y.ObservedAtUtc == x.ObservedAtUtc && y.Id.CompareTo(x.Id) > 0)))
+            .ExecuteDeleteAsync(ct));
+        return page.Count == batch ? (page[^1].NextPollAtUtc, page[^1].Id) : null;
+    }
+
     public async Task RunBatchAsync(DateTime now, CancellationToken ct = default)
     {
         var batch = Math.Clamp(options.Value.BatchSize, 1, 5000);
@@ -77,13 +103,25 @@ public sealed class OperationMaintenanceService(IServiceScopeFactory scopes, IOp
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        (DateTime Due, Guid Id)? cursor = null;
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Clamp(options.Value.IntervalMinutes, 1, 1440)));
         do
         {
             try
             {
                 using var scope = scopes.CreateScope();
-                await scope.ServiceProvider.GetRequiredService<OperationMaintenance>().RunBatchAsync(DateTime.UtcNow, stoppingToken);
+                var maintenance = scope.ServiceProvider.GetRequiredService<OperationMaintenance>();
+                var gate = scope.ServiceProvider.GetRequiredService<IStorageMaintenanceSliceGate>();
+                cursor = await StorageMaintenanceSlices.RunAsync(gate, "operation-retention", async ct =>
+                {
+                    var now = DateTime.UtcNow;
+                    await maintenance.RunBatchAsync(now, ct);
+                    return await maintenance.PruneSnapshotsAsync(now, cursor, ct);
+                }, stoppingToken);
+            }
+            catch (StorageMaintenanceDeferredException)
+            {
+                // Resume at the last committed page after exclusive storage work.
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             { logger.LogWarning(ex, "Operation retention batch deferred."); }

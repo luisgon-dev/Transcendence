@@ -39,7 +39,7 @@ export function shouldAttemptProxyRefresh(
 ): boolean {
   if (!state.refreshToken) return false;
   if (isPrefetch) return false;
-  return shouldRefreshAccessToken(state.accessExpiresAtUtc);
+  return !state.accessToken || shouldRefreshAccessToken(state.accessExpiresAtUtc);
 }
 
 export type ParsedAuthToken = {

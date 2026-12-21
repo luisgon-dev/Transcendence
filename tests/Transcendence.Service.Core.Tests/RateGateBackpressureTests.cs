@@ -140,6 +140,7 @@ public sealed class RateGateBackpressureTests
                 It.IsAny<string?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyList<string>?)null)
+            .ReturnsAsync(Array.Empty<string>())
             .ReturnsAsync(Array.Empty<string>());
 
         var locks = new Mock<IRefreshLockRepository>();
@@ -218,6 +219,8 @@ public sealed class RateGateBackpressureTests
                 It.IsAny<CancellationToken>()), Times.Never);
         }
 
+        backfill.FactsPersisted = 17;
+        await context.SaveChangesAsync();
         // Execute the scheduled continuation, rather than treating an enqueue as completion.
         await job.ProcessAsync(operationId, summoner.Id, null, CancellationToken.None);
         backfill.Status.Should().Be(hasUnresolvedFailure
@@ -226,10 +229,19 @@ public sealed class RateGateBackpressureTests
         operations.Verify(x => x.CompleteAsync(operationId, hasUnresolvedFailure ? OperationStatuses.Partial : OperationStatuses.Succeeded,
             It.Is<OperationResult>(r => r.SummonerId == summoner.Id && r.FailedMatchCount == (hasUnresolvedFailure ? 1 : 0)),
             It.IsAny<CancellationToken>()), Times.Once);
+        backfill.FactsPersisted.Should().Be(17);
+        if (!competingRequest)
+        {
+            await job.ProcessAsync(Guid.NewGuid(), summoner.Id, Guid.NewGuid());
+            backfill.FactsPersisted.Should().Be(0);
+        }
     }
 
-    [Fact]
-    public async Task FullHistoryBackfill_WhenMatchDetailReturns429_PreservesCursorWithoutRecordingFailure()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task FullHistoryBackfill_Retries_throttling_but_bounds_missing_pages(bool throttled, bool recovers)
     {
         await using var context = await CreateContextAsync();
         var summoner = new Summoner
@@ -246,7 +258,7 @@ public sealed class RateGateBackpressureTests
 
         using var stub = new RiotApiServiceHttpTests.RiotApiStub
         {
-            Response = (System.Net.HttpStatusCode.TooManyRequests, null),
+            Response = (throttled ? System.Net.HttpStatusCode.TooManyRequests : System.Net.HttpStatusCode.NotFound, null),
             RetryAfterSeconds = 11
         };
         var matchIds = new Mock<IRiotMatchIdsClient>();
@@ -280,6 +292,7 @@ public sealed class RateGateBackpressureTests
         services.AddLogging();
         services.AddHybridCache();
         await using var serviceProvider = services.BuildServiceProvider();
+        var operations = OperationTrackerMock.Create();
         var job = new FullHistoryBackfillJob(
             context,
             stub.BuildContext(),
@@ -290,19 +303,45 @@ public sealed class RateGateBackpressureTests
             Options.Create(new FullHistoryBackfillJobOptions
             {
                 Enabled = true,
-                PageSize = 100,
+                PageSize = 1,
                 MaxPagesPerRun = 1,
-                MaxFailureRetriesPerRun = 0,
+                MaxFailureRetriesPerRun = recovers ? 1 : 0,
                 MinimumMatchStartEpochSeconds = 0
             }),
             locks.Object,
-            NullLogger<FullHistoryBackfillJob>.Instance, OperationTrackerMock.Create().Object);
+            NullLogger<FullHistoryBackfillJob>.Instance, operations.Object);
 
-        await job.ProcessAsync(Guid.NewGuid(), summoner.Id, null, CancellationToken.None);
+        var id = Guid.NewGuid();
+        await job.ProcessAsync(id, summoner.Id, null, CancellationToken.None);
 
         var backfill = await context.SummonerFullHistoryBackfills.SingleAsync();
         backfill.Status.Should().Be(SummonerFullHistoryBackfillStatuses.Running);
         backfill.CursorEndEpochSeconds.Should().BeNull();
+        if (recovers)
+        {
+            stub.Response = (System.Net.HttpStatusCode.OK, """
+                {"metadata":{"matchId":"NA1_429"},"info":{"gameCreation":1735603200000,"gameVersion":"14.24.1",
+                 "queueId":420,"gameDuration":1800,"participants":[{"puuid":"puuid-429","participantId":1,
+                 "championId":1,"teamId":100,"teamPosition":"TOP","individualPosition":"TOP"}]}}
+                """);
+            await job.ProcessAsync(id, summoner.Id, null);
+            backfill.FactsPersisted.Should().Be(1);
+            (await context.SummonerMatchFactFetchFailures.SingleAsync()).ResolvedAtUtc.Should().NotBeNull();
+            (await context.SummonerMatchFacts.CountAsync()).Should().Be(1);
+            backfill.LastErrorMessage.Should().BeNull();
+            return;
+        }
+        if (!throttled)
+        {
+            await job.ProcessAsync(id, summoner.Id, null);
+            backfill.Status.Should().Be(SummonerFullHistoryBackfillStatuses.CompletedWithGaps);
+            (await context.SummonerMatchFactFetchFailures.SingleAsync()).AttemptCount.Should().Be(2);
+            operations.Verify(x => x.CompleteAsync(id, OperationStatuses.Partial,
+                It.Is<OperationResult>(r => r.FailedMatchCount == 1 && r.PersistedMatchCount == 0),
+                It.IsAny<CancellationToken>()), Times.Once);
+            backgroundJobs.Verify(client => client.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Once);
+            return;
+        }
         backfill.DetailFetchFailures.Should().Be(0);
         (await context.SummonerMatchFactFetchFailures.CountAsync()).Should().Be(0);
         gate.Verify(x => x.Pause("AMERICAS", TimeSpan.FromSeconds(11)), Times.Once);

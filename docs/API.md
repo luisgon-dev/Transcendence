@@ -165,6 +165,9 @@ Stats and profile read surfaces now fail closed on backend errors:
 `POST /api/lol/summoners/{region}/{name}/{tag}/refresh` and `POST /api/admin/pro-summoners/{id}/refresh` share deterministic `202 Accepted` semantics:
 
 - Both newly queued and coalesced requests return required `OperationAcceptedResponse`.
+- When a maintenance job holds the same player lock without a joinable request, the API
+  rechecks ownership and tries acquisition once more. Continued contention returns HTTP
+  `429` with `Retry-After: 5`. No user operation is accepted in this case.
 - Coalescing shares execution, not authorization: each authenticated user/application receives
   an opaque owner-scoped request ID. Both-header requests resolve each auth scheme independently.
 
@@ -192,6 +195,12 @@ warning codes. Match counts are unique within the operation, not per-scope attem
 deferred match-ID pages yield a nullable deferred count, never a fabricated number of matches.
 Full-history phase IDs identify independently polled child operations; parent success does not
 certify child completion. Stored profile history coverage remains a separate read projection.
+A temporary match failure counts as deferred. Permanent failures count as failed.
+An intentional raw-retention exclusion does not signal a missing import. History counters
+are per operation, including recovered details. A repeatedly stalled full page returns
+`partial` with `history_cursor_stalled` and an unknown deferred count.
+Queued or deferred live checks older than 15 minutes fail with `probe_expired` on dispatch
+or delivery. Request a new observation to check the current game.
 Successful probes include `snapshotId`, `observedAtUtc`, and the exact persisted `liveGame`
 payload. A different snapshot or newer read timestamp does not complete a requested probe.
 Only a verified Spectator 404 certifies offline; 204/422, null/malformed 200, auth/rate/network

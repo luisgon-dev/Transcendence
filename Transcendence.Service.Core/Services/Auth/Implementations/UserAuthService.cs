@@ -73,34 +73,43 @@ public class UserAuthService(
             return null;
         }
 
-        if (!VerifyPassword(request.Password, user.PasswordHash, out var storedIterations))
+        var checkedHash = user.PasswordHash;
+        var valid = VerifyPassword(request.Password, checkedHash, out var storedIterations);
+        AuthTokenResponse? response = null;
+        await userAccountRepository.WithLoginLockAsync(user, async () =>
         {
-            user.FailedLoginAttempts++;
-            if (user.FailedLoginAttempts >= MaxFailedLoginAttempts)
+            now = DateTime.UtcNow;
+            if (user.PasswordHash != checkedHash || user.EmailNormalized != emailNormalized || user.LockoutUntilUtc > now)
+                return;
+            if (!valid)
             {
-                user.LockoutUntilUtc = now.AddMinutes(LockoutDurationMinutes);
-                logger.LogWarning(
-                    "Account {UserAccountId} locked for {Minutes}m after {Attempts} consecutive failed logins.",
-                    user.Id, LockoutDurationMinutes, user.FailedLoginAttempts);
+                user.FailedLoginAttempts++;
+                if (user.FailedLoginAttempts >= MaxFailedLoginAttempts)
+                {
+                    user.LockoutUntilUtc = now.AddMinutes(LockoutDurationMinutes);
+                    logger.LogWarning(
+                        "Account {UserAccountId} locked for {Minutes}m after {Attempts} consecutive failed logins.",
+                        user.Id, LockoutDurationMinutes, user.FailedLoginAttempts);
+                }
+                user.UpdatedAtUtc = now;
+                await userAccountRepository.SaveChangesAsync(ct);
+                return;
             }
+
+            // Successful auth clears the counter and any (now-expired) lockout window.
+            user.FailedLoginAttempts = 0;
+            user.LockoutUntilUtc = null;
+            user.LastLoginAtUtc = now;
             user.UpdatedAtUtc = now;
+            if (storedIterations < PasswordIterations)
+            {
+                user.PasswordHash = HashPassword(request.Password);
+                logger.LogInformation("Upgraded password hash cost factor for user {UserAccountId}", user.Id);
+            }
+
+            response = await IssueTokensAsync(user, ct);
             await userAccountRepository.SaveChangesAsync(ct);
-            return null;
-        }
-
-        // Successful auth clears the counter and any (now-expired) lockout window.
-        user.FailedLoginAttempts = 0;
-        user.LockoutUntilUtc = null;
-        user.LastLoginAtUtc = now;
-        user.UpdatedAtUtc = now;
-        if (storedIterations < PasswordIterations)
-        {
-            user.PasswordHash = HashPassword(request.Password);
-            logger.LogInformation("Upgraded password hash cost factor for user {UserAccountId}", user.Id);
-        }
-
-        var response = await IssueTokensAsync(user, ct);
-        await userAccountRepository.SaveChangesAsync(ct);
+        }, ct);
         return response;
     }
 

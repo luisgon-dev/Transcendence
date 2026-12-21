@@ -29,6 +29,38 @@ namespace Transcendence.Service.Core.Tests;
 public class SummonerRefreshJobTests
 {
     [Fact]
+    public async Task Existing_failures_remain_partial_and_archived_ranked_matches_never_queue_timelines()
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync(timelines: true);
+        var summoner = harness.SeedSummoner("name", "tag", "existing-failures");
+        var temporary = BuildMatch("NA1_temp", 420);
+        temporary.Status = FetchStatus.TemporaryFailure;
+        var permanent = BuildMatch("NA1_perm", 420);
+        permanent.Status = FetchStatus.PermanentlyUnfetchable;
+        var old = BuildMatch("NA1_old", 420);
+        old.Status = FetchStatus.OutsideRetentionWindow;
+        harness.Db.Matches.AddRange(temporary, permanent);
+        await harness.Db.SaveChangesAsync();
+        harness.SummonerService.Setup(x => x.GetSummonerByRiotIdAsync("name", "tag", PlatformRoute.NA1,
+            It.IsAny<CancellationToken>())).ReturnsAsync(summoner);
+        harness.SummonerRepository.Setup(x => x.AddOrUpdateSummonerAsync(summoner,
+            It.IsAny<CancellationToken>())).ReturnsAsync(summoner);
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), summoner.Puuid!,
+            It.IsAny<int>(), It.IsAny<long?>(), It.IsAny<Queue?>(), It.IsAny<long?>(), It.IsAny<int>(),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(["NA1_temp", "NA1_perm", "NA1_old"]);
+        harness.MatchService.Setup(x => x.GetMatchDetailsAsync("NA1_old", It.IsAny<RegionalRoute>(),
+            PlatformRoute.NA1, It.IsAny<CancellationToken>())).ReturnsAsync(old);
+        var id = Guid.NewGuid();
+        await harness.Job.RefreshByRiotId(id, "name", "tag", PlatformRoute.NA1, "main", null);
+        harness.Operations.Verify(x => x.CompleteAsync(id, OperationStatuses.Partial,
+            It.Is<OperationResult>(r => r.FailedMatchCount == 1 && r.DeferredMatchCount == 1 &&
+                r.RecentImportCompletedAtUtc == null), It.IsAny<CancellationToken>()), Times.Once);
+        harness.BackgroundJobClient.Verify(x => x.Create(It.IsAny<Hangfire.Common.Job>(),
+            It.IsAny<Hangfire.States.IState>()), Times.Never);
+        (await harness.Db.Matches.AnyAsync(m => m.MatchId == "NA1_old")).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task DetailRatePressureReportsKnownDeferredMatchesAndPreservesBackfillCursor()
     {
         await using var harness = await SummonerRefreshJobHarness.CreateAsync();
@@ -876,7 +908,7 @@ public class SummonerRefreshJobTests
         public Mock<IChampionMasteryRepository> ChampionMasteryRepository { get; }
         public Mock<IBackgroundOperationTracker> Operations { get; }
 
-        public static async Task<SummonerRefreshJobHarness> CreateAsync()
+        public static async Task<SummonerRefreshJobHarness> CreateAsync(bool timelines = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -911,13 +943,6 @@ public class SummonerRefreshJobTests
                 .ReturnsAsync(false);
 
             matchRepository
-                .Setup(x => x.GetExistingMatchIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync((IEnumerable<string> ids, CancellationToken _) =>
-                    ids
-                        .Where(id => db.Matches.AsNoTracking().Any(m => m.MatchId == id))
-                        .ToHashSet(StringComparer.Ordinal));
-
-            matchRepository
                 .Setup(x => x.AddMatchAsync(It.IsAny<MatchEntity>(), It.IsAny<CancellationToken>()))
                 .Returns<MatchEntity, CancellationToken>((match, _) =>
                 {
@@ -948,7 +973,7 @@ public class SummonerRefreshJobTests
                 LowPriorityAllModesHeadPages = 1,
                 LowPriorityNonRankedBackfillMaxPages = 1
             });
-            var timelineOptions = Options.Create(new TimelineIngestionOptions { Enabled = false });
+            var timelineOptions = Options.Create(new TimelineIngestionOptions { Enabled = timelines });
             var operations = OperationTrackerMock.Create();
 
             var championMasteryService = new Mock<IChampionMasteryService>();

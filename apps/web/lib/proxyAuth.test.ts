@@ -45,7 +45,7 @@ describe("shouldAttemptProxyRefresh", () => {
   it("refreshes when the access token is missing but a refresh token is present", () => {
     expect(
       shouldAttemptProxyRefresh(
-        { accessToken: null, accessExpiresAtUtc: null, refreshToken: "r" },
+        { accessToken: null, accessExpiresAtUtc: fresh, refreshToken: "r" },
         false
       )
     ).toBe(true);

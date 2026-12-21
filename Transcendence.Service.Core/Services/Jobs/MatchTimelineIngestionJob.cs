@@ -98,7 +98,7 @@ public class MatchTimelineIngestionJob(
             return null;
         }
 
-        if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
+        if (match.Status != FetchStatus.Success || await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
             return null;
 
         // Race-safe get-or-create. The ingestion and backfill paths can target the same match

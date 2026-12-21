@@ -4,7 +4,9 @@ using Hangfire.Common;
 using Hangfire.PostgreSql;
 using Hangfire.PostgreSql.Factories;
 using Hangfire.States;
+using Hangfire.Server;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Transcendence.Service.Core.Services.Extensions;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
@@ -68,6 +70,121 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
     }
 
     [Fact]
+    public void Legacy_recurring_ticks_drain_only_when_a_newer_run_of_the_same_schedule_exists()
+    {
+        var storage = CreateStorage();
+        var client = new BackgroundJobClient(storage, new JobFilterCollection());
+        var tick = Job.FromExpression<RefreshLockLifecycleJob>(job => job.ExecuteAsync(default));
+        var prior = client.Create(tick, new EnqueuedState());
+        var latest = client.Create(tick, new EnqueuedState());
+        using var connection = storage.GetConnection();
+        using (var tx = connection.CreateWriteTransaction())
+        {
+            tx.SetRangeInHash("recurring-job:cleanup", new Dictionary<string, string> { ["LastJobId"] = latest });
+            tx.Commit();
+        }
+        var filter = new CoalesceAnalyticsRunAttribute { SkipSuperseded = true };
+        bool Skip(string id, string schedule)
+        {
+            connection.SetJobParameter(id, "RecurringJobId", System.Text.Json.JsonSerializer.Serialize(schedule));
+            var data = connection.GetJobData(id);
+            var job = new BackgroundJob(id, data.Job, data.CreatedAt, data.ParametersSnapshot);
+            var context = new PerformingContext(new PerformContext(storage, connection, job, new JobCancellationToken(false)));
+            filter.OnPerforming(context);
+            return context.Canceled;
+        }
+        Skip(prior, "").Should().BeFalse();
+        Skip(prior, "another").Should().BeFalse();
+        Skip(prior, "cleanup").Should().BeTrue();
+        Skip(latest, "cleanup").Should().BeFalse();
+        client.ChangeState(latest, new DeletedState()).Should().BeTrue();
+        Skip(prior, "cleanup").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Queue_cleanup_requires_an_unclaimed_matching_replacement_and_never_removes_manual_or_attempted_ticks()
+    {
+        var schema = $"hangfire_cleanup_{Guid.NewGuid():N}"[..28];
+        var storage = CreateStorage(schema);
+        var client = new BackgroundJobClient(storage, new JobFilterCollection());
+        using var store = storage.GetConnection();
+        const string schedule = "refresh-lock-lifecycle-cleanup";
+        string Enqueue(bool scheduled = true)
+        {
+            var id = client.Create(Job.FromExpression<RefreshLockLifecycleJob>(x => x.ExecuteAsync(default)),
+                new EnqueuedState(HangfireQueues.RefreshLow));
+            if (scheduled)
+            {
+                store.SetJobParameter(id, "RecurringJobId", System.Text.Json.JsonSerializer.Serialize(schedule));
+                store.SetJobParameter(id, "Time", "123");
+            }
+            return id;
+        }
+        var old = Enqueue();
+        var manual = Enqueue(false);
+        var attempted = Enqueue();
+        var active = Enqueue();
+        var latest = Enqueue();
+        using (var tx = store.CreateWriteTransaction())
+        {
+            tx.SetRangeInHash("recurring-job:" + schedule, new Dictionary<string, string> { ["LastJobId"] = latest });
+            tx.Commit();
+        }
+        await using var db = new NpgsqlConnection(fixture.ConnectionString);
+        await db.OpenAsync();
+        await using var setup = new NpgsqlCommand($"""
+            UPDATE {schema}.job SET createdat=now()-interval '1 day' WHERE id <> {long.Parse(latest)};
+            INSERT INTO {schema}.state(jobid,name,createdat) VALUES ({long.Parse(attempted)},'Processing',now());
+            UPDATE {schema}.jobqueue SET fetchedat=now() WHERE jobid IN ({long.Parse(active)}, {long.Parse(latest)});
+            """, db);
+        await setup.ExecuteNonQueryAsync();
+        var sql = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "../../../../../scripts/ops/retire-superseded-ticks.sql"))
+            .Replace("hangfire.", schema + ".").Replace(":after_id", "0").Replace(":through_id", "999999999")
+            .Replace(":page_size", "100");
+        async Task CheckBatch(int expected)
+        {
+            await using var command = new NpgsqlCommand(sql, db);
+            await using var reader = await command.ExecuteReaderAsync();
+            (await reader.ReadAsync()).Should().BeTrue();
+            for (var field = 2; field < 5; field++) reader.GetInt64(field).Should().Be(expected);
+        }
+        await CheckBatch(0);
+        await using var unclaim = new NpgsqlCommand($"UPDATE {schema}.jobqueue SET fetchedat=null WHERE jobid={long.Parse(latest)}", db);
+        await unclaim.ExecuteNonQueryAsync();
+        await CheckBatch(1);
+        await CheckBatch(0);
+        store.GetJobData(old).State.Should().Be("Deleted");
+        foreach (var id in new[] { manual, attempted, active, latest })
+            store.GetJobData(id).State.Should().Be("Enqueued");
+    }
+
+    [Fact]
+    public void Repeated_maintenance_ticks_keep_only_one_pending_job_per_method()
+    {
+        var storage = CreateStorage();
+        var client = new BackgroundJobClient(storage);
+        Job[] ticks =
+        [
+            Job.FromExpression<RefreshLockLifecycleJob>(x => x.ExecuteAsync(default)),
+            Job.FromExpression<SummonerMaintenanceJob>(x => x.ExecuteAsync(default)),
+            Job.FromExpression<RefreshRequestedChampionSectionsJob>(x => x.ExecuteAsync(default)),
+            Job.FromExpression<WarmDefaultChampionProfilesJob>(x => x.ExecuteAsync(default)),
+            Job.FromExpression<RefreshDatasetStatsJob>(x => x.ExecuteAsync(default)),
+            Job.FromExpression<RefreshChampionAnalyticsJob>(x => x.ExecuteAdaptiveAsync(default)),
+            Job.FromExpression<RefreshLeaderboardsJob>(x => x.ExecuteAsync(default)),
+            Job.FromExpression<RefreshProAnalyticsJob>(x => x.ExecuteAsync(default))
+        ];
+        foreach (var tick in ticks)
+        {
+            var id = client.Create(tick, new EnqueuedState());
+            id.Should().NotBeNullOrEmpty();
+            client.Create(tick, new EnqueuedState()).Should().BeNull();
+            client.ChangeState(id!, new DeletedState(), EnqueuedState.StateName).Should().BeTrue();
+            client.Create(tick, new EnqueuedState()).Should().NotBeNullOrEmpty();
+        }
+    }
+
+    [Fact]
     public void Analytics_ticks_coalesce_until_their_mode_reaches_a_terminal_state()
     {
         var storage = CreateStorage();
@@ -85,7 +202,7 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
     }
 
     // Each test gets its own schema so jobs from one never count toward another's queues.
-    private PostgreSqlStorage CreateStorage()
+    private PostgreSqlStorage CreateStorage(string? schema = null)
     {
         GlobalConfiguration.Configuration
             .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
@@ -94,7 +211,7 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
 
         var options = new PostgreSqlStorageOptions
         {
-            SchemaName = $"hangfire_routing_{Guid.NewGuid():N}"[..28],
+            SchemaName = schema ?? $"hangfire_routing_{Guid.NewGuid():N}"[..28],
             PrepareSchemaIfNecessary = true
         };
         return new PostgreSqlStorage(new NpgsqlConnectionFactory(fixture.ConnectionString, options), options);

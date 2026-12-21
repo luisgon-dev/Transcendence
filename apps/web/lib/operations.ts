@@ -75,7 +75,7 @@ export async function pollOperation(
   )), OPERATION_TIMEOUT_MS);
   let retry = accepted.retryAfterSeconds;
   try {
-    for (let attempt = 0; attempt < 32; attempt += 1) {
+    while (true) {
       if (retry > 0) await delay(Math.min(10_000, Math.max(1_000, retry * 1_000)), controller.signal);
       const response = await fetch(path, { cache: "no-store", signal: controller.signal });
       const json = await response.json().catch(() => null);
@@ -99,7 +99,6 @@ export async function pollOperation(
       if (TERMINAL.has(status.status)) return status;
       retry = Math.max(1, status.retryAfterSeconds);
     }
-    throw new Error("The request may still be running. Check again shortly.");
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;

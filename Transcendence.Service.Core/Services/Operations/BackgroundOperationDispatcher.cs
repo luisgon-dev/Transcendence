@@ -32,6 +32,11 @@ public sealed class BackgroundOperationDispatcher(TranscendenceContext db, IBack
             if (!held) return;
             var row = await db.BackgroundOperations.AsNoTracking().SingleAsync(x => x.Id == executionId, ct);
             if (row.DispatchedAtUtc is not null || OperationStatuses.IsTerminal(row.Status)) return;
+            if (BackgroundOperationTracker.IsExpiredProbe(row))
+            {
+                await new BackgroundOperationTracker(db).FailAsync(row.Id, "probe_expired", ct);
+                return;
+            }
             var dispatch = JsonSerializer.Deserialize<OperationDispatch>(row.DispatchJson)!;
             var job = row.Kind switch
             {

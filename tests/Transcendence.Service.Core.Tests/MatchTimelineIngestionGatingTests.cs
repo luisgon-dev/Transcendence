@@ -73,6 +73,23 @@ public class MatchTimelineIngestionGatingTests
         MatchTimelineIngestionJob.TargetSchemaVersion(buildLabEnabled).Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData(FetchStatus.OutsideRetentionWindow)]
+    [InlineData(FetchStatus.TemporaryFailure)]
+    [InlineData(FetchStatus.PermanentlyUnfetchable)]
+    public async Task Queued_timeline_no_longer_applicable_is_retired_before_state_or_Riot(FetchStatus status)
+    {
+        await using var harness = await BuildLabHarness.CreateAsync();
+        var match = await SeedMatchAsync(harness.Db);
+        match.Status = status;
+        await harness.Db.SaveChangesAsync();
+        using var stub = new RiotApiServiceHttpTests.RiotApiStub();
+        var gate = new Mock<IRiotRateGate>(MockBehavior.Strict);
+        await BuildJob(harness.Db, stub, true, competingGate: gate.Object).IngestMatchTimelineAsync(match.MatchId!);
+        gate.VerifyNoOtherCalls();
+        (await harness.Db.MatchTimelineFetchStates.IgnoreQueryFilters().AnyAsync()).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Ingest_WithBuildLabDisabled_WritesNoBuildLabRowsAndStampsBaselineSchema()
     {

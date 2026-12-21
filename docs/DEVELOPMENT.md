@@ -1269,8 +1269,10 @@ If a change affects any of the following, update docs in the same PR:
   Unknown/missing/divergent Git objects hold API rollout. The migration-only
   worker remains the sole schema writer.
 - `Operations:Retention` supports `CompletedDays=7`, `ExpiredTokenDays=1`,
-  `BatchSize=500` and `IntervalMinutes=60` (environment keys use `__`). Cleanup
-  preserves active work, parents with children and unexpired token replay hashes.
+  `BatchSize=500` and `IntervalMinutes=1` (environment keys use `__`). Each pass
+  runs under the shared maintenance gate. Cleanup preserves active work, parents with
+  children and unexpired token replay hashes. It also checks one bounded page of older
+  live snapshots, retaining each player’s latest observation on each platform.
   Recovery ciphertext is scrubbed after ten seconds when visited by cleanup.
   Terminal operation responses include `expiresAtUtc`; after cleanup the owned
   endpoint returns 404. See `docs/DATA-SLOS.md` for metrics and operating targets.

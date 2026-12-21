@@ -14,7 +14,7 @@ public class LiveGameSnapshotRepository(TranscendenceContext db) : ILiveGameSnap
         return db.Set<LiveGameSnapshot>()
             .AsNoTracking()
             .Where(x => x.Puuid == puuid && x.PlatformRegion == platformRegion)
-            .OrderByDescending(x => x.ObservedAtUtc)
+            .OrderByDescending(x => x.ObservedAtUtc).ThenByDescending(x => x.Id)
             .FirstOrDefaultAsync(ct);
     }
 

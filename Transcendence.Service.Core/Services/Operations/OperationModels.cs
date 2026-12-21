@@ -3,6 +3,8 @@ using System.ComponentModel.DataAnnotations;
 
 namespace Transcendence.Service.Core.Services.Operations;
 
+public sealed class OperationBusyException() : Exception("This player is being updated. Please retry shortly.");
+
 public static class OperationKinds
 {
     public const string SummonerRefresh = "summoner_refresh";

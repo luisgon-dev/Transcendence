@@ -10,5 +10,6 @@ namespace Transcendence.Service.Core.Services.Jobs;
 public sealed class RefreshRequestedChampionSectionsJob(ChampionScopedSectionService sections)
 {
     [Queue(HangfireQueues.AnalyticsWarm)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public Task ExecuteAsync(CancellationToken ct) => sections.DrainAsync(ct);
 }

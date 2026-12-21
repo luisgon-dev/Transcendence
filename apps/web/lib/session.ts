@@ -33,13 +33,13 @@ function isDynamicServerUsageError(error: unknown) {
   );
 }
 
-export const getSessionMe = cache(async (): Promise<SessionMe> => {
+export const getSessionMe = cache(async (context: "render" | "route" = "render"): Promise<SessionMe> => {
   try {
     const client = getTrnClient();
     const { accessToken, accessExpiresAtUtc } = await getAuthCookies();
     let token = accessToken;
 
-    if (!token || shouldRefreshAccessToken(accessExpiresAtUtc)) {
+    if (context === "route" && (!token || shouldRefreshAccessToken(accessExpiresAtUtc))) {
       const refreshed = await refreshAccessToken();
       if (!refreshed.ok) {
         if (refreshed.reason === "unauthenticated") await clearAuthCookies();
@@ -63,7 +63,7 @@ export const getSessionMe = cache(async (): Promise<SessionMe> => {
       return { authenticated: false };
     }
 
-    if (me.response.status === 401) {
+    if (context === "route" && me.response.status === 401) {
       const refreshed = await refreshAccessToken();
       if (!refreshed.ok) {
         if (refreshed.reason === "unauthenticated") await clearAuthCookies();
@@ -83,7 +83,7 @@ export const getSessionMe = cache(async (): Promise<SessionMe> => {
     }
 
     if (!me.data) {
-      if (me.response.status === 401) await clearAuthCookies();
+      if (context === "route" && me.response.status === 401) await clearAuthCookies();
       return { authenticated: false };
     }
 

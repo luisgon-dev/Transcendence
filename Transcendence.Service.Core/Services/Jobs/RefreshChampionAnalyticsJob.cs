@@ -45,6 +45,7 @@ public class RefreshChampionAnalyticsJob(
     }
 
     [Queue(HangfireQueues.AnalyticsWarm)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAdaptiveAsync(CancellationToken ct)
     {
         var patchState = await GetCurrentPatchStateAsync(ct);

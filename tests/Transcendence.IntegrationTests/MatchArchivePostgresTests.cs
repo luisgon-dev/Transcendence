@@ -513,6 +513,47 @@ public sealed partial class MatchArchivePostgresTests(PostgresIntegrationFixture
             new StorageMaintenanceSlice(null, cancellationToken, TimeSpan.FromSeconds(60), (expired, seconds) => Slices.Add((expired, seconds)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistoricalRetryReloadsTheCommittedCursorAndDoesNotDoubleCount(bool persistent)
+    {
+        var options = Options.Create(new HistoricalAnalyticsOptions
+        {
+            MatchBatchSize = 2, MaxIncrementalMatchesPerRun = 1, MaxDiscoveryPagesPerRun = 1, BatchDelayMilliseconds = 0
+        });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(), NullLogger<HistoricalArchiveReplay>.Instance);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        var match = await SeedCompetitiveAsync(DateTime.UtcNow.AddDays(-1), 103, 112);
+        await db.Matches.Where(m => m.Id == match.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.FetchedAt, DateTime.UtcNow));
+        db.ChangeTracker.Clear();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE SEQUENCE attempts;
+            CREATE FUNCTION conflict() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('attempts') <= 2 THEN RAISE serialization_failure; END IF;
+                RETURN NULL;
+            END $$;
+            CREATE TRIGGER force_conflict BEFORE INSERT ON historical."ResearchPublications"
+                FOR EACH STATEMENT EXECUTE FUNCTION conflict();
+            """);
+        if (persistent)
+        {
+            Func<Task> run = () => materializer.RunAsync(AnalyticsProjectionMode.Incremental, default);
+            (await run.Should().ThrowAsync<PostgresException>()).Which.SqlState.Should().Be(PostgresErrorCodes.SerializationFailure);
+            (await db.Database.SqlQueryRaw<long>("SELECT last_value AS \"Value\" FROM attempts").SingleAsync()).Should().Be(2);
+            (await db.Set<HistoricalRawScanCursor>().AsNoTracking().AnyAsync()).Should().BeFalse();
+            (await db.Set<HistoricalResearchStat>().AsNoTracking().AnyAsync()).Should().BeFalse();
+            return;
+        }
+
+        await db.Database.ExecuteSqlRawAsync("ALTER SEQUENCE attempts RESTART WITH 2");
+        await materializer.RunAsync(AnalyticsProjectionMode.Incremental, default);
+        (await db.Set<HistoricalMatchManifest>().AsNoTracking().SingleAsync()).MatchId.Should().Be(match.Id);
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion)
+            .SumAsync(s => s.Games)).Should().Be(1);
+    }
+
     [Fact]
     public async Task HistoricalIncremental_EventFrontiersAndFixedOverlapAreFairWithTiedTimestampsAndLateCommits()
     {

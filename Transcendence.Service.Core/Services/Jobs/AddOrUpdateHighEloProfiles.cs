@@ -38,6 +38,7 @@ public class AddOrUpdateHighEloProfiles(
         string Puuid, string Tier, string Division, int LeaguePoints, int Wins, int Losses, DateTime ObservedAtUtc = default);
 
     [Queue(HangfireQueues.ApexCrawl)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task Execute(CancellationToken stoppingToken)
     {
         if (await TryAcquireRunAsync(stoppingToken) is not { } runOwner)
@@ -245,26 +246,19 @@ public class AddOrUpdateHighEloProfiles(
         var unchanged = new HashSet<string>(StringComparer.Ordinal);
         foreach (var chunk in leagueStates.Keys.Chunk(1_000))
         {
-            var stored = await context.Summoners.AsNoTracking()
-                .Where(summoner => chunk.Contains(summoner.Puuid) && summoner.UpdatedAt >= refreshedSince)
-                .Select(summoner => new
-                {
-                    summoner.Puuid,
-                    Solo = summoner.Ranks
-                        .Where(rank => rank.QueueType == SoloQueueType)
-                        .Select(rank => new { rank.Tier, rank.RankNumber, rank.LeaguePoints, rank.Wins, rank.Losses })
-                        .FirstOrDefault()
-                })
+            var stored = await context.Ranks.AsNoTracking()
+                .Where(rank => rank.QueueType == SoloQueueType && chunk.Contains(rank.Summoner!.Puuid) &&
+                    rank.Summoner.UpdatedAt >= refreshedSince)
+                .Select(rank => new { rank.Summoner!.Puuid, rank.Tier, rank.RankNumber, rank.LeaguePoints, rank.Wins, rank.Losses })
                 .ToListAsync(stoppingToken);
             foreach (var row in stored)
             {
                 var current = leagueStates[row.Puuid!];
-                if (row.Solo is { } solo &&
-                    solo.Tier == current.Tier &&
-                    solo.RankNumber == current.Division &&
-                    solo.LeaguePoints == current.LeaguePoints &&
-                    solo.Wins == current.Wins &&
-                    solo.Losses == current.Losses)
+                if (row.Tier == current.Tier &&
+                    row.RankNumber == current.Division &&
+                    row.LeaguePoints == current.LeaguePoints &&
+                    row.Wins == current.Wins &&
+                    row.Losses == current.Losses)
                 {
                     unchanged.Add(row.Puuid!);
                 }

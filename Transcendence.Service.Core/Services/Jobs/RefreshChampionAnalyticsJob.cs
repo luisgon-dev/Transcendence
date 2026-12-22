@@ -7,6 +7,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.StaticData.Interfaces;
 
 namespace Transcendence.Service.Core.Services.Jobs;
@@ -16,7 +17,7 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// Runs at 4 AM UTC to minimize user impact.
 /// </summary>
 [DisableConcurrentExecution(timeoutInSeconds: 60 * 60)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[StorageMaintenanceWork(SliceManaged = true)]
 public class RefreshChampionAnalyticsJob(
     IChampionAnalyticsService analyticsService,
     IStaticDataService staticDataService,
@@ -24,7 +25,8 @@ public class RefreshChampionAnalyticsJob(
     IBackgroundJobClient backgroundJobClient,
     IDistributedCache distributedCache,
     IOptions<RefreshChampionAnalyticsJobOptions> options,
-    ILogger<RefreshChampionAnalyticsJob> logger)
+    ILogger<RefreshChampionAnalyticsJob> logger,
+    IStorageMaintenanceSliceGate storage)
 {
     private const string LastRefreshAtCacheKey = "jobs:analytics-refresh:last-success-at";
     private const string LastRefreshPatchCacheKey = "jobs:analytics-refresh:last-patch";
@@ -37,16 +39,28 @@ public class RefreshChampionAnalyticsJob(
     private static readonly string[] Roles = { "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY" };
 
     // Primary rank tiers to pre-warm (covers majority of player base)
-    private static readonly string[] PrimaryTiers = { "Gold", "Platinum", "Emerald", "Diamond", "EMERALD_PLUS" };
+    private static readonly string?[] PrimaryTiers = ["EMERALD_PLUS", null, "Gold", "Platinum", "Emerald", "Diamond"];
 
-    public async Task ExecuteAsync(CancellationToken ct)
-    {
-        await ExecuteInternalAsync("daily", ct);
-    }
+    public Task ExecuteAsync(CancellationToken ct) =>
+        RunSliceAsync(token => ExecuteInternalAsync("daily", token), ct);
 
     [Queue(HangfireQueues.AnalyticsWarm)]
     [CoalesceAnalyticsRun(SkipSuperseded = true)]
-    public async Task ExecuteAdaptiveAsync(CancellationToken ct)
+    public Task ExecuteAdaptiveAsync(CancellationToken ct) => RunSliceAsync(RefreshIfDueAsync, ct);
+
+    private async Task RunSliceAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
+    {
+        try
+        {
+            await StorageMaintenanceSlices.RunAsync(storage, "champion-cache-warm", refresh, ct);
+        }
+        catch (StorageMaintenanceDeferredException)
+        {
+            logger.LogInformation("Champion cache warming yielded to storage maintenance.");
+        }
+    }
+
+    private async Task RefreshIfDueAsync(CancellationToken ct)
     {
         var patchState = await GetCurrentPatchStateAsync(ct);
         if (string.IsNullOrWhiteSpace(patchState.Version))
@@ -93,6 +107,7 @@ public class RefreshChampionAnalyticsJob(
                         && m.Patch == currentPatch
                         && m.FetchedAt != null
                         && m.FetchedAt >= sinceUtc)
+            .Take(effectiveThreshold)
             .CountAsync(ct);
 
         var thresholdMet = newlyFetchedMatches >= effectiveThreshold;
@@ -111,7 +126,7 @@ public class RefreshChampionAnalyticsJob(
             ? $"adaptive-patch-change ({lastRefreshPatch ?? "none"} -> {currentPatch})"
             : stale
                 ? $"adaptive-stale ({effectiveForceRefreshHours}h)"
-                : $"adaptive-threshold ({newlyFetchedMatches} matches/{effectiveLookbackMinutes}m)";
+                : $"adaptive-threshold (at least {newlyFetchedMatches} matches/{effectiveLookbackMinutes}m)";
 
         await ExecuteInternalAsync($"{reason}{(useRampTuning ? ", ramp-mode" : string.Empty)}", ct, useRampTuning);
     }
@@ -152,34 +167,28 @@ public class RefreshChampionAnalyticsJob(
                     currentPatch);
             }
 
+            // A partial warm must not invalidate the same patch again on every heartbeat.
+            await SaveRefreshStateAsync(currentPatch, ct);
+
             // Step 3: Pre-warm tier lists (high value, relatively few combinations)
             foreach (var role in Roles)
             {
                 foreach (var tier in PrimaryTiers)
                 {
+                    ct.ThrowIfCancellationRequested();
                     try
                     {
                         await analyticsService.GetTierListAsync(role, tier, null, null, ct);
                         logger.LogDebug("Pre-warmed tier list: {Role}/{Tier}", role, tier);
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
                         logger.LogWarning(ex, "Failed to pre-warm tier list {Role}/{Tier}", role, tier);
                     }
                 }
-
-                // Also pre-warm "all tiers" tier list per role
-                try
-                {
-                    await analyticsService.GetTierListAsync(role, null, null, null, ct);
-                    logger.LogDebug("Pre-warmed tier list: {Role}/all", role);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex, "Failed to pre-warm tier list {Role}/all", role);
-                }
             }
 
+            ct.ThrowIfCancellationRequested();
             // Step 4: Pre-warm unified tier lists
             try
             {
@@ -187,7 +196,7 @@ public class RefreshChampionAnalyticsJob(
                 await analyticsService.GetTierListAsync("ALL", "EMERALD_PLUS", null, null, ct);
                 logger.LogDebug("Pre-warmed unified tier list variants");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogWarning(ex, "Failed to pre-warm unified tier list variants");
             }
@@ -216,6 +225,7 @@ public class RefreshChampionAnalyticsJob(
                 for (var i = 0; i < roleChampions.Count; i++)
                 {
                     var champ = roleChampions[i];
+                    ct.ThrowIfCancellationRequested();
                     try
                     {
                         await analyticsService.GetWinRatesAsync(
@@ -239,15 +249,13 @@ public class RefreshChampionAnalyticsJob(
                         logger.LogDebug("Pre-warmed analytics for champion {ChampId} in {Role}",
                             champ.ChampionId, role);
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
                         logger.LogWarning(ex, "Failed to pre-warm analytics for champion {ChampId} in {Role}",
                             champ.ChampionId, role);
                     }
                 }
             }
-
-            await SaveRefreshStateAsync(currentPatch, ct);
 
             stopwatch.Stop();
             logger.LogInformation(
@@ -258,7 +266,7 @@ public class RefreshChampionAnalyticsJob(
                 preWarmTier ?? "all",
                 stopwatch.ElapsedMilliseconds);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             stopwatch.Stop();
             logger.LogError(ex, "Analytics refresh failed after {Elapsed}ms", stopwatch.ElapsedMilliseconds);

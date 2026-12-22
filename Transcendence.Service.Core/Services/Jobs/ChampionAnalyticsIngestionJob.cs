@@ -100,7 +100,7 @@ public class ChampionAnalyticsIngestionJob(
             {
                 if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, token)) return;
                 var elapsed = Stopwatch.StartNew();
-                var reconcile = options.Value.CoverageAwareSamplingEnabled && options.Value.RankedRefreshIndexEnabled;
+                var reconcile = options.Value.RankedRefreshIndexEnabled;
                 while (await RankedRefreshIndex.AdvanceAsync(db, token, reconcile: reconcile))
                 {
                     if (elapsed.Elapsed >= TimeSpan.FromSeconds(5) ||
@@ -719,47 +719,11 @@ public class ChampionAnalyticsIngestionJob(
 
         if (jobOptions.PrioritizeRankedHighEloSummoners && highEloTiers.Count > 0)
         {
-            var highEloQuery =
-                from s in db.Summoners.AsNoTracking()
-                join r in db.Ranks.AsNoTracking().Where(r => r.QueueType == "RANKED_SOLO_5x5")
-                    on s.Id equals r.SummonerId
-                where s.GameName != null
-                      && s.TagLine != null
-                      && s.PlatformRegion != null
-                      && highEloTiers.Contains((r.Tier ?? string.Empty).ToUpper())
-                select new
-                {
-                    s.PlatformRegion,
-                    s.GameName,
-                    s.TagLine,
-                    s.UpdatedAt,
-                    RankTier = r.Tier
-                };
-
-            if (region != null)
-                highEloQuery = highEloQuery.Where(x => x.PlatformRegion == region);
-
-            var highEloCandidates = await highEloQuery
-                .OrderBy(x => x.UpdatedAt)
-                .Take(maxCandidates)
-                .Select(x => new
-                {
-                    x.PlatformRegion,
-                    x.GameName,
-                    x.TagLine,
-                    x.UpdatedAt,
-                    x.RankTier
-                })
-                .ToListAsync(ct);
+            var highEloCandidates = await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
+                refreshedBeforeUtc, maxCandidates, ct, jobOptions.RankedRefreshIndexEnabled);
 
             combined.AddRange(highEloCandidates.Select(x => new CandidateSummoner(
-                x.PlatformRegion!,
-                x.GameName!,
-                x.TagLine!,
-                x.UpdatedAt,
-                IsFavorite: false,
-                IsTrackedHighValue: false,
-                x.RankTier)));
+                x.PlatformRegion, x.GameName, x.TagLine, x.UpdatedAt, IsFavorite: false, IsTrackedHighValue: false, x.Tier)));
 
             // Players the apex ladder crawl saw move (W/L or LP) since their last match sync have new
             // ranked games waiting; stalest-first order picks exactly the ones who have NOT played,

@@ -3,6 +3,7 @@ using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
@@ -12,7 +13,7 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// small phase separate prevents an unrelated failure from leaving pro roster changes invisible.
 /// </summary>
 [DisableConcurrentExecution(timeoutInSeconds: 30 * 60)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[StorageMaintenanceWork(SliceManaged = true)]
 public sealed class RefreshProAnalyticsJob(
     TranscendenceContext db,
     IPrecomputedAnalyticsRefresher refresher,
@@ -36,7 +37,16 @@ public sealed class RefreshProAnalyticsJob(
             return;
         }
 
-        var rows = await refresher.RefreshProSurfacesAsync(patch, ct);
+        int rows;
+        try
+        {
+            rows = await refresher.RefreshProSurfacesAsync(patch, ct);
+        }
+        catch (StorageMaintenanceDeferredException)
+        {
+            logger.LogInformation("Pro analytics yielded to storage maintenance. The previous snapshots remain available.");
+            return;
+        }
         await analyticsService.InvalidateProAnalyticsCacheAsync(ct);
 
         logger.LogInformation(

@@ -246,11 +246,13 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         var rows = new List<AnalyticsResponseSnapshot>();
 
         // Pro-playrate: one response per roster scope, all-region.
-        var projected = _proProjection == null ? null : await _proProjection.ReadAsync(patch, ct);
+        var projected = _proProjection == null ? null : await StorageMaintenanceSlices.RunAsync(
+            _storageGate, "pro-roster", token => _proProjection.ReadAsync(patch, token), ct);
         foreach (var scope in AnalyticsSnapshotSerialization.ProScopes)
         {
             var response = projected == null
-                ? await _proService.ComputeProChampionPlayrateAsync(region: null, scope, patch, ct)
+                ? await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-playrate",
+                    token => _proService.ComputeProChampionPlayrateAsync(region: null, scope, patch, token), ct)
                 : ProPlayrateProjection.Aggregate(projected, null, scope, patch);
             rows.Add(new AnalyticsResponseSnapshot
             {
@@ -262,34 +264,33 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
             });
         }
 
-        // Pro-builds: per pro-played (champion, role) x roster scope, all-region. Enumerate the (champion,
-        // role) pairs the active roster (pro OR high-elo) actually plays — much smaller than the general
-        // population — and precompute each scope's response (pro/highelo subsets may be empty; that's fine).
-        var rosterPuuids = projected != null ? [] : await _context.TrackedProSummoners
-            .AsNoTracking()
-            .Where(x => x.IsActive && (x.IsPro || x.IsHighEloOtp))
-            .Select(x => x.Puuid)
-            .Where(p => p != null && p != "")
-            .Distinct()
-            .ToListAsync(ct);
-
-        var pairs = projected != null
-            ? projected.SelectMany(p => p.Counts).Where(c => !string.IsNullOrEmpty(c.Role))
-                .Select(c => new { c.ChampionId, Role = c.Role! }).Distinct().ToList()
-            : rosterPuuids.Count == 0
-            ? []
-            : await BaseParticipants(patch)
-                .Where(mp => mp.Puuid != null && rosterPuuids.Contains(mp.Puuid))
-                .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition! })
-                .Distinct()
-                .ToListAsync(ct);
+        // Resolve the roster's patch once instead of scanning a champion's full history for every scope.
+        var pairs = await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-build-pairs", async token =>
+        {
+            var roster = projected?.Select(p => p.Puuid).Distinct().ToArray() ??
+                await _context.TrackedProSummoners.Where(x => x.IsActive && (x.IsPro || x.IsHighEloOtp) &&
+                    x.Puuid != null && x.Puuid != "").Select(x => x.Puuid).Distinct().ToArrayAsync(token);
+            // Pair discovery follows the recorded PUUID. Build membership follows the current summoner link.
+            var played = projected != null
+                ? projected.SelectMany(p => p.Counts).Where(c => !string.IsNullOrEmpty(c.Role))
+                    .Select(c => new { c.ChampionId, Role = c.Role! }).Distinct().ToList()
+                : await BaseParticipants(patch).Where(mp => mp.Puuid != null && roster.Contains(mp.Puuid))
+                    .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition! }).Distinct().ToListAsync(token);
+            var players = await _context.Summoners.Where(s => roster.Contains(s.Puuid)).Select(s => s.Id).ToArrayAsync(token);
+            const int limit = 50_000;
+            var keys = await BaseParticipants(patch).Where(mp => players.Contains(mp.SummonerId))
+                .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition!, mp.Id }).Take(limit + 1).ToListAsync(token);
+            // Oversized rosters use the full per-pair query, never a truncated sample.
+            var index = keys.Count > limit ? null : keys.ToLookup(k => (k.ChampionId, k.Role), k => k.Id);
+            return played.Select(p => (p.ChampionId, p.Role, Ids: index?[(p.ChampionId, p.Role)].ToArray())).ToList();
+        }, ct);
 
         foreach (var pair in pairs)
         {
             foreach (var scope in AnalyticsSnapshotSerialization.ProScopes)
             {
-                var response = await _proService.ComputeProBuildsAsync(
-                    pair.ChampionId, region: null, pair.Role, scope, patch, ct);
+                var response = await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-build",
+                    token => _proService.ComputeProBuildsAsync(pair.ChampionId, null, pair.Role, scope, patch, token, pair.Ids), ct);
                 rows.Add(new AnalyticsResponseSnapshot
                 {
                     Feature = AnalyticsSnapshotSerialization.ProBuildsFeature,
@@ -301,16 +302,17 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
             }
         }
 
-        await ExecuteInTransactionIfNeededAsync(async () =>
-        {
-            await _context.AnalyticsResponseSnapshots
-                .Where(x => x.Patch == patch &&
-                            (x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature ||
-                             x.Feature == AnalyticsSnapshotSerialization.ProPlayrateFeature))
-                .ExecuteDeleteAsync(ct);
-            _context.AnalyticsResponseSnapshots.AddRange(rows);
-            await _context.SaveChangesAsync(ct);
-        }, ct);
+        await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-publish", token =>
+            ExecuteInTransactionIfNeededAsync(async () =>
+            {
+                await _context.AnalyticsResponseSnapshots
+                    .Where(x => x.Patch == patch &&
+                                (x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature ||
+                                 x.Feature == AnalyticsSnapshotSerialization.ProPlayrateFeature))
+                    .ExecuteDeleteAsync(token);
+                _context.AnalyticsResponseSnapshots.AddRange(rows);
+                await _context.SaveChangesAsync(token);
+            }, token), ct);
 
         _telemetry?.RecordProPlayratePublication(projected != null);
         _logger.LogInformation("Precompute refresh (pro surfaces) patch {Patch}: {Rows} snapshots ({Pairs} pro champion-roles)",

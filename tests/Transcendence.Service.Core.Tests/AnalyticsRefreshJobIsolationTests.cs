@@ -1,3 +1,6 @@
+using Hangfire;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -8,6 +11,8 @@ using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
+using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.StaticData.Interfaces;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Operations;
@@ -143,6 +148,44 @@ public class AnalyticsRefreshJobIsolationTests
             refresher => refresher.RefreshBuildsAsync("16.14", It.IsAny<CancellationToken>()),
             Times.Once);
         harness.Refresher.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChampionWarmStopsAtSliceDeadlineButPropagatesWorkerCancellation(bool shutdown)
+    {
+        await using var harness = await CreateHarnessAsync();
+        using var worker = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var storage = new Mock<IStorageMaintenanceSliceGate>();
+        var releases = 0;
+        storage.Setup(x => x.TryAcquire("champion-cache-warm", worker.Token, null))
+            .Returns(() => new StorageMaintenanceSlice(null, worker.Token, TimeSpan.FromSeconds(1), (_, _) => releases++));
+        harness.Analytics.Setup(x => x.GetTierListAsync(It.IsAny<string>(), It.IsAny<string>(), null, null,
+                It.IsAny<CancellationToken>()))
+            .Returns(async (string? _, string? _, string? _, string? _, CancellationToken token) =>
+            {
+                if (shutdown) worker.Cancel();
+                await Task.Delay(Timeout.Infinite, token);
+                return (TierListResponse)null!;
+            });
+        var job = new RefreshChampionAnalyticsJob(harness.Analytics.Object, Mock.Of<IStaticDataService>(),
+            harness.Db, Mock.Of<IBackgroundJobClient>(), new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
+            Options.Create(new RefreshChampionAnalyticsJobOptions { EnqueueIngestionWhenNoPopularChampions = false }),
+            NullLogger<RefreshChampionAnalyticsJob>.Instance, storage.Object);
+
+        if (shutdown)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => job.ExecuteAsync(worker.Token));
+        else
+        {
+            await job.ExecuteAdaptiveAsync(worker.Token);
+            await job.ExecuteAdaptiveAsync(worker.Token);
+        }
+
+        Assert.Equal(shutdown ? 1 : 2, releases);
+        harness.Analytics.Verify(x => x.InvalidateAnalyticsCacheForPatchAsync("16.14", It.IsAny<CancellationToken>()), Times.Once);
+        harness.Analytics.Verify(x => x.GetTierListAsync(It.IsAny<string>(), It.IsAny<string>(), null, null,
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     private static async Task<Harness> CreateHarnessAsync()

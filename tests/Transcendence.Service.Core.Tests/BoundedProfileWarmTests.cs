@@ -13,6 +13,7 @@ using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Tests.Support;
 
 namespace Transcendence.Service.Core.Tests;
@@ -55,11 +56,17 @@ public sealed class BoundedProfileWarmTests
             });
         }
         await db.SaveChangesAsync();
+        var gate = new Mock<IStorageMaintenanceSliceGate>();
         WarmDefaultChampionProfilesJob NewJob() => new(provider.GetRequiredService<IServiceScopeFactory>(), db,
             Options.Create(new WarmDefaultChampionProfilesJobOptions
             {
                 MinimumGamesToWarm = 1, MaxChampionsPerRun = 1, MaxConcurrency = 1, IncludeProBuilds = false
-            }), NullLogger<WarmDefaultChampionProfilesJob>.Instance, provider.GetRequiredService<HybridCache>());
+            }), NullLogger<WarmDefaultChampionProfilesJob>.Instance, provider.GetRequiredService<HybridCache>(), gate.Object);
+        await NewJob().ExecuteAsync(CancellationToken.None);
+        analytics.VerifyNoOtherCalls();
+        (await db.AnalyticsResponseSnapshots.AnyAsync()).Should().BeFalse();
+        gate.Setup(g => g.TryAcquire("default-profile-warm", CancellationToken.None, 120))
+            .Returns(() => new StorageMaintenanceSlice(null, CancellationToken.None, TimeSpan.FromSeconds(30)));
         await NewJob().ExecuteAsync(CancellationToken.None);
         (await db.AnalyticsResponseSnapshots.CountAsync(row => row.Feature == "profile-warm")).Should().Be(1);
         // If the next short run rescans raw data, the candidate list is empty and it cannot rotate.

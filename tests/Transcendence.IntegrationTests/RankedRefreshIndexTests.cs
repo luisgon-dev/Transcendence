@@ -19,7 +19,7 @@ public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
         var cutoff = DateTime.UtcNow.AddMinutes(-5);
         var region = Guid.NewGuid().ToString("N");
         var other = Guid.NewGuid().ToString("N");
-        string[] tiers = [$"iron-{region}", $"master-{other}"];
+        string[] tiers = [$"IRON-{region}".ToUpperInvariant(), $"MASTER-{other}".ToUpperInvariant()];
         var players = Enumerable.Range(0, 14).Select(i => new Summoner
         {
             Id = Guid.NewGuid(), Puuid = Guid.NewGuid().ToString("N"), PlatformRegion = i % 4 == 0 ? other : region,
@@ -31,6 +31,13 @@ public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
         await db.SaveChangesAsync();
         async Task Compare()
         {
+            foreach (var platform in new string?[] { region, null })
+            {
+                var oldest = await RankedRefreshIndex.ReadHighEloAsync(db, tiers, platform, cutoff, 3, default, true);
+                var canonical = await RankedRefreshIndex.ReadHighEloAsync(db, tiers, platform, cutoff, 3, default, false);
+                oldest.Select(x => x.Id).Should().Equal(canonical.Select(x => x.Id));
+                oldest.Should().HaveCount(3);
+            }
             foreach (var platform in new string?[] { region, null })
             foreach (var activeOnly in new[] { false, true })
             {

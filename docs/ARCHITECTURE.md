@@ -146,7 +146,7 @@ cursor owner rather than taking over its stored progress. Exhausted history fail
 matching stored history row, fenced by operation ID. The worker expires completed leaf
 operations in batches after seven days by default. Status clients treat missing or expired
 records as errors. Live checks that have waited 15 minutes expire before a fresh Riot call.
-Maintenance, lock cleanup and cache warming ticks coalesce by method. When a newer tick of
+The all-region apex crawl, maintenance, lock cleanup and cache warming ticks coalesce by method. When a newer tick of
 the same recurring schedule is pending, running or successful, the worker skips its superseded
 tick. Manual jobs and regional fan-out retain their individual arguments.
 
@@ -317,7 +317,11 @@ restores aggregate reads and uses their embedded sections in both journeys.
   - enabled regions fan out independently
   - per-region coverage targets scale with configured region weights
   - tracked high-value roster candidates are considered before the generic stale summoner pool
-  - ranked Emerald+ candidates are preferred ahead of lower-value fallback rows
+  - ranked Emerald+ candidates are preferred ahead of lower-value fallback rows. Ingestion and
+    summoner maintenance merge the oldest eligible players across tiers from the ranked refresh
+    index, including pending changes and inactive players. During bootstrap, change overflow or
+    when the index is disabled, both use the canonical solo ranks. The apex crawl compares the
+    current ladder with stored solo ranks in batches of up to 1,000 players.
   - within a bucket, apex players whose ladder entry moved since their last match sync go first
     (`Rank.UpdatedAt > Summoner.UpdatedAt`: the crawl stamps the rank after the summoner, a sync stamps
     the summoner); everyone else refreshed inside the stale window (`DataStaleAfterMinutes`) is
@@ -381,6 +385,11 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 
 #### Analytics cache warm-coverage + invalidation
 
+- Daily and adaptive champion cache refreshes use one shared storage slice (60 seconds by default).
+  After invalidation and the empty-patch ingestion check, the worker saves the cooldown before
+  optional warming. Expiry releases the lease and leaves remaining keys to populate on demand.
+  The separate default-profile warmer also cancels in-flight work at the shorter of its run
+  limit and one storage slice. Only completed champions advance their coverage timestamps.
 - Champion analytics use HybridCache (L1 in-memory 1h / L2 Redis 24h via `AnalyticsCacheOptions`). Cache keys vary by champion × role × rankTier × region × patch, so the pre-warm set must match what the frontend actually requests or real reads cold-compute (3–6s) on every miss.
 - `RefreshChampionAnalyticsJob` pre-warms win-rate/build/matchup (and, bounded, pro-build) aggregates for the top champions per role **at the page-default tier** — `Jobs:RefreshChampionAnalytics:PreWarmRankTier` (default `EMERALD_PLUS`), the same tier the champion page reads — instead of the all-ranks key the page never requests by default. Win rates are warmed with no role filter (the profile endpoint reads the full by-role table to resolve the most-played lane).
 - Pro-builds pre-warming is gated by `PreWarmProBuilds` and bounded separately by `ProBuildChampionsPerRoleToPreWarm` (default 8, lower than the standard `ChampionsPerRoleToPreWarm`) because the pro-builds compute is heavier; it warms the role-scoped (most-played-lane) default that the pro-builds page lands on.
@@ -1037,6 +1046,17 @@ Summoner lookups record the identity, cache assembly or reuse, season stats, lat
 Bulk ClickHouse publishers share the PostgreSQL transaction advisory lock and the storage maintenance slice. The historical publisher checks foreground pressure before starting. Under soft pressure it admits one bounded champion partition. Under hard pressure it yields. A stale daily audit compares the bounded canonical rows with the readable partition. An exact match advances the check timestamp without a replacement write. Changed revisions take priority over routine audits. Read selection continues to require the published revision.
 
 ## Active-patch analytical projections
+
+The research publisher tries the historical fact writer's lock for short PostgreSQL ledger
+updates after ClickHouse I/O. A busy writer defers publication to a later tick. On a serialization
+conflict or command timeout, incremental and backfill jobs can retry one raw page per run at half
+size, from the committed cursor and within the remaining pressure, time and WAL budgets.
+
+Pro-build refreshes resolve up to 50,000 participant keys for the roster on the current patch
+once, then restrict each champion, role and scope query to the matching keys. Larger sets use
+the full query for each pair. Each computation releases its storage lease before the next.
+One transaction publishes all scopes, so maintenance can interrupt a refresh without replacing
+the previous complete snapshots.
 
 The pro play-rate worker stores the ranked solo games and wins for each tracked PUUID, patch, champion and role in PostgreSQL. The roster supplies current platform, pro and high-elo membership. A single roster snapshot yields all three publications, including distinct player counts for overlapping scopes. Source writes enqueue affected identities in the same transaction as changes to match eligibility, player identity, champion, role or result. Raw archive pruning invalidates its patch in the prune transaction. A reader uses canonical data while a relevant change is pending or a member's first snapshot is incomplete.
 

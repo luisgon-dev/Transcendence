@@ -87,15 +87,37 @@ internal static class RankedRefreshIndex
         return moreWork;
     }
 
+    internal static async Task<List<RankedRefreshPlayer>> ReadHighEloAsync(TranscendenceContext db, string[] tiers,
+        string? region, DateTime cutoff, int take, CancellationToken ct, bool enabled)
+    {
+        if (enabled && db.Database.IsNpgsql())
+        {
+            var indexed = await ReadIndexedAsync(db, tiers, region, false, cutoff, take, ct);
+            if (indexed != null)
+                return indexed.OrderBy(p => p.UpdatedAt).ThenBy(p => p.Id).Take(take).ToList();
+        }
+
+        Reads.Add(1, new KeyValuePair<string, object?>("source", "canonical"));
+        return await Canonical(db, region, false, cutoff).Where(p => tiers.Contains(p.Tier.ToUpper()))
+            .OrderBy(p => p.UpdatedAt).ThenBy(p => p.Id).Take(take).ToListAsync(ct);
+    }
+
     internal static async Task<List<RankedRefreshPlayer>> ReadAsync(TranscendenceContext db, string[] tiers, string? region,
         bool activeOnly, DateTime cutoff, int take, CancellationToken ct, bool enabled = true)
     {
         if (tiers.Length == 0) return [];
-        if (!enabled || !db.Database.IsNpgsql())
+        if (enabled && db.Database.IsNpgsql())
         {
-            Reads.Add(1, new KeyValuePair<string, object?>("source", "canonical"));
-            return await ReadCanonicalAsync(db, tiers, region, activeOnly, cutoff, take, ct);
+            var indexed = await ReadIndexedAsync(db, tiers, region, activeOnly, cutoff, take, ct);
+            if (indexed != null) return indexed;
         }
+        Reads.Add(1, new KeyValuePair<string, object?>("source", "canonical"));
+        return await ReadCanonicalAsync(db, tiers, region, activeOnly, cutoff, take, ct);
+    }
+
+    private static async Task<List<RankedRefreshPlayer>?> ReadIndexedAsync(TranscendenceContext db, string[] tiers,
+        string? region, bool activeOnly, DateTime cutoff, int take, CancellationToken ct)
+    {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var ready = await db.Set<RankedRefreshCursor>().AnyAsync(x => x.Id == 1 && x.CompletedAtUtc != null, ct);
         var pending = await db.Set<RankedRefreshChange>().OrderBy(x => x.Id).Select(x => x.SummonerId)
@@ -104,7 +126,7 @@ internal static class RankedRefreshIndex
         {
             Reads.Add(1, new KeyValuePair<string, object?>("source", ready ? "pending_overflow" : "bootstrap"));
             await tx.CommitAsync(ct);
-            return await ReadCanonicalAsync(db, tiers, region, activeOnly, cutoff, take, ct);
+            return null;
         }
 
         var regionFilter = region is null ? "" : """AND c."PlatformRegion"=@region""";

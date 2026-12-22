@@ -45,6 +45,13 @@ public class AnalyticsLaneIsolationTests
     }
 
     [Theory]
+    [InlineData(typeof(WarmDefaultChampionProfilesJob))]
+    [InlineData(typeof(RefreshChampionAnalyticsJob))]
+    [InlineData(typeof(RefreshProAnalyticsJob))]
+    public void WarmJobsReleaseStorageBetweenSlices(Type jobType) =>
+        jobType.GetCustomAttribute<StorageMaintenanceWorkAttribute>()!.SliceManaged.Should().BeTrue();
+
+    [Theory]
     [InlineData(typeof(RefreshCoachingFactsJob), nameof(RefreshCoachingFactsJob.ExecuteBackfillAsync), HangfireQueues.AnalyticsBackfill)]
     [InlineData(typeof(RefreshHistoricalAnalyticsJob), nameof(RefreshHistoricalAnalyticsJob.ExecuteBackfillAsync), HangfireQueues.AnalyticsBackfill)]
     [InlineData(typeof(RefreshHistoricalAnalyticsJob), nameof(RefreshHistoricalAnalyticsJob.ExecuteArchiveAsync), HangfireQueues.AnalyticsArchiveReplay)]

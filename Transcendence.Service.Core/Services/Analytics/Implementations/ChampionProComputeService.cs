@@ -38,7 +38,8 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         string? role,
         string scope,
         string patch,
-        CancellationToken ct)
+        CancellationToken ct,
+        Guid[]? participantIdsForPair = null)
     {
         var normalizedRegion = string.IsNullOrWhiteSpace(region) ? "ALL" : region.Trim().ToUpperInvariant();
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? "ALL" : role.Trim().ToUpperInvariant();
@@ -97,6 +98,9 @@ public sealed class ChampionProComputeService : IChampionProComputeService
             .FromSuccessfulMatches()
             .InRankedSoloQueue()
             .Where(mp => trackedSummonerIds.Contains(mp.SummonerId));
+
+        if (participantIdsForPair != null)
+            participantQuery = participantQuery.Where(mp => participantIdsForPair.Contains(mp.Id));
 
         if (!string.Equals(normalizedRole, "ALL", StringComparison.Ordinal))
             participantQuery = participantQuery.Where(mp => mp.TeamPosition == normalizedRole);

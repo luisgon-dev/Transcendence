@@ -12,6 +12,7 @@ using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
@@ -25,17 +26,30 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// Per-champion work is still bounded internally to yield the DB to ingestion/API demand.
 /// </summary>
 [DisableConcurrentExecution(timeoutInSeconds: 60 * 60)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[StorageMaintenanceWork(SliceManaged = true)]
 public class WarmDefaultChampionProfilesJob(
     IServiceScopeFactory scopeFactory,
     TranscendenceContext db,
     IOptions<WarmDefaultChampionProfilesJobOptions> options,
     ILogger<WarmDefaultChampionProfilesJob> logger,
-    HybridCache cache)
+    HybridCache cache,
+    IStorageMaintenanceSliceGate storage)
 {
     [Queue(HangfireQueues.AnalyticsWarm)]
     [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct)
+    {
+        try
+        {
+            await StorageMaintenanceSlices.RunAsync(storage, "default-profile-warm", WarmAsync, ct, options.Value.MaxRunSeconds);
+        }
+        catch (StorageMaintenanceDeferredException)
+        {
+            logger.LogInformation("Default profile warming yielded to storage maintenance.");
+        }
+    }
+
+    private async Task WarmAsync(CancellationToken ct)
     {
         var opts = options.Value;
         var stopwatch = Stopwatch.StartNew();
@@ -98,8 +112,6 @@ public class WarmDefaultChampionProfilesJob(
             await gate.WaitAsync(ct);
             try
             {
-                if (stopwatch.Elapsed.TotalSeconds >= Math.Max(1, opts.MaxRunSeconds))
-                    return;
                 // Fresh DI scope per champion -> isolated DbContext. The analytics compute path is
                 // not safe to run concurrently on a single shared context, so we don't reuse this
                 // job's injected db for the per-champion work.
@@ -136,7 +148,7 @@ public class WarmDefaultChampionProfilesJob(
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Interlocked.Increment(ref failed);
                 logger.LogWarning(ex, "Failed to warm default profile for champion {ChampionId}", championId);

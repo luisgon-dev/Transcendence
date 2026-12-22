@@ -599,40 +599,11 @@ public class SummonerMaintenanceJob(
 
         if (options.PrioritizeRankedHighEloSummoners && highEloTiers.Count > 0)
         {
-            var highEloQuery =
-                from s in db.Summoners.AsNoTracking()
-                join r in db.Ranks.AsNoTracking().Where(r => r.QueueType == "RANKED_SOLO_5x5")
-                    on s.Id equals r.SummonerId
-                where s.GameName != null
-                      && s.TagLine != null
-                      && s.PlatformRegion != null
-                      && s.UpdatedAt <= staleCutoffUtc
-                      && highEloTiers.Contains((r.Tier ?? string.Empty).ToUpper())
-                select new
-                {
-                    s.PlatformRegion,
-                    s.GameName,
-                    s.TagLine,
-                    s.UpdatedAt,
-                    RankTier = r.Tier
-                };
-
-            if (region != null)
-                highEloQuery = highEloQuery.Where(x => x.PlatformRegion == region);
-
-            var highEloCandidates = await highEloQuery
-                .OrderBy(x => x.UpdatedAt)
-                .Take(maxCandidates)
-                .ToListAsync(ct);
+            var highEloCandidates = await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
+                staleCutoffUtc, maxCandidates, ct, analyticsOptions.Value.RankedRefreshIndexEnabled);
 
             combined.AddRange(highEloCandidates.Select(x => new CandidateSummoner(
-                x.PlatformRegion!,
-                x.GameName!,
-                x.TagLine!,
-                x.UpdatedAt,
-                IsFavorite: false,
-                IsTrackedHighValue: false,
-                x.RankTier)));
+                x.PlatformRegion, x.GameName, x.TagLine, x.UpdatedAt, IsFavorite: false, IsTrackedHighValue: false, x.Tier)));
         }
 
         var trackedSummonerQuery = db.Summoners

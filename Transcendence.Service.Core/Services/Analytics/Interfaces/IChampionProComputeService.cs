@@ -22,7 +22,8 @@ public interface IChampionProComputeService
         string? role,
         string scope,
         string patch,
-        CancellationToken ct);
+        CancellationToken ct,
+        Guid[]? participantIdsForPair = null);
 
     /// <summary>
     /// Computes champions ranked by pick/play frequency among tracked pro / high-elo players.

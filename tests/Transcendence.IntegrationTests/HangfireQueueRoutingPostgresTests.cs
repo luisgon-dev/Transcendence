@@ -172,8 +172,11 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
             Job.FromExpression<RefreshDatasetStatsJob>(x => x.ExecuteAsync(default)),
             Job.FromExpression<RefreshChampionAnalyticsJob>(x => x.ExecuteAdaptiveAsync(default)),
             Job.FromExpression<RefreshLeaderboardsJob>(x => x.ExecuteAsync(default)),
-            Job.FromExpression<RefreshProAnalyticsJob>(x => x.ExecuteAsync(default))
+            Job.FromExpression<RefreshProAnalyticsJob>(x => x.ExecuteAsync(default)),
+            Job.FromExpression<AddOrUpdateHighEloProfiles>(x => x.Execute(default))
         ];
+        foreach (var region in new[] { "NA1", "EUW1" })
+            client.Enqueue<AddOrUpdateHighEloProfiles>(x => x.ExecuteForRegionAsync(region, default)).Should().NotBeNullOrEmpty();
         foreach (var tick in ticks)
         {
             var id = client.Create(tick, new EnqueuedState());

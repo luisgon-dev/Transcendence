@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
@@ -150,12 +151,31 @@ public sealed class HistoricalAnalyticsMaterializer(TranscendenceContext db,
             else
             {
                 var exhaustedStreams = new HashSet<int>();
+                Task<ProjectionBatch> ReadPageAsync() => StorageMaintenanceSlices.RunAsync(storage,
+                    mode == AnalyticsProjectionMode.Incremental ? "historical-incremental" : "historical-backfill",
+                    slice => mode == AnalyticsProjectionMode.Incremental
+                        ? MaterializeIncrementalBatchAsync(Math.Min(batchSize, max - completed), slice, exhaustedStreams)
+                        : MaterializeBackfillBatchAsync(Math.Min(batchSize, max - completed), slice, exhaustedStreams), token);
+
+                var retried = false;
                 for (var page = 0; page < Math.Clamp(Settings.MaxDiscoveryPagesPerRun, 1, 200) && completed < max && await WithinBudget(); page++)
                 {
-                    var result = await StorageMaintenanceSlices.RunAsync(storage, mode == AnalyticsProjectionMode.Incremental ? "historical-incremental" : "historical-backfill",
-                        slice => mode == AnalyticsProjectionMode.Incremental
-                            ? MaterializeIncrementalBatchAsync(Math.Min(batchSize, max - completed), slice, exhaustedStreams)
-                            : MaterializeBackfillBatchAsync(Math.Min(batchSize, max - completed), slice, exhaustedStreams), token);
+                    ProjectionBatch result;
+                    try
+                    {
+                        result = await ReadPageAsync();
+                    }
+                    catch (Exception error) when (!retried && !token.IsCancellationRequested &&
+                        error.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.SerializationFailure } or TimeoutException)
+                    {
+                        // The failed transaction rolled back its cursor and facts together. Reload both.
+                        db.ChangeTracker.Clear();
+                        if (!await WithinBudget()) break;
+                        retried = true;
+                        batchSize = Math.Max(1, batchSize / 2);
+                        logger.LogWarning(error, "Retrying one historical {Mode} page with at most {Size} matches.", mode, batchSize);
+                        result = await ReadPageAsync();
+                    }
                     completed += result.Count;
                     if (mode == AnalyticsProjectionMode.Backfill && page == 0 && await WithinBudget())
                         await StorageMaintenanceSlices.RunAsync(storage, "historical-reconcile",

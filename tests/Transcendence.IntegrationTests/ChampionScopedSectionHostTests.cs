@@ -49,6 +49,12 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             (await ReadAsync(scope)).Should().Be(pending);
 
             (await OwnedRows(db, scope.Patch).CountAsync()).Should().Be(2);
+            var payloads = await OwnedRows(db, scope.Patch).OrderBy(row => row.Feature).Select(row => row.Payload).ToArrayAsync();
+            var blocked = ActivatorUtilities.CreateInstance<RefreshRequestedChampionSectionsJob>(
+                host.ServiceProvider, new TestAnalyticsPressure(hard: true));
+            await blocked.ExecuteAsync(Ct);
+            (await OwnedRows(db, scope.Patch).OrderBy(row => row.Feature).Select(row => row.Payload).ToArrayAsync())
+                .Should().Equal(payloads);
             await DrainAsync();
             var ready = await ReadAsync(scope);
             ready.Builds.State.Should().Be(ChampionSectionState.Ready);

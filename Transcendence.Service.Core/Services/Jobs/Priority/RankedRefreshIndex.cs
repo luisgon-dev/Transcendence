@@ -5,6 +5,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Service.Core.Services.Analytics;
 
 namespace Transcendence.Service.Core.Services.Jobs.Priority;
 
@@ -23,7 +24,6 @@ internal static class RankedRefreshIndex
     private static readonly Meter Meter = new("Transcendence.IngestionThroughput");
     private static readonly Counter<long> Reads = Meter.CreateCounter<long>("ranked_refresh.reads");
     private const int PageSize = 2048;
-    private const int MaxPendingAtRead = 512;
     private const string SoloQueue = "RANKED_SOLO_5x5";
 
     internal static async Task<bool> AdvanceAsync(TranscendenceContext db, CancellationToken ct, int pageSize = PageSize, bool reconcile = true)
@@ -88,11 +88,11 @@ internal static class RankedRefreshIndex
     }
 
     internal static async Task<List<RankedRefreshPlayer>> ReadHighEloAsync(TranscendenceContext db, string[] tiers,
-        string? region, DateTime cutoff, int take, CancellationToken ct, bool enabled)
+        string? region, DateTime cutoff, int take, CancellationToken ct, bool enabled, IAnalyticsPressureGate? pressure = null)
     {
         if (enabled && db.Database.IsNpgsql())
         {
-            var indexed = await ReadIndexedAsync(db, tiers, region, false, cutoff, take, ct);
+            var indexed = await ReadIndexedAsync(db, tiers, region, false, cutoff, take, ct, pressure);
             if (indexed != null)
                 return indexed.OrderBy(p => p.UpdatedAt).ThenBy(p => p.Id).Take(take).ToList();
         }
@@ -103,12 +103,12 @@ internal static class RankedRefreshIndex
     }
 
     internal static async Task<List<RankedRefreshPlayer>> ReadAsync(TranscendenceContext db, string[] tiers, string? region,
-        bool activeOnly, DateTime cutoff, int take, CancellationToken ct, bool enabled = true)
+        bool activeOnly, DateTime cutoff, int take, CancellationToken ct, bool enabled = true, IAnalyticsPressureGate? pressure = null)
     {
         if (tiers.Length == 0) return [];
         if (enabled && db.Database.IsNpgsql())
         {
-            var indexed = await ReadIndexedAsync(db, tiers, region, activeOnly, cutoff, take, ct);
+            var indexed = await ReadIndexedAsync(db, tiers, region, activeOnly, cutoff, take, ct, pressure);
             if (indexed != null) return indexed;
         }
         Reads.Add(1, new KeyValuePair<string, object?>("source", "canonical"));
@@ -116,19 +116,23 @@ internal static class RankedRefreshIndex
     }
 
     private static async Task<List<RankedRefreshPlayer>?> ReadIndexedAsync(TranscendenceContext db, string[] tiers,
-        string? region, bool activeOnly, DateTime cutoff, int take, CancellationToken ct)
+        string? region, bool activeOnly, DateTime cutoff, int take, CancellationToken ct, IAnalyticsPressureGate? pressure)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var ready = await db.Set<RankedRefreshCursor>().AnyAsync(x => x.Id == 1 && x.CompletedAtUtc != null, ct);
         var pending = await db.Set<RankedRefreshChange>().OrderBy(x => x.Id).Select(x => x.SummonerId)
-            .Take(MaxPendingAtRead + 1).ToArrayAsync(ct);
-        if (!ready || pending.Length > MaxPendingAtRead)
+            .Take(PageSize + 1).ToArrayAsync(ct);
+        if (!ready || pending.Length > PageSize)
         {
             Reads.Add(1, new KeyValuePair<string, object?>("source", ready ? "pending_overflow" : "bootstrap"));
             await tx.CommitAsync(ct);
+            // When pressure stalls index maintenance, full scans by each region prolong the stall.
+            if (ready && pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct))
+                return [];
             return null;
         }
 
+        pending = pending.Distinct().ToArray();
         var regionFilter = region is null ? "" : """AND c."PlatformRegion"=@region""";
         var sql = $$"""
             SELECT p."SummonerId" AS "Id",s."PlatformRegion",s."GameName",s."TagLine",p."UpdatedAt",t.tier AS "Tier"

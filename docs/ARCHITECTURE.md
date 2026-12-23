@@ -319,8 +319,8 @@ restores aggregate reads and uses their embedded sections in both journeys.
   - tracked high-value roster candidates are considered before the generic stale summoner pool
   - ranked Emerald+ candidates are preferred ahead of lower-value fallback rows. Ingestion and
     summoner maintenance merge the oldest eligible players across tiers from the ranked refresh
-    index, including pending changes and inactive players. During bootstrap, change overflow or
-    when the index is disabled, both use the canonical solo ranks. The apex crawl compares the
+    index, including pending changes and inactive players. During bootstrap or when the index is
+    disabled, both use the canonical solo ranks. The apex crawl compares the
     current ladder with stored solo ranks in batches of up to 250 players.
   - within a bucket, apex players whose ladder entry moved since their last match sync go first
     (`Rank.UpdatedAt > Summoner.UpdatedAt`: the crawl stamps the rank after the summoner, a sync stamps
@@ -1022,12 +1022,16 @@ Historical replay can project a verified archive chunk into typed Parquet on the
 
 Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
 
+Under soft database or host pressure, each matchup source batch materializes at most 25 changed matches. Hard pressure defers the page without advancing past unprocessed matches. Requested champion build and matchup sections also wait during hard pressure without spending a retry. The existing 45-minute request lifetime still applies.
+
 The matchup discovery index `IX_Matches_MatchupDiscovery` leads with `(Patch, MatchDate, Id)` over all successfully fetched Solo/Duo matches, including legacy queue encodings and remakes. It intentionally has no 300-second duration floor: the narrower Build Lab discovery index cannot satisfy the existing matchup eligibility contract. Source discovery can therefore seek directly into the selected patch rather than traversing older raw history. The indexes coexist during rollout. Rank pages and champion fallback pages have durable checkpoints; partial champion counts remain in a separate staging table until that champion is complete, preserving the previous application's generation-resume semantics during rollback.
 
 
 ### Ranked coverage discovery
 
-The dispatcher indexes eligible solo-queue players by tier, activity, profile refresh time and summoner ID. A second index adds region to the same ordering. Every application change to solo rank, refresh time or eligibility records the affected player in the source transaction, including bulk Riot ID freshness updates. The existing dispatcher drains those changes and bootstraps or reconciles the roster in key order under the shared maintenance lease. The bootstrap cursor survives restarts. Once built, each deficient tier seeks the oldest eligible players directly. A repeatable-read snapshot overlays any pending changes before applying the tier quota. Initial bootstrap and an overfull pending queue use the canonical selector. All tiers share one bounded role lookup.
+The dispatcher indexes eligible solo-queue players by tier, activity, profile refresh time and summoner ID. A second index adds region to the same ordering. Every application change to solo rank, refresh time or eligibility records the affected player in the source transaction, including bulk Riot ID freshness updates. The existing dispatcher drains those changes and bootstraps or reconciles the roster in key order under the shared maintenance lease. The bootstrap cursor survives restarts. Once built, each deficient tier seeks the oldest eligible players directly. All tiers share one bounded role lookup.
+
+High-elo selection and coverage sampling overlay up to one maintenance page (2,048 pending changes) in a repeatable-read snapshot before applying quotas. Larger backlogs use canonical ranks unless hard pressure is blocking index maintenance. In that case both producers defer only the ranked selection for this pass, leaving all changes pending for the dispatcher. This avoids repeated full scans across regions while the index catches up.
 
 ### Maintenance writes
 

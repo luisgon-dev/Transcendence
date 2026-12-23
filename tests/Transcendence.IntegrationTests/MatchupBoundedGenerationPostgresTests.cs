@@ -232,6 +232,25 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         int TimelineGames, long Gold, long Xp, DateTime? Latest);
 
     [Fact]
+    public async Task Matchup_source_preserves_pending_rows_under_hard_pressure_and_limits_soft_pressure_writes()
+    {
+        var patch = $"matchup-{Guid.NewGuid():N}"[..20];
+        await using var db = NewDb();
+        for (var i = 0; i < 26; i++) AddMatch(db, patch, i, DateTime.UtcNow.AddMinutes(-5));
+        await db.SaveChangesAsync();
+
+        var gate = new DeferralGate();
+        var options = new PrecomputedAnalyticsOptions { MatchupMaxSourcePagesPerRun = 1 };
+        var sources = db.ChampionMatchupSourceMatches.Where(row => row.Patch == patch);
+        await AdvanceAsync(patch, gate, options, new TestAnalyticsPressure(hard: true));
+        (await sources.CountAsync()).Should().Be(0);
+        await AdvanceAsync(patch, gate, options, new TestAnalyticsPressure(hard: false));
+        (await sources.CountAsync()).Should().Be(25);
+        await AdvanceAsync(patch, gate, options);
+        (await sources.CountAsync()).Should().Be(26);
+    }
+
+    [Fact]
     public async Task Committed_source_rank_and_champion_pages_resume_and_publish_complete_corrected_generations()
     {
         var patch = $"matchup-{Guid.NewGuid():N}"[..20];
@@ -352,7 +371,8 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         throw new InvalidOperationException("Bounded generation did not finish.");
     }
 
-    private async Task AdvanceAsync(string patch, IStorageMaintenanceSliceGate gate, PrecomputedAnalyticsOptions? options = null)
+    private async Task AdvanceAsync(string patch, IStorageMaintenanceSliceGate gate, PrecomputedAnalyticsOptions? options = null,
+        IAnalyticsPressureGate? pressure = null)
     {
         await using var db = NewDb(gate is DeferralGate deferral ? deferral : null);
         var computeOptions = Options.Create(new ChampionAnalyticsComputeOptions());
@@ -366,7 +386,7 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
                 MatchupRankBatchSize = 2, MatchupMaxRankBatchesPerRun = 1,
                 MatchupChampionBatchSize = 1, MatchupMaxChampionBatchesPerRun = 1,
                 MatchupChampionFactPageSize = 1, MaxGenerationResumeAttempts = 1, MatchupMinimumRefreshMinutes = 0
-            }), storageGate: gate);
+            }), storageGate: gate, buildPressure: pressure);
         await refresher.RefreshMatchupsAsync(patch, CancellationToken.None);
     }
 

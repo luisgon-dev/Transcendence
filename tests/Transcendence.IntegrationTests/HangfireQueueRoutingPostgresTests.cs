@@ -100,7 +100,7 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
         async Task StartAttempt(string id)
         {
             await using var start = new NpgsqlCommand(
-                $"INSERT INTO {schema}.state(jobid,name,createdat) VALUES (@id,'Processing',now())", db);
+                $"INSERT INTO {schema}.state(jobid,name,createdat,data) VALUES (@id,'Processing',now(),'{{}}')", db);
             start.Parameters.AddWithValue("id", long.Parse(id));
             await start.ExecuteNonQueryAsync();
         }

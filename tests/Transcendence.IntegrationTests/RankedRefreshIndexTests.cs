@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Repositories.Interfaces;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Jobs.Priority;
 
 namespace Transcendence.IntegrationTests;
@@ -11,6 +12,44 @@ namespace Transcendence.IntegrationTests;
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class RankedRefreshIndexTests(PostgresIntegrationFixture fixture)
 {
+    [Fact]
+    public async Task OnePendingPageIncludesTheLastChangeAndOverflowDefersOnlyUnderHardPressure()
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        while (await RankedRefreshIndex.AdvanceAsync(db, ct)) ct.ThrowIfCancellationRequested();
+        var region = Guid.NewGuid().ToString("N");
+        var cutoff = DateTime.UtcNow;
+        var pressure = new TestAnalyticsPressure(hard: true);
+        var player = new Summoner
+        {
+            Id = Guid.NewGuid(), Puuid = Guid.NewGuid().ToString("N"), GameName = "pending", TagLine = "test",
+            PlatformRegion = region, UpdatedAt = cutoff.AddHours(-1), LastActiveAtUtc = cutoff,
+            Ranks = [new Rank { QueueType = "RANKED_SOLO_5x5", Tier = "MASTER" }]
+        };
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "RankedRefreshChanges" ("SummonerId") SELECT gen_random_uuid() FROM generate_series(1,2047)
+            """, ct);
+        db.Summoners.Add(player);
+        await db.SaveChangesAsync(ct);
+        Task<List<RankedRefreshPlayer>> HighElo() =>
+            RankedRefreshIndex.ReadHighEloAsync(db, ["MASTER"], region, cutoff, 1, ct, true, pressure);
+        Task<List<RankedRefreshPlayer>> Coverage(IAnalyticsPressureGate? gate) =>
+            RankedRefreshIndex.ReadAsync(db, ["MASTER"], region, true, cutoff, 1, ct, pressure: gate);
+
+        (await HighElo()).Single().Id.Should().Be(player.Id);
+        (await Coverage(pressure)).Single().Id.Should().Be(player.Id);
+        db.Add(new RankedRefreshChange { SummonerId = player.Id });
+        await db.SaveChangesAsync(ct);
+        (await HighElo()).Should().BeEmpty();
+        (await Coverage(pressure)).Should().BeEmpty();
+        (await Coverage(new TestAnalyticsPressure(hard: false))).Single().Id.Should().Be(player.Id);
+        while (await RankedRefreshIndex.AdvanceAsync(db, ct)) ct.ThrowIfCancellationRequested();
+        (await HighElo()).Single().Id.Should().Be(player.Id);
+    }
+
     [Fact]
     public async Task RegionalAndGlobalSlotsMatchCanonicalOrderAcrossBootstrapChangesAndRollback()
     {

@@ -561,7 +561,7 @@ public class ChampionAnalyticsIngestionJob(
         try
         {
             ranked = await RankedRefreshIndex.ReadAsync(db, tiers, region, activeOnly, refreshedBeforeUtc, take, ct,
-                settings.RankedRefreshIndexEnabled);
+                settings.RankedRefreshIndexEnabled, pressure);
         }
         catch (Npgsql.PostgresException error) when (settings.RankedRefreshIndexEnabled &&
             error.SqlState is Npgsql.PostgresErrorCodes.UndefinedTable or Npgsql.PostgresErrorCodes.UndefinedColumn)
@@ -720,7 +720,7 @@ public class ChampionAnalyticsIngestionJob(
         if (jobOptions.PrioritizeRankedHighEloSummoners && highEloTiers.Count > 0)
         {
             var highEloCandidates = await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
-                refreshedBeforeUtc, maxCandidates, ct, jobOptions.RankedRefreshIndexEnabled);
+                refreshedBeforeUtc, maxCandidates, ct, jobOptions.RankedRefreshIndexEnabled, pressure);
 
             combined.AddRange(highEloCandidates.Select(x => new CandidateSummoner(
                 x.PlatformRegion, x.GameName, x.TagLine, x.UpdatedAt, IsFavorite: false, IsTrackedHighValue: false, x.Tier)));

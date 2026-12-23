@@ -431,6 +431,14 @@ public partial class PrecomputedAnalyticsRefresher
     private async Task<int> MaterializeSourcePointsAsync(string patch, List<MatchupSourcePoint> points, CancellationToken ct)
     {
         if (points.Count == 0) return 0;
+        var batchSize = Math.Clamp(_precomputedOptions.MatchupSourceMatchBatchSize, 1, 100);
+        if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Backfill, ct))
+        {
+            if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                throw new StorageMaintenanceDeferredException("matchup-source-pressure");
+            batchSize = Math.Min(batchSize, 25);
+        }
+
         var ids = points.Where(point => point.MatchDate != long.MinValue).Select(point => point.MatchId).ToArray();
         var ledgers = await _context.ChampionMatchupSourceMatches.AsNoTracking().Where(row => ids.Contains(row.MatchId))
             .ToDictionaryAsync(row => row.MatchId, ct);
@@ -449,7 +457,6 @@ public partial class PrecomputedAnalyticsRefresher
 
         var candidates = new List<Guid>();
         var consumed = points.Count;
-        var batchSize = Math.Clamp(_precomputedOptions.MatchupSourceMatchBatchSize, 1, 100);
         for (var i = 0; i < points.Count; i++)
         {
             var point = points[i];

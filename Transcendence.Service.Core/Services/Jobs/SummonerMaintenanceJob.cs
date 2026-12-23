@@ -6,6 +6,7 @@ using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.Service;
 using Transcendence.Data.Repositories.Interfaces;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
@@ -26,7 +27,8 @@ public class SummonerMaintenanceJob(
     IOptions<SummonerMaintenanceJobOptions> options,
     IOptions<ChampionAnalyticsIngestionJobOptions> analyticsOptions,
     IOptions<MultiRegionIngestionOptions> multiRegionOptions,
-    ILogger<SummonerMaintenanceJob> logger)
+    ILogger<SummonerMaintenanceJob> logger,
+    IAnalyticsPressureGate? pressure = null)
 {
     private static readonly TimeSpan QueueFailureLockReleaseTimeout = TimeSpan.FromSeconds(5);
     private const string ProducerKeyBase = nameof(SummonerMaintenanceJob);
@@ -600,7 +602,7 @@ public class SummonerMaintenanceJob(
         if (options.PrioritizeRankedHighEloSummoners && highEloTiers.Count > 0)
         {
             var highEloCandidates = await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
-                staleCutoffUtc, maxCandidates, ct, analyticsOptions.Value.RankedRefreshIndexEnabled);
+                staleCutoffUtc, maxCandidates, ct, analyticsOptions.Value.RankedRefreshIndexEnabled, pressure);
 
             combined.AddRange(highEloCandidates.Select(x => new CandidateSummoner(
                 x.PlatformRegion, x.GameName, x.TagLine, x.UpdatedAt, IsFavorite: false, IsTrackedHighValue: false, x.Tier)));

@@ -237,7 +237,7 @@ public sealed class ChampionScopedSectionService(
         return rows.AnyAsync(ct);
     }
 
-    internal async Task DrainAsync(CancellationToken ct)
+    internal async Task DrainAsync(CancellationToken ct, IAnalyticsPressureGate? pressure = null)
     {
         if (!schedule.Value.EnableRefreshRequestedChampionSections)
             return;
@@ -259,7 +259,11 @@ public sealed class ChampionScopedSectionService(
             foreach (var (row, state) in candidates
                          .Select(row => (Row: row, State: Deserialize<AttemptState>(row.Payload)))
                          .Where(candidate => candidate.State?.IsDue(now) == true).Take(BatchSize))
+            {
+                if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, token))
+                    break;
                 await ProcessAsync(row, state!, token);
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

@@ -147,8 +147,8 @@ matching stored history row, fenced by operation ID. The worker expires complete
 operations in batches after seven days by default. Status clients treat missing or expired
 records as errors. Live checks that have waited 15 minutes expire before a fresh Riot call.
 The all-region apex crawl, maintenance, lock cleanup and cache warming ticks coalesce by method. When a newer tick of
-the same recurring schedule is pending, running or successful, the worker skips its superseded
-tick. Manual jobs and regional fan-out retain their individual arguments.
+the same recurring schedule is pending, running or successful, the worker skips a superseded
+tick only on its first attempt. A previously started tick can resume after a worker restart. Manual jobs and regional fan-out retain their individual arguments.
 
 Login verifies credentials before acquiring the account lock. It reloads the account and
 checks the verified hash and lockout again under the same lock used by password reset.
@@ -321,7 +321,7 @@ restores aggregate reads and uses their embedded sections in both journeys.
     summoner maintenance merge the oldest eligible players across tiers from the ranked refresh
     index, including pending changes and inactive players. During bootstrap, change overflow or
     when the index is disabled, both use the canonical solo ranks. The apex crawl compares the
-    current ladder with stored solo ranks in batches of up to 1,000 players.
+    current ladder with stored solo ranks in batches of up to 250 players.
   - within a bucket, apex players whose ladder entry moved since their last match sync go first
     (`Rank.UpdatedAt > Summoner.UpdatedAt`: the crawl stamps the rank after the summoner, a sync stamps
     the summoner); everyone else refreshed inside the stale window (`DataStaleAfterMinutes`) is
@@ -1046,6 +1046,11 @@ Summoner lookups record the identity, cache assembly or reuse, season stats, lat
 Bulk ClickHouse publishers share the PostgreSQL transaction advisory lock and the storage maintenance slice. The historical publisher checks foreground pressure before starting. Under soft pressure it admits one bounded champion partition. Under hard pressure it yields. A stale daily audit compares the bounded canonical rows with the readable partition. An exact match advances the check timestamp without a replacement write. Changed revisions take priority over routine audits. Read selection continues to require the published revision.
 
 ## Active-patch analytical projections
+
+A covering PostgreSQL index supports exact historical rollup verification by schema, champion,
+role, patch, region, tier and rank provenance. The full-patch tabular refresh uses twice the
+analytics command timeout (90 seconds by default, bounded to 60–180 seconds), then restores
+the caller's timeout even on cancellation.
 
 The research publisher tries the historical fact writer's lock for short PostgreSQL ledger
 updates after ClickHouse I/O. A busy writer defers publication to a later tick. On a serialization

@@ -171,6 +171,21 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
 
     public async Task<PrecomputedAnalyticsRefreshResult> RefreshTabularCoreAsync(string patch, CancellationToken ct)
     {
+        // The full patch scan competes with ingestion. Keep the longer budget local to this refresh.
+        var previousTimeout = _context.Database.GetCommandTimeout();
+        _context.Database.SetCommandTimeout(Math.Clamp(_precomputedOptions.CommandTimeoutSeconds * 2, 60, 180));
+        try
+        {
+            return await RefreshTabularPatchAsync(patch, ct);
+        }
+        finally
+        {
+            _context.Database.SetCommandTimeout(previousTimeout);
+        }
+    }
+
+    private async Task<PrecomputedAnalyticsRefreshResult> RefreshTabularPatchAsync(string patch, CancellationToken ct)
+    {
         var database = _context.Database;
         var patchLock = "analytics-tabular:" + patch;
         if (database.CurrentTransaction != null)

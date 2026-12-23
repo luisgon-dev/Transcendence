@@ -28,7 +28,12 @@ public sealed class CoalesceAnalyticsRunAttribute : JobFilterAttribute, IClientF
         if (latest?.Job?.Method == context.BackgroundJob.Job.Method &&
             latest.CreatedAt > context.BackgroundJob.CreatedAt &&
             latest.State is "Enqueued" or "Processing" or "Succeeded")
-            context.Canceled = true;
+        {
+            // A worker restart can put the same job into Processing twice. Let it resume.
+            var history = context.Storage.GetMonitoringApi().JobDetails(context.BackgroundJob.Id)?.History;
+            if (history?.Count(s => s.StateName == ProcessingState.StateName) == 1)
+                context.Canceled = true;
+        }
     }
 
     public void OnPerformed(PerformedContext context) { }

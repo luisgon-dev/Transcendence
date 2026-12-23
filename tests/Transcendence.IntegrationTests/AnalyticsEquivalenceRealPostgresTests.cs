@@ -51,6 +51,20 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
     }
 
     [Fact]
+    public async Task CancelledTabularRefreshRestoresTheCallersTimeout()
+    {
+        await using var db = NewDb();
+        db.Database.SetCommandTimeout(7);
+        var pro = new ChampionProComputeService(db, Options.Create(ComputeOptions()));
+        var builds = new ChampionBuildComputeService(db, Options.Create(ComputeOptions()), NullLogger<ChampionBuildComputeService>.Instance);
+        var refresher = new PrecomputedAnalyticsRefresher(db, builds, pro, Options.Create(new TieringOptions()),
+            NullLogger<PrecomputedAnalyticsRefresher>.Instance);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            refresher.RefreshTabularCoreAsync(UniquePatch(), new CancellationToken(canceled: true)));
+        db.Database.GetCommandTimeout().Should().Be(7);
+    }
+
+    [Fact]
     public async Task QueuedRefreshReadsTheSnapshotCommittedByThePreviousLockHolder()
     {
         var patch = UniquePatch();
@@ -381,9 +395,11 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
         var buildService = new ChampionBuildComputeService(db, Options.Create(ComputeOptions()),
             NullLogger<ChampionBuildComputeService>.Instance);
         var proService = new ChampionProComputeService(db, Options.Create(ComputeOptions()));
+        var previousTimeout = db.Database.GetCommandTimeout();
         await new PrecomputedAnalyticsRefresher(db, buildService, proService,
                 Options.Create(new TieringOptions()), NullLogger<PrecomputedAnalyticsRefresher>.Instance)
             .RefreshTabularCoreAsync(patch, CancellationToken.None);
+        db.Database.GetCommandTimeout().Should().Be(previousTimeout);
     }
 
     private static async Task SeedAsync(TranscendenceContext db, string patch)

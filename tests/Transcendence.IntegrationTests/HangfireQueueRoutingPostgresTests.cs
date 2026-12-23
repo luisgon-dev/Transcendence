@@ -70,12 +70,14 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
     }
 
     [Fact]
-    public void Legacy_recurring_ticks_drain_only_when_a_newer_run_of_the_same_schedule_exists()
+    public async Task Legacy_recurring_ticks_drain_only_when_a_newer_run_of_the_same_schedule_exists()
     {
-        var storage = CreateStorage();
+        var schema = $"hangfire_resume_{Guid.NewGuid():N}"[..28];
+        var storage = CreateStorage(schema);
         var client = new BackgroundJobClient(storage, new JobFilterCollection());
         var tick = Job.FromExpression<RefreshLockLifecycleJob>(job => job.ExecuteAsync(default));
         var prior = client.Create(tick, new EnqueuedState());
+        var another = client.Create(tick, new EnqueuedState());
         var latest = client.Create(tick, new EnqueuedState());
         using var connection = storage.GetConnection();
         using (var tx = connection.CreateWriteTransaction())
@@ -93,12 +95,25 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
             filter.OnPerforming(context);
             return context.Canceled;
         }
+        await using var db = new NpgsqlConnection(fixture.ConnectionString);
+        await db.OpenAsync();
+        async Task StartAttempt(string id)
+        {
+            await using var start = new NpgsqlCommand(
+                $"INSERT INTO {schema}.state(jobid,name,createdat,data) VALUES (@id,'Processing',now(),'{{}}')", db);
+            start.Parameters.AddWithValue("id", long.Parse(id));
+            await start.ExecuteNonQueryAsync();
+        }
+        await StartAttempt(prior);
         Skip(prior, "").Should().BeFalse();
         Skip(prior, "another").Should().BeFalse();
         Skip(prior, "cleanup").Should().BeTrue();
         Skip(latest, "cleanup").Should().BeFalse();
+        await StartAttempt(prior);
+        Skip(prior, "cleanup").Should().BeFalse("a deployment interrupted this tick after it started");
+        await StartAttempt(another);
         client.ChangeState(latest, new DeletedState()).Should().BeTrue();
-        Skip(prior, "cleanup").Should().BeFalse();
+        Skip(another, "cleanup").Should().BeFalse();
     }
 
     [Fact]

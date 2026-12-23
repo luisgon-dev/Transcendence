@@ -244,7 +244,7 @@ public class AddOrUpdateHighEloProfiles(
     {
         var refreshedSince = nowUtc - FullRefreshInterval;
         var unchanged = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var chunk in leagueStates.Keys.Chunk(1_000))
+        foreach (var chunk in leagueStates.Keys.Chunk(250))
         {
             var stored = await context.Ranks.AsNoTracking()
                 .Where(rank => rank.QueueType == SoloQueueType && chunk.Contains(rank.Summoner!.Puuid) &&

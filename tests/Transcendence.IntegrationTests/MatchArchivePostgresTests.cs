@@ -513,6 +513,17 @@ public sealed partial class MatchArchivePostgresTests(PostgresIntegrationFixture
             new StorageMaintenanceSlice(null, cancellationToken, TimeSpan.FromSeconds(60), (expired, seconds) => Slices.Add((expired, seconds)));
     }
 
+    [Fact]
+    public async Task HistoricalVerificationHasAValidCoveringIndex()
+    {
+        var definition = await db.Database.SqlQueryRaw<string>("""
+            SELECT pg_get_indexdef(indexrelid) AS "Value" FROM pg_index
+            WHERE indexrelid = 'historical."IX_ParticipantFacts_RollupVerification"'::regclass AND indisvalid AND indisready
+            """).SingleAsync();
+        definition.Should().Contain("\"PlatformRegion\", \"RankTier\", \"RankProvenance\"")
+            .And.Contain("INCLUDE (\"Win\", \"GoldDiffAt15\", \"XpDiffAt15\", \"CsDiffAt15\")");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

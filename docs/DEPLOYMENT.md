@@ -332,6 +332,10 @@ space on the database volume. Check both WAL segment availability and continuous
 summary coverage from the parent manifest before retrying a failed incremental.
 After promotion, update the installed backup and performance report units from the
 signed bundle and reload systemd. Preserve host-specific overrides.
+For an existing web performance installation, update `transcendence-web-perf.service`
+and `transcendence-web-perf.timer` from the verified bundle's `scripts/ops` directory.
+Restart only the timer after reloading systemd. Check its next local run falls between
+01:40 and 02:00, ahead of the incremental backup.
 
 Each backup validates data-file checksums with `pg_verifybackup`, validates the included WAL with
 `pg_waldump`, uploads encrypted artifacts, checks restic, and reads back the manifest. Only then is

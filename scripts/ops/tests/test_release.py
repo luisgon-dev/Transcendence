@@ -136,7 +136,9 @@ class ContractTests(ReleaseFixture):
         self.assertIn(unit, manifest['files'])
         self.assertIn('TimeoutStartSec=3h', (self.bundle / unit).read_text().splitlines())
         self.assertIn('scripts/ops/postgres-performance-report.sh', manifest['files'])
-        for name in ('backup', 'backup-full', 'postgres-performance-report'):
+        self.assertIn('scripts/ops/web-perf-sweep.sh', manifest['files'])
+        self.assertIn('scripts/ops/transcendence-web-perf.timer', manifest['files'])
+        for name in ('backup', 'backup-full', 'postgres-performance-report', 'web-perf'):
             unit = f'scripts/ops/transcendence-{name}.service'
             self.assertIn(unit, manifest['files'])
             lines = (self.bundle / unit).read_text().splitlines()

@@ -232,6 +232,38 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         int TimelineGames, long Gold, long Xp, DateTime? Latest);
 
     [Fact]
+    public async Task CleanupPrunesOnlyOneBoundedPageOfTheObsoleteGeneration()
+    {
+        var patch = $"cleanup-{Guid.NewGuid():N}"[..20];
+        await using var db = NewDb();
+        var now = DateTime.UtcNow;
+        var generations = Enumerable.Range(0, 3).Select(i => new ChampionMatchupSnapshot
+        {
+            Id = Guid.NewGuid(), Patch = patch, IsActive = i == 0, CompletedAtUtc = now.AddHours(-i),
+            Status = i == 0 ? ChampionMatchupSnapshotStatus.Ready : ChampionMatchupSnapshotStatus.Retired,
+            StartedAtUtc = now.AddHours(-i - 1), SourceCutoffUtc = now.AddHours(-i - 1)
+        }).ToArray();
+        db.ChampionMatchupSnapshots.AddRange(generations);
+        await db.SaveChangesAsync();
+        foreach (var generation in generations)
+        {
+            var count = generation == generations[2] ? 10001 : 1;
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "ChampionMatchupStats" ("Id", "SnapshotId", "Patch", "RankTier", "ChampionId", "Role",
+                    "OpponentChampionId", "Games", "Wins", "TimelineGames", "SumGoldDiffAt15", "SumXpDiffAt15", "ComputedAtUtc")
+                SELECT gen_random_uuid(), {generation.Id}, {patch}, 'MASTER', 1, 'TOP', n, 1, 1, 0, 0, 0, {now}
+                FROM generate_series(1, {count}) n
+                """);
+        }
+        var options = new PrecomputedAnalyticsOptions { RetainedMatchupGenerations = 1, MatchupMinimumRefreshMinutes = 45 };
+        await AdvanceAsync(patch, new DeferralGate(), options);
+        var rows = db.ChampionMatchupStats.Where(row => row.Patch == patch);
+        (await rows.Select(row => row.SnapshotId).ToArrayAsync()).Should().BeEquivalentTo(generations.Select(g => (Guid?)g.Id));
+        await AdvanceAsync(patch, new DeferralGate(), options);
+        (await rows.Select(row => row.SnapshotId).ToArrayAsync()).Should().BeEquivalentTo(generations.Take(2).Select(g => (Guid?)g.Id));
+    }
+
+    [Fact]
     public async Task Matchup_source_preserves_pending_rows_under_hard_pressure_and_limits_soft_pressure_writes()
     {
         var patch = $"matchup-{Guid.NewGuid():N}"[..20];

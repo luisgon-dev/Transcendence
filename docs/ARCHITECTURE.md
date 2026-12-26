@@ -1022,6 +1022,10 @@ Historical replay can project a verified archive chunk into typed Parquet on the
 
 Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
 
+Cleanup selects up to 10,000 physical rows from one obsolete generation in the same PostgreSQL
+statement that deletes them. This avoids sorting retired matchup rows by UUID. Active, building
+and retained generations stay outside the selection.
+
 Under soft database or host pressure, each matchup source batch materializes at most 25 changed matches. Hard pressure defers the page without advancing past unprocessed matches. Requested champion build and matchup sections also wait during hard pressure without spending a retry. The existing 45-minute request lifetime still applies.
 
 The matchup discovery index `IX_Matches_MatchupDiscovery` leads with `(Patch, MatchDate, Id)` over all successfully fetched Solo/Duo matches, including legacy queue encodings and remakes. It intentionally has no 300-second duration floor: the narrower Build Lab discovery index cannot satisfy the existing matchup eligibility contract. Source discovery can therefore seek directly into the selected patch rather than traversing older raw history. The indexes coexist during rollout. Rank pages and champion fallback pages have durable checkpoints; partial champion counts remain in a separate staging table until that champion is complete, preserving the previous application's generation-resume semantics during rollback.
@@ -1052,9 +1056,13 @@ Bulk ClickHouse publishers share the PostgreSQL transaction advisory lock and th
 ## Active-patch analytical projections
 
 A covering PostgreSQL index supports exact historical rollup verification by schema, champion,
-role, patch, region, tier and rank provenance. The full-patch tabular refresh uses twice the
-analytics command timeout (90 seconds by default, bounded to 60–180 seconds), then restores
+role, patch, region, tier and rank provenance. The hourly tabular refresh starts at minute 37,
+between the quarter-hour archive runs. It uses three times the analytics command timeout
+(135 seconds by default, bounded to 60–180 seconds), then restores
 the caller's timeout even on cancellation.
+
+Live polling checks patch readiness by counting only up to the configured match threshold.
+It probes role data by match ID across all successful matches on the current patch.
 
 The research publisher tries the historical fact writer's lock for short PostgreSQL ledger
 updates after ClickHouse I/O. A busy writer defers publication to a later tick. On a serialization

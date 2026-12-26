@@ -18,6 +18,14 @@ if args[0]=='run':
     (staging/'web_lab.prom').write_text('transcendence_web_lab_last_success_unixtime_seconds 1\n')
 '''
 class PerfTests(unittest.TestCase):
+    def test_sweep_can_finish_before_backup_on_a_busy_host(self):
+        unit = SCRIPT.with_name('transcendence-web-perf.service').read_text()
+        timer = SCRIPT.with_name('transcendence-web-perf.timer').read_text()
+        self.assertIn('IOSchedulingClass=best-effort\nIOSchedulingPriority=7', unit)
+        self.assertIn('OnCalendar=*-*-* 01:40:00', timer)
+        self.assertIn('RandomizedDelaySec=20m', timer)
+        self.assertIn('TimeoutStartSec=30min', unit)
+
     def run_case(self,fail):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);bin=root/'bin';bin.mkdir()

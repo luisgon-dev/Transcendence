@@ -34,6 +34,8 @@ def build(revision, records, output):
     paths += [ROOT / "scripts/ops/transcendence-release.service"]
     paths += [ROOT / "scripts/ops/postgres-performance-report.sh",
               ROOT / "scripts/ops/transcendence-postgres-performance-report.service"]
+    paths += [ROOT / "scripts/ops/web-perf-sweep.sh", ROOT / "scripts/ops/transcendence-web-perf.service",
+              ROOT / "scripts/ops/transcendence-web-perf.timer"]
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.service"))
     paths += sorted((ROOT / "scripts/ops").glob("transcendence-backup*.timer"))
     paths += [ROOT / "scripts/ops/transcendence-restore-drill.service",

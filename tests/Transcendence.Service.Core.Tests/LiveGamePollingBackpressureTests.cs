@@ -7,6 +7,9 @@ using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LiveGame;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Data.Models.LoL.Static;
+using Match = Transcendence.Data.Models.LoL.Match.Match;
 using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
@@ -19,6 +22,45 @@ namespace Transcendence.Service.Core.Tests;
 
 public sealed class LiveGamePollingBackpressureTests
 {
+    [Fact]
+    public async Task ReadinessRequiresARoleOnASuccessfulCurrentPatchMatchBeyondTheCountThreshold()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        await using var db = new SqliteCompatibleTranscendenceContext(
+            new DbContextOptionsBuilder<TranscendenceContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        db.Patches.Add(new Patch { Version = "16.24", IsActive = true });
+        var player = Summoner("First", "NA1", DateTime.UtcNow);
+        void AddGame(string patch, FetchStatus status, string? role)
+        {
+            var match = new Match { Id = Guid.NewGuid(), MatchId = Guid.NewGuid().ToString("N"), Patch = patch, Status = status };
+            db.MatchParticipants.Add(new MatchParticipant
+            {
+                Match = match, Summoner = player, TeamPosition = role, ParticipantId = 1
+            });
+        }
+        AddGame("16.23", FetchStatus.Success, "TOP");
+        AddGame("16.24", FetchStatus.TemporaryFailure, "TOP");
+        AddGame("16.24", FetchStatus.Success, " ");
+        AddGame("16.24", FetchStatus.Success, null);
+        await db.SaveChangesAsync();
+        var polling = new Mock<ILiveGamePollingService>();
+        polling.Setup(x => x.FetchCurrentGameAsync("NA1", "First", "TAG", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new LiveGameProbeDeferredException("NA1", TimeSpan.FromSeconds(30)));
+        var job = new LiveGamePollingJob(db, Mock.Of<ISummonerBootstrapService>(), polling.Object,
+            Mock.Of<ILiveGameSnapshotRepository>(), Mock.Of<IRefreshLockRepository>(),
+            Options.Create(new LiveGamePollingJobOptions { PauseWhileChampionAnalyticsUnavailable = true, PollOnlyFavoriteSummoners = false }),
+            Options.Create(new ChampionAnalyticsIngestionJobOptions { MinimumSuccessfulMatchesForCurrentPatch = 1 }),
+            NullLogger<LiveGamePollingJob>.Instance);
+        await job.ExecuteAsync();
+        polling.VerifyNoOtherCalls();
+        AddGame("16.24", FetchStatus.Success, "TOP");
+        await db.SaveChangesAsync();
+        await job.ExecuteAsync();
+        polling.Verify(x => x.FetchCurrentGameAsync("NA1", "First", "TAG", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     public async Task PausedRegionPreservesStoredGameAndOtherRegionsStillRun()
     {

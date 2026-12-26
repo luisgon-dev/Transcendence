@@ -538,7 +538,7 @@ Budgets are in `scripts/perf/web-budgets.json`. Keys are ceilings on the median 
 
 ### The trend
 
-`transcendence-web-perf.timer` runs the same runner nightly on the prod box against
+`transcendence-web-perf.timer` runs the same runner between 01:40 and 02:00 host time against
 `https://transcend.kronic.one`, and writes Prometheus exposition to a textfile that node-exporter
 serves. **CI never writes to Prometheus** — no receiver, no pushgateway, no exposed port, no
 credentials in CI. See `scripts/ops/README.md` for the runbook.
@@ -846,7 +846,8 @@ Champion analytics surfaces have independent recurring-job ownership. Heavy aggr
 one-worker `analytics-batch` pool; response warming has a separate one-worker `analytics-warm` pool:
 
 - `refresh-precomputed-analytics` publishes only the tabular core
-  (`Jobs:Schedule:RefreshPrecomputedAnalyticsCron`, default `30 * * * *`).
+  (`Jobs:Schedule:RefreshPrecomputedAnalyticsCron`, default `37 * * * *`). This staggers it
+  between the quarter-hour archive runs that can take the exclusive storage lock.
   A committed active-patch transition also queues the first tabular rollup.
 - `refresh-champion-matchups` advances the incremental/resumable matchup generation
   (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `*/5 * * * *`).

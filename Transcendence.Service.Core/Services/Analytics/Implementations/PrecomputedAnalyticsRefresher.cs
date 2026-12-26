@@ -173,7 +173,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     {
         // The full patch scan competes with ingestion. Keep the longer budget local to this refresh.
         var previousTimeout = _context.Database.GetCommandTimeout();
-        _context.Database.SetCommandTimeout(Math.Clamp(_precomputedOptions.CommandTimeoutSeconds * 2, 60, 180));
+        _context.Database.SetCommandTimeout(Math.Clamp(_precomputedOptions.CommandTimeoutSeconds * 3, 60, 180));
         try
         {
             return await RefreshTabularPatchAsync(patch, ct);

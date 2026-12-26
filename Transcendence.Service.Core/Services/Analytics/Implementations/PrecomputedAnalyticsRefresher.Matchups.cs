@@ -1008,8 +1008,20 @@ public partial class PrecomputedAnalyticsRefresher
             .Select(row => (Guid?)row.Id).FirstOrDefaultAsync(ct);
         if (obsoleteId is not { } id) return;
         var rows = _context.ChampionMatchupStats.Where(row => row.SnapshotId == id);
-        await rows.Where(row => rows.OrderBy(candidate => candidate.Id).Select(candidate => candidate.Id).Take(10_000).Contains(row.Id))
-            .ExecuteDeleteAsync(ct);
+        if (IsMatchupPostgres)
+        {
+            // Delete a bounded set of physical rows without sorting the retired generation by random UUID.
+            await _context.Database.ExecuteSqlAsync($"""
+                DELETE FROM "ChampionMatchupStats" WHERE "SnapshotId" = {id} AND ctid = ANY(ARRAY(
+                    SELECT ctid FROM "ChampionMatchupStats" WHERE "SnapshotId" = {id} LIMIT 10000
+                ))
+                """, ct);
+        }
+        else
+        {
+            await rows.Where(row => rows.OrderBy(candidate => candidate.Id).Select(candidate => candidate.Id).Take(10_000).Contains(row.Id))
+                .ExecuteDeleteAsync(ct);
+        }
         var ranks = _context.ChampionMatchupRankSnapshots.Where(row => row.SnapshotId == id);
         await ranks.Where(row => ranks.OrderBy(candidate => candidate.SummonerId).Select(candidate => candidate.SummonerId)
             .Take(20_000).Contains(row.SummonerId)).ExecuteDeleteAsync(ct);

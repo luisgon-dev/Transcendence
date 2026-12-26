@@ -7,6 +7,14 @@ namespace Transcendence.Service.Core.Tests;
 public class WorkerSchedulingPolicyTests
 {
     [Fact]
+    public void TabularRefreshStartsBetweenQuarterHourArchiveRuns()
+    {
+        var schedule = new WorkerJobScheduleOptions();
+        schedule.ArchiveMatchesCron.Should().Be("*/15 * * * *");
+        schedule.RefreshPrecomputedAnalyticsCron.Should().Be("37 * * * *");
+    }
+
+    [Fact]
     public void BuildDescriptors_DefaultAndDevelopmentProfiles_KeepMandatoryBaselineParity()
     {
         var policy = CreatePolicyWithDevelopmentOverrides(new WorkerSchedulingProfileDefinition

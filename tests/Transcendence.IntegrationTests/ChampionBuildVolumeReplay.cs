@@ -191,6 +191,20 @@ internal static class ChampionBuildVolumeReplay
                 (await db.ChampionBuildSnapshots.CountAsync(s => s.Patch == patch)).Should().Be(2);
             }
             await BeginNextGenerationAsync();
+            // The retained refresh must share large-scope slots with first publications, even on a busy disk.
+            foreach (var id in new[] { 99, 100 })
+                db.Add(new ChampionBuildRefreshScope { Patch = patch, ChampionId = id, Role = "MIDDLE",
+                    EligibleGames = count, AttemptedAtUtc = DateTime.UnixEpoch });
+            await db.SaveChangesAsync();
+            var waiting = db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == patch && s.ChampionId >= 99);
+            var previousAttempt = await scope.Select(s => s.AttemptedAtUtc).SingleAsync();
+            gate.BlockWork = true;
+            await RunWorkerAsync(1);
+            (await waiting.CountAsync(s => s.AttemptedAtUtc > previousAttempt)).Should().Be(1);
+            await RunWorkerAsync(1);
+            (await scope.Select(s => s.AttemptedAtUtc).SingleAsync()).Should().BeAfter(previousAttempt);
+            gate.BlockWork = false;
+            await waiting.ExecuteDeleteAsync();
             await db.MatchParticipants.Where(p => p.Id == removed).ExecuteUpdateAsync(s => s.SetProperty(p => p.TeamPosition,"MIDDLE"));
             var changedScope = await db.Set<ChampionBuildWork>().SingleAsync(w => w.Patch == patch);
             var captured = await db.Set<ChampionBuildWorkPage>().AsNoTracking().SingleAsync(p => p.WorkId == changedScope.Id && p.Revision != null);

@@ -80,14 +80,17 @@ public partial class PrecomputedAnalyticsRefresher
             .OrderByDescending(HasUnfinishedWork).ThenBy(s => s.AttemptedAtUtc)
             .ThenBy(s => s.ChampionId).ThenBy(s => s.Role, StringComparer.Ordinal).ToList();
         var canary = due.FirstOrDefault(s => s.EligibleGames > 0 && _buildPartition?.IsCanary(s.ChampionId, s.Role) == true);
-        var large = due.FirstOrDefault(s => s.EligibleGames > largeLimit && s != canary);
+        var lastLarge = scopes.Where(s => s.EligibleGames > largeLimit).MaxBy(s => s.AttemptedAtUtc);
+        // A retained refresh can stay unfinished for hours. Share the slot with first publications.
+        var preferFirstPublication = lastLarge?.PublishedRevision != Guid.Empty;
+        var large = due.Where(s => s.EligibleGames > largeLimit && s != canary)
+            .OrderByDescending(s => (s.PublishedRevision == Guid.Empty) == preferFirstPublication).FirstOrDefault();
         var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary).ToList();
-        var largeOverdue = large != null && !scopes.Any(s => s.EligibleGames > largeLimit && s.AttemptedAtUtc > now.AddMinutes(-10));
+        var largeOverdue = large != null && lastLarge?.AttemptedAtUtc <= now.AddMinutes(-10);
         if (mode == AnalyticsProjectionMode.Incremental && large != null && small.Count > 0)
         {
             var lastSmall = scopes.Where(s => s.EligibleGames <= largeLimit).Max(s => s.AttemptedAtUtc);
-            var lastLarge = scopes.Where(s => s.EligibleGames > largeLimit).Max(s => s.AttemptedAtUtc);
-            largeOverdue = lastSmall >= lastLarge;
+            largeOverdue = lastSmall >= lastLarge?.AttemptedAtUtc;
         }
         var order = new[] { canary, largeOverdue ? large : small.FirstOrDefault(), largeOverdue ? small.FirstOrDefault() : large }
             .OfType<ChampionBuildRefreshScope>().Concat(small).Distinct()

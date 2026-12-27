@@ -72,11 +72,15 @@ public partial class PrecomputedAnalyticsRefresher
 
             if (!snapshot.RankSnapshotComplete)
             {
+                // The patch lock excludes fact writers. Recheck on resume so clean pages can use just (Patch, SummonerId).
+                bool? needsCutoff = null;
                 for (var batch = 0; batch < Math.Clamp(_precomputedOptions.MatchupMaxRankBatchesPerRun, 1, 200); batch++)
                 {
                     if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
                         throw new StorageMaintenanceDeferredException("matchup-rank-pressure");
-                    if (await Slice("matchup-rank", token => EnsureRankSnapshotSliceAsync(snapshot, token))) break;
+                    needsCutoff ??= !IsMatchupPostgres || await Slice("matchup-metadata", token =>
+                        _context.ChampionMatchupFacts.AnyAsync(f => f.Patch == patch && f.UpdatedAtUtc > snapshot.SourceCutoffUtc, token));
+                    if (await Slice("matchup-rank", token => EnsureRankSnapshotSliceAsync(snapshot, token, needsCutoff.Value))) break;
                 }
                 if (!snapshot.RankSnapshotComplete) throw new StorageMaintenanceDeferredException("matchup-rank-budget");
             }
@@ -630,27 +634,16 @@ public partial class PrecomputedAnalyticsRefresher
         while (!await EnsureRankSnapshotSliceAsync(snapshot, ct)) ct.ThrowIfCancellationRequested();
     }
 
-    private async Task<bool> EnsureRankSnapshotSliceAsync(ChampionMatchupSnapshot snapshot, CancellationToken ct)
+    private async Task<bool> EnsureRankSnapshotSliceAsync(ChampionMatchupSnapshot snapshot, CancellationToken ct, bool needsCutoff = true)
     {
         var checkpoint = await _context.ChampionMatchupSnapshots.AsNoTracking().Where(row => row.Id == snapshot.Id)
             .Select(row => new { row.LastRankSummonerId, row.RankSnapshotComplete }).SingleAsync(ct);
         if (checkpoint.RankSnapshotComplete) { snapshot.RankSnapshotComplete = true; return true; }
         var size = Math.Clamp(_precomputedOptions.MatchupRankBatchSize, 1, 2000);
-        List<Guid> ids;
-        if (IsMatchupPostgres && checkpoint.LastRankSummonerId is { } last)
-            ids = await _context.Database.SqlQuery<Guid>($"""
-                SELECT DISTINCT f."SummonerId" AS "Value" FROM "ChampionMatchupFacts" f
-                WHERE f."Patch" = {snapshot.Patch} AND f."UpdatedAtUtc" <= {snapshot.SourceCutoffUtc}
-                    AND f."SummonerId" > {last}
-                ORDER BY f."SummonerId" LIMIT {size}
-                """).ToListAsync(ct);
-        else
-        {
-            var query = _context.ChampionMatchupFacts.AsNoTracking().Where(fact => fact.Patch == snapshot.Patch &&
-                fact.UpdatedAtUtc <= snapshot.SourceCutoffUtc);
-            if (checkpoint.LastRankSummonerId is { } id) query = query.Where(fact => fact.SummonerId.CompareTo(id) > 0);
-            ids = await query.Select(fact => fact.SummonerId).Distinct().OrderBy(id => id).Take(size).ToListAsync(ct);
-        }
+        var query = _context.ChampionMatchupFacts.AsNoTracking().Where(fact => fact.Patch == snapshot.Patch);
+        if (needsCutoff) query = query.Where(fact => fact.UpdatedAtUtc <= snapshot.SourceCutoffUtc);
+        if (checkpoint.LastRankSummonerId is { } last) query = query.Where(fact => fact.SummonerId > last);
+        var ids = await query.Select(fact => fact.SummonerId).Distinct().OrderBy(id => id).Take(size).ToListAsync(ct);
         var complete = ids.Count < size;
         await ExecuteInTransactionIfNeededAsync(async () =>
         {

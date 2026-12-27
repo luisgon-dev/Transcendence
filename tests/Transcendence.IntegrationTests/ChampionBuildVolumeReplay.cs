@@ -207,6 +207,13 @@ internal static class ChampionBuildVolumeReplay
                 snapshot.Payload.Should().Be(BuildSnapshotSerialization.Serialize(expected));
             }
             var previousCaptures = reads.Captures;
+            var previousVerifications = reads.Verifications;
+            var published = DateTime.UtcNow.AddMinutes(-11);
+            await scope.ExecuteUpdateAsync(s => s.SetProperty(p => p.AttemptedAtUtc, published)
+                .SetProperty(p => p.CompletedAtUtc, published));
+            (await RunWorkerAsync(1, retain: true)).Should().Be(0,
+                "retained inputs outlive the attempt deadline but a published build is still fresh");
+            reads.Verifications.Should().Be(previousVerifications);
             await scope.ExecuteUpdateAsync(s => s.SetProperty(p => p.AttemptedAtUtc, DateTime.UnixEpoch));
             (await RunWorkerAsync(1, retain: true)).Should().Be(2);
             reads.Captures.Should().Be(previousCaptures);

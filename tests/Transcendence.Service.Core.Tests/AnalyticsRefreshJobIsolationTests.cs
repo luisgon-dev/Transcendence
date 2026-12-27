@@ -25,10 +25,13 @@ namespace Transcendence.Service.Core.Tests;
 
 public class AnalyticsRefreshJobIsolationTests
 {
-    [Fact]
-    public async Task AdaptiveWarmUsesSnapshotOnlyBuildsForPopularChampions()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdaptiveWarmUsesPublishedDataOnly(bool published)
     {
         await using var harness = await CreateHarnessAsync();
+        if (!published) await harness.Db.ChampionRoleTierStats.ExecuteDeleteAsync();
         harness.Db.MatchParticipants.Add(new MatchParticipant
         {
             ChampionId = 54, TeamPosition = "TOP", ParticipantId = 1, TeamId = 100,
@@ -48,9 +51,14 @@ public class AnalyticsRefreshJobIsolationTests
 
         await job.ExecuteAdaptiveAsync(default);
 
-        harness.Analytics.Verify(x => x.WarmBuildsSnapshotAsync(54, "TOP", "EMERALD_PLUS", "16.14",
-            It.IsAny<CancellationToken>()), Times.Once);
-        Assert.DoesNotContain(harness.Analytics.Invocations, call => call.Method.Name == nameof(IChampionAnalyticsService.GetBuildsAsync));
+        harness.Analytics.Verify(x => x.WarmLaneSnapshotsAsync(54, "TOP", "EMERALD_PLUS", "16.14", true,
+            It.IsAny<CancellationToken>()), published ? Times.Once() : Times.Never());
+        if (!published)
+            harness.Analytics.Verify(x => x.GetTierListAsync(It.IsAny<string>(), It.IsAny<string>(), null, null,
+                It.IsAny<CancellationToken>()), Times.Never);
+        Assert.DoesNotContain(harness.Analytics.Invocations, call => call.Method.Name is
+            nameof(IChampionAnalyticsService.GetBuildsAsync) or nameof(IChampionAnalyticsService.GetMatchupsAsync) or
+            nameof(IChampionAnalyticsService.GetProBuildsAsync));
     }
 
     [Fact]
@@ -285,8 +293,8 @@ public class AnalyticsRefreshJobIsolationTests
             ReleaseDate = DateTime.UtcNow,
             IsActive = true
         });
+        db.ChampionRoleTierStats.Add(new ChampionRoleTierStat { Patch = "16.14", ChampionId = 54, Role = "TOP", Games = 1 });
         await db.SaveChangesAsync();
-
         var analytics = new Mock<IChampionAnalyticsService>();
         analytics
             .Setup(service => service.InvalidateAnalyticsCacheForPatchAsync(

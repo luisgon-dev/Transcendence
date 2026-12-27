@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics;
@@ -41,6 +42,7 @@ public sealed class BoundedProfileWarmTests
         var db = root.ServiceProvider.GetRequiredService<TranscendenceContext>();
         await db.Database.EnsureCreatedAsync();
         db.Patches.Add(new Patch { Version = "16.19", IsActive = true, ReleaseDate = DateTime.UtcNow });
+        db.ChampionRoleTierStats.Add(new ChampionRoleTierStat { Patch = "16.19", ChampionId = 1, Role = "TOP", Games = 1 });
         var match = new Data.Models.LoL.Match.Match
         {
             Id = Guid.NewGuid(), MatchId = "NA1_WARM_TEST", Patch = "16.19", QueueId = 420, Status = FetchStatus.Success

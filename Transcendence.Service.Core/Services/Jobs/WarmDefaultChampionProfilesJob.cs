@@ -69,6 +69,9 @@ public class WarmDefaultChampionProfilesJob(
             return;
         }
 
+        if (!await db.ChampionRoleTierStats.AnyAsync(row => row.Patch == patch &&
+                row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo, ct)) return;
+
         var minGames = Math.Max(1, opts.MinimumGamesToWarm);
         // Short runs must not repeat the corpus scan twelve times per hour. Preserve the original
         // hourly eligibility cadence; cache factories own their context even if a caller cancels.

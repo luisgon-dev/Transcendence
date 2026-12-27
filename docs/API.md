@@ -427,6 +427,8 @@ not outrank supported pairings. The same `synergies` payload is included by the 
   `recommendation`, and the page's `patchSelection`. `buildsState` and `matchupsState` independently
   report `Ready`, `Preparing`, or `Unavailable`. Each section can carry its own computed timestamp.
   A completed empty snapshot is `Ready`. A published snapshot remains visible while a fresher one runs.
+  If the published scope exceeds the 5,000-participant limit for on-demand builds, the profile
+  keeps its existing build or reports `Unavailable` until a snapshot is published. Matchups remain independent.
 - Set `includeOptionalSections=false` to skip synergy and recommendation reads and return null for those two fields.
   Fetch them with `GET /api/lol/analytics/champions/{championId}/profile/sections` using the profile's
   effective `patch` and `role` and the same `queue`, `region`, and `rankTier`. This route serves published

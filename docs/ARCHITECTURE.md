@@ -393,9 +393,12 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - Worker cache factories pass the job deadline to database queries. Both hosts wait for the
   factory to finish using its scoped database context before releasing it. Web requests that
   disconnect still allow their fills to complete. On worker expiry, unfilled keys populate on demand.
-- Both champion warmers copy only published build snapshots. A missing build leaves the cache
-  untouched while the checkpointed build worker processes the lane. A direct build read retains
-  its existing fallback. Win rates, matchups and pro builds can warm independently.
+- Both champion warmers wait for the first ranked solo publication before warming tier lists
+  or win rates. They read build, matchup and pro-build snapshots independently. A missing
+  snapshot leaves that key untouched. Direct reads retain their existing fallbacks.
+  For on-demand profile builds, the API and worker check the published game count before admission
+  and execution. Scopes over 5,000 participants wait for published data. The raw query retains its
+  own cap for changes since publication.
 - Matchup generation pauses between rank or champion batches under hard pressure. A successful
   tick keeps cached entries when the active generation is unchanged. Promotion invalidates the
   patch, as does an error that leaves the commit outcome uncertain.

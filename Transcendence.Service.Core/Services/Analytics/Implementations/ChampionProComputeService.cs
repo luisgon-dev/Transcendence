@@ -437,21 +437,22 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         // Precomputed only at the all-region scope for a specific role; everything else falls back to live.
         if (normalizedRegion == "ALL" && normalizedRole != "ALL")
         {
-            var key = $"{championId}:{normalizedRole}:{normalizedScope}";
-            var payload = await _context.AnalyticsResponseSnapshots.AsNoTracking()
-                .Where(x => x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature && x.ScopeKey == key && x.Patch == patch)
-                .Select(x => x.Payload)
-                .FirstOrDefaultAsync(ct);
-
-            if (payload != null)
-            {
-                var cached = AnalyticsSnapshotSerialization.Deserialize<ChampionProBuildsResponse>(payload);
-                if (cached != null)
-                    return cached;
-            }
+            var cached = await ReadProBuildsSnapshotAsync(championId, normalizedRole, normalizedScope, patch, ct);
+            if (cached != null) return cached;
         }
 
         return await ComputeProBuildsAsync(championId, region, role, scope, patch, ct);
+    }
+
+    public async Task<ChampionProBuildsResponse?> ReadProBuildsSnapshotAsync(
+        int championId, string role, string scope, string patch, CancellationToken ct)
+    {
+        var key = $"{championId}:{role}:{scope}";
+        var payload = await _context.AnalyticsResponseSnapshots.AsNoTracking()
+            .Where(x => x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature && x.ScopeKey == key && x.Patch == patch)
+            .Select(x => x.Payload)
+            .FirstOrDefaultAsync(ct);
+        return payload == null ? null : AnalyticsSnapshotSerialization.Deserialize<ChampionProBuildsResponse>(payload);
     }
 
     public async Task<ProChampionPlayrateResponse> ComputeProChampionPlayrateFromStatsAsync(

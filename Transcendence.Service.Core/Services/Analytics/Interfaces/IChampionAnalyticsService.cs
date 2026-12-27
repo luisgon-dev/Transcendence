@@ -170,8 +170,8 @@ public interface IChampionAnalyticsService
     /// </summary>
     Task InvalidateProAnalyticsCacheAsync(CancellationToken ct);
 
-    /// <summary>Warm a published build snapshot without starting raw match aggregation on a miss.</summary>
-    Task WarmBuildsSnapshotAsync(int championId, string role, string? rankTier, string patch, CancellationToken ct);
+    /// <summary>Warm available lane snapshots without starting raw match aggregation on a miss.</summary>
+    Task WarmLaneSnapshotsAsync(int championId, string role, string? rankTier, string patch, bool includeProBuilds, CancellationToken ct);
 
     /// <summary>
     /// Recomputes and OVERWRITES (gap-free, via HybridCache SetAsync) the cached analytics the

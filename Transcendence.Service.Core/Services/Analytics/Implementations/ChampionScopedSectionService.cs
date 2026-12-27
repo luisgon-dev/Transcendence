@@ -143,9 +143,13 @@ public sealed class ChampionScopedSectionService(
             requestBuilds &= isActive || !hasBuilds;
             requestMatchups &= isActive || !hasMatchups;
             if ((!requestBuilds && !requestMatchups) ||
-                (!isActive && !await IsRetainedHistoryAsync(scope.Patch, token)) ||
-                !await HasScopedRoleGamesAsync(scope, token))
+                (!isActive && !await IsRetainedHistoryAsync(scope.Patch, token)))
                 return [];
+
+            var games = await ScopedRoleGamesAsync(scope, token);
+            if (games == 0) return [];
+            requestBuilds &= games <= MaxBuildParticipants;
+            if (!requestBuilds && !requestMatchups) return [];
 
             var key = scope.Key;
             var pending = await Demands.AsNoTracking()
@@ -223,7 +227,7 @@ public sealed class ChampionScopedSectionService(
         return retained.Contains(patch);
     }
 
-    private Task<bool> HasScopedRoleGamesAsync(ChampionSectionScope scope, CancellationToken ct)
+    private Task<long> ScopedRoleGamesAsync(ChampionSectionScope scope, CancellationToken ct)
     {
         var tiers = RankTierCatalog.ResolveScopeTiers(scope.RankTier!);
         var region = AnalyticsRegionCatalog.NormalizeToFilter(scope.Region);
@@ -234,7 +238,7 @@ public sealed class ChampionScopedSectionService(
             rows = rows.Where(row => row.PlatformRegion == region);
         if (tiers is not null)
             rows = rows.Where(row => tiers.Contains(row.RankTier));
-        return rows.AnyAsync(ct);
+        return rows.SumAsync(row => (long)row.Games, ct);
     }
 
     internal async Task DrainAsync(CancellationToken ct, IAnalyticsPressureGate? pressure = null)
@@ -308,9 +312,12 @@ public sealed class ChampionScopedSectionService(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         if ((!await IsActivePatchAsync(scope.Patch, ct) && !await IsRetainedHistoryAsync(scope.Patch, ct)) ||
-            await db.MatchArchiveChunks.AsNoTracking().AnyAsync(row => row.Patch == scope.Patch && row.PrunedMatches > 0, ct) ||
-            !await HasScopedRoleGamesAsync(scope, ct))
+            await db.MatchArchiveChunks.AsNoTracking().AnyAsync(row => row.Patch == scope.Patch && row.PrunedMatches > 0, ct))
             return null;
+
+        // A new publication can push an already queued request past the raw computation limit.
+        var games = await ScopedRoleGamesAsync(scope, ct);
+        if (games == 0 || (feature == BuildDemand && games > MaxBuildParticipants)) return null;
 
         if (feature == BuildDemand)
         {

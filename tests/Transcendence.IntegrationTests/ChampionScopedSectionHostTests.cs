@@ -21,6 +21,47 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
     private const string Solo = "RANKED_SOLO_DUO";
 
     [Fact]
+    public async Task Oversized_builds_skip_admission_and_recheck_pending_work_without_blocking_matchups()
+    {
+        var scope = new ChampionSectionScope("997.8", Solo, "ALL", "EMERALD_PLUS", "MIDDLE", 103).Normalize()!;
+        await using var host = fixture.Factory.Services.CreateAsyncScope();
+        var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        db.Patches.Add(new Patch { Version = scope.Patch, ReleaseDate = DateTime.UtcNow, IsActive = true });
+        var first = RoleStat(scope);
+        first.PlatformRegion = "NA1";
+        first.RankTier = "EMERALD";
+        first.Games = ChampionScopedSectionService.MaxBuildParticipants;
+        var second = RoleStat(scope);
+        second.PlatformRegion = "EUW1";
+        second.RankTier = "DIAMOND";
+        db.ChampionRoleTierStats.AddRange(first, second);
+        AddGame(db, scope with { Region = "NA1", RankTier = "EMERALD" }, opponent: 101, item: 3078);
+        await db.SaveChangesAsync();
+        try
+        {
+            var oversized = await ReadAsync(scope);
+            oversized.Builds.State.Should().Be(ChampionSectionState.Unavailable);
+            oversized.Matchups.State.Should().Be(ChampionSectionState.Preparing);
+            first.Games -= second.Games;
+            await db.SaveChangesAsync();
+            (await ReadAsync(scope)).Builds.State.Should().Be(ChampionSectionState.Preparing);
+            first.Games++;
+            await db.SaveChangesAsync();
+            await DrainAsync();
+            (await ReadAsync(scope)).Builds.State.Should().Be(ChampionSectionState.Unavailable);
+            (await OwnedRows(db, scope.Patch).AnyAsync(row => row.Feature == ChampionScopedSectionService.BuildOutput))
+                .Should().BeFalse();
+        }
+        finally
+        {
+            await OwnedRows(db, scope.Patch).ExecuteDeleteAsync();
+            await db.Matches.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.ChampionRoleTierStats.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Patches.Where(row => row.Version == scope.Patch).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task Pending_sections_publish_exact_data_and_keep_the_last_success_during_refresh()
     {
         var scope = new ChampionSectionScope("997.1", Flex, "NA1", "GOLD", "TOP", 103).Normalize()!;

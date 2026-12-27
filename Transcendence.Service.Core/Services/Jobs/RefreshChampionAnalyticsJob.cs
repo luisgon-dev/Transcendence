@@ -9,6 +9,7 @@ using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Operations;
+using Transcendence.Service.Core.Services.RiotApi;
 using Transcendence.Service.Core.Services.StaticData.Interfaces;
 
 namespace Transcendence.Service.Core.Services.Jobs;
@@ -169,6 +170,10 @@ public class RefreshChampionAnalyticsJob(
             // A partial warm must not invalidate the same patch again on every heartbeat.
             await SaveRefreshStateAsync(currentPatch, ct);
 
+            // Before the first tabular publication, the read path would aggregate raw matches.
+            if (!await db.ChampionRoleTierStats.AnyAsync(row => row.Patch == currentPatch &&
+                    row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo, ct)) return;
+
             // Pre-warm tier lists (high value, relatively few combinations)
             foreach (var role in Roles)
             {
@@ -234,18 +239,11 @@ public class RefreshChampionAnalyticsJob(
                             new ChampionAnalyticsFilter(RankTier: preWarmTier),
                             ct);
 
-                        await analyticsService.WarmBuildsSnapshotAsync(champ.ChampionId, role, preWarmTier, currentPatch, ct);
-                        await analyticsService.GetMatchupsAsync(champ.ChampionId, role, preWarmTier, null, null, ct);
-
+                        var includePro = options.Value.PreWarmProBuilds && i < proBuildChampionsPerRole;
+                        await analyticsService.WarmLaneSnapshotsAsync(
+                            champ.ChampionId, role, preWarmTier, currentPatch, includePro, ct);
                         preWarmCount++;
-
-                        // Pro-builds compute is heavier, so warm a smaller bounded set. role-scoped
-                        // here mirrors the page default (no role -> most-played lane == this role).
-                        if (options.Value.PreWarmProBuilds && i < proBuildChampionsPerRole)
-                        {
-                            await analyticsService.GetProBuildsAsync(champ.ChampionId, null, role, null, null, ct);
-                            proBuildPreWarmCount++;
-                        }
+                        if (includePro) proBuildPreWarmCount++;
 
                         logger.LogDebug("Pre-warmed analytics for champion {ChampId} in {Role}",
                             champ.ChampionId, role);
@@ -260,7 +258,7 @@ public class RefreshChampionAnalyticsJob(
 
             stopwatch.Stop();
             logger.LogInformation(
-                "Analytics refresh complete ({TriggerReason}). Pre-warmed {Count} champion/role combinations ({ProBuilds} pro-builds) at tier {Tier} in {Elapsed}ms",
+                "Analytics refresh complete ({TriggerReason}). Checked {Count} champion/role combinations ({ProBuilds} pro-build lookups) at tier {Tier} in {Elapsed}ms",
                 triggerReason,
                 preWarmCount,
                 proBuildPreWarmCount,

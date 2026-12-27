@@ -748,7 +748,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         await _cache.RemoveByTagAsync("proroster", ct);
     }
 
-    public async Task WarmBuildsSnapshotAsync(int championId, string role, string? rankTier, string patch, CancellationToken ct)
+    public async Task WarmLaneSnapshotsAsync(int championId, string role, string? rankTier, string patch,
+        bool includeProBuilds, CancellationToken ct)
     {
         var tier = NormalizeRankTier(rankTier);
         var lane = role.ToUpperInvariant();
@@ -761,6 +762,18 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         if (snapshot is { State: ChampionSectionState.Ready, Data: { } builds })
             await _cache.SetAsync(key, builds, AnalyticsCacheOptions,
                 new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "builds" }, ct);
+
+        var matchups = await _matchupService.ReadMatchupsSnapshotAsync(scope, ct);
+        if (matchups is { State: ChampionSectionState.Ready, Data: { } data })
+            await _cache.SetAsync(BuildMatchupsKey(championId, lane, tier, region, queue, patch), data, AnalyticsCacheOptions,
+                new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "matchups" }, ct);
+
+        if (!includeProBuilds) return;
+        var proScope = ChampionProComputeService.NormalizeProScope(null);
+        var pro = await _proService.ReadProBuildsSnapshotAsync(championId, lane, proScope, patch, ct);
+        if (pro != null)
+            await _cache.SetAsync(BuildProBuildsKey(championId, region, lane, proScope, patch), pro, AnalyticsCacheOptions,
+                new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "probuilds" }, ct);
     }
 
     public async Task<string?> RefreshDefaultProfileCacheAsync(
@@ -812,29 +825,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
 
         effectiveRole ??= "MIDDLE"; // mirror GetProfile's final fallback so the key always matches
 
-        // ── Builds + matchups for the resolved lane (region=ALL, given tier) ──
-        await WarmBuildsSnapshotAsync(championId, effectiveRole, tierForCompute, currentPatch, ct);
-
-        var matchupsKey = BuildMatchupsKey(
-            championId, effectiveRole, normalizedTier, normalizedRegion,
-            QueueCatalog.QueueFamilyRankedSoloDuo, currentPatch);
-        var matchupsTags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(currentPatch), "matchups" };
-        var matchups = await _matchupService.ComputeMatchupsFromStatsAsync(
-            championId, effectiveRole, tierForCompute, normalizedRegion, currentPatch, ct);
-        await _cache.SetAsync(matchupsKey, matchups, AnalyticsCacheOptions, matchupsTags, ct);
-
-        // ── Pro-builds default (most-played lane, region=ALL, scope=pro) ──
-        if (includeProBuilds)
-        {
-            var proScope = ChampionProComputeService.NormalizeProScope(null); // "pro"
-            const string proRegion = "ALL";
-            var proKey = BuildProBuildsKey(championId, proRegion, effectiveRole, proScope, currentPatch);
-            var proTags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(currentPatch), "probuilds" };
-            var proBuilds = await _proService.ComputeProBuildsFromStatsAsync(
-                championId, proRegion, effectiveRole, proScope, currentPatch, ct);
-            await _cache.SetAsync(proKey, proBuilds, AnalyticsCacheOptions, proTags, ct);
-        }
-
+        await WarmLaneSnapshotsAsync(championId, effectiveRole, tierForCompute, currentPatch, includeProBuilds, ct);
         return effectiveRole;
     }
 

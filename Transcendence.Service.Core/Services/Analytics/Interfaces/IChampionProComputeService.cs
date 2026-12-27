@@ -35,6 +35,9 @@ public interface IChampionProComputeService
         string patch,
         CancellationToken ct);
 
+    Task<ChampionProBuildsResponse?> ReadProBuildsSnapshotAsync(
+        int championId, string role, string scope, string patch, CancellationToken ct);
+
     /// <summary>
     /// Pro builds served from the durable <c>AnalyticsResponseSnapshot</c> (the persisted live response),
     /// falling back to <see cref="ComputeProBuildsAsync"/> for a specific region, an all-roles request, or a

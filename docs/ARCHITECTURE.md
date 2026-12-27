@@ -1041,7 +1041,8 @@ Historical replay can project a verified archive chunk into typed Parquet on the
 Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. Under the patch writer lock, each PostgreSQL rank run checks for facts newer than the generation cutoff. If there are none, the worker pages through the patch and summoner index without reading individual fact timestamps. Otherwise it filters each page by cutoff. PostgreSQL joins each page of summoners to solo ranks and inserts their frozen tiers in one statement. Conflicting rows keep their original tiers. The existing batch worker can resume every minute within a 90-second run budget. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
 
 Cleanup waits during hard pressure. Each pass removes up to 10,000 aggregate rows and 20,000 rank
-rows from one obsolete generation. Each PostgreSQL delete selects physical rows in the same statement.
+rows from one obsolete generation. Each PostgreSQL delete selects physical rows in the same statement,
+following the snapshot index by patch, champion and role for aggregates and by summoner for ranks.
 Active, building and retained generations stay outside the selection.
 
 Under soft database or host pressure, each matchup source batch materializes at most 25 changed matches. Hard pressure defers the page without advancing past unprocessed matches. Requested champion build and matchup sections also wait during hard pressure without spending a retry. The existing 45-minute request lifetime still applies.

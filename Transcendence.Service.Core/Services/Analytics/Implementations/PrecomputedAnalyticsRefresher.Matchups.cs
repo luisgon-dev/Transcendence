@@ -1021,15 +1021,17 @@ public partial class PrecomputedAnalyticsRefresher
         var ranks = _context.ChampionMatchupRankSnapshots.Where(row => row.SnapshotId == id);
         if (IsMatchupPostgres)
         {
-            // Delete a bounded set of physical rows without sorting the retired generation by random UUID.
+            // Follow each snapshot index so finding the next page need not scan unrelated generations.
             await _context.Database.ExecuteSqlAsync($"""
                 DELETE FROM "ChampionMatchupStats" WHERE "SnapshotId" = {id} AND ctid = ANY(ARRAY(
-                    SELECT ctid FROM "ChampionMatchupStats" WHERE "SnapshotId" = {id} LIMIT 10000
+                    SELECT ctid FROM "ChampionMatchupStats" WHERE "SnapshotId" = {id}
+                    ORDER BY "Patch", "ChampionId", "Role" LIMIT 10000
                 ))
                 """, ct);
             await _context.Database.ExecuteSqlAsync($"""
                 DELETE FROM "ChampionMatchupRankSnapshots" WHERE "SnapshotId" = {id} AND ctid = ANY(ARRAY(
-                    SELECT ctid FROM "ChampionMatchupRankSnapshots" WHERE "SnapshotId" = {id} LIMIT 20000
+                    SELECT ctid FROM "ChampionMatchupRankSnapshots" WHERE "SnapshotId" = {id}
+                    ORDER BY "SummonerId" LIMIT 20000
                 ))
                 """, ct);
         }

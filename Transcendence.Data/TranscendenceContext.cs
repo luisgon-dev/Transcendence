@@ -409,6 +409,11 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             // raw-SQL migration. Replaces the plain non-covering (ChampionId, TeamPosition) index.
             entity.HasIndex(p => new { p.ChampionId, p.TeamPosition },
                 "IX_MatchParticipants_ChampionId_TeamPosition_Covering");
+            // Build checkpoints need the participant UUID, not the in-game slot in the matchup index.
+            entity.HasIndex(p => new { p.ChampionId, p.TeamPosition, p.MatchId })
+                .HasDatabaseName("IX_MatchParticipants_BuildMembership")
+                .HasAnnotation("Npgsql:IndexInclude", new[] { nameof(MatchParticipant.Id) })
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
             // Covering index for the lane-pairs self-join of the matchup query (the opponent lookup):
             // seek by MatchId and read TeamPosition/TeamId/ChampionId/ParticipantId from the leaf so the
             // self-join is index-only (prod EXPLAIN: the single biggest cost, ~+72k of heap fetches).

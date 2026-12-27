@@ -225,6 +225,8 @@ Large, continuously written tables cannot tolerate a blocking index build. Confi
 
 Generate the upgrade SQL with `dotnet ef migrations script <FromMigration> <ToMigration> --project Transcendence.Service --startup-project Transcendence.Service`. Verify that the provider emits `CREATE INDEX CONCURRENTLY` outside an explicit transaction. The migration-safety lint recognizes the provider annotation on the specific generated index operation; it still rejects ordinary blocking indexes and SQL-defaulted columns on hot tables. The signed release migration phase applies the generated operations, with a 30-minute command timeout. Never pre-build the same index while the migration is running.
 
+The `CoverChampionBuildMembership` migration creates `IX_MatchParticipants_BuildMembership` concurrently. Check free space for a new participant index and its temporary sort files before deployment. The existing matchup index supplies the in-game slot. Build membership needs the participant UUID as well.
+
 Monitor active index builds and verify validity after migration completes:
 
 ```sql

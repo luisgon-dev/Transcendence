@@ -224,8 +224,8 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         var gradeRows = new List<ChampionScopeGradeStat>();
         foreach (var queueFamily in AnalyticsQueueCatalog.SupportedQueueFamilies)
         {
-            var queueRoleTierRows = await BuildRoleTierStatsAsync(patch, queueFamily, computedAt, ct);
-            var (queueScopeMatchRows, queueBanRows) = await BuildScopeStatsAsync(patch, queueFamily, computedAt, ct);
+            var (queueRoleTierRows, queueScopeMatchRows, queueBanRows) =
+                await BuildScopeStatsAsync(patch, queueFamily, computedAt, ct);
             roleTierRows.AddRange(queueRoleTierRows);
             scopeMatchRows.AddRange(queueScopeMatchRows);
             banRows.AddRange(queueBanRows);
@@ -348,73 +348,40 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         await transaction.CommitAsync(ct);
     }
 
-    // ---- ChampionRoleTierStat: per (region, current-tier, champion, role) Games/Wins (additive) ----
-
-    private async Task<List<ChampionRoleTierStat>> BuildRoleTierStatsAsync(
-        string patch, string queueFamily, DateTime computedAt, CancellationToken ct)
-    {
-        var participants = BaseParticipants(patch, queueFamily);
-        var ranks = _context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily);
-        var hasRoles = AnalyticsQueueCatalog.HasRoles(queueFamily);
-
-        var grouped = await (
-            from mp in participants
-            join rank in ranks
-                on mp.SummonerId equals rank.SummonerId into rankGroup
-            from soloRank in rankGroup.DefaultIfEmpty()
-            select new
-            {
-                Region = mp.Match.PlatformRegion,
-                Tier = soloRank != null ? soloRank.Tier : RankTierCatalog.Unranked,
-                mp.ChampionId,
-                Role = hasRoles ? mp.TeamPosition! : AnalyticsQueueCatalog.AllRoles,
-                mp.Win
-            })
-            .GroupBy(x => new { x.Region, x.Tier, x.ChampionId, x.Role })
-            .Select(g => new
-            {
-                g.Key.Region,
-                g.Key.Tier,
-                g.Key.ChampionId,
-                g.Key.Role,
-                Games = g.Count(),
-                Wins = g.Sum(x => x.Win ? 1 : 0)
-            })
-            .ToListAsync(ct);
-
-        return grouped
-            .Select(g => new ChampionRoleTierStat
-            {
-                Patch = patch,
-                QueueFamily = queueFamily,
-                PlatformRegion = g.Region ?? "",
-                RankTier = g.Tier,
-                ChampionId = g.ChampionId,
-                Role = g.Role,
-                Games = g.Games,
-                Wins = g.Wins,
-                ComputedAtUtc = computedAt
-            })
-            .ToList();
-    }
-
-    // ---- ScopeMatchCountStat + ChampionBanScopeStat: distinct-match denominators/numerators per scope ----
-
-    private async Task<(List<ScopeMatchCountStat> ScopeMatches, List<ChampionBanScopeStat> Bans)> BuildScopeStatsAsync(
+    // Stream the participant/rank join once. Games count participants, but tier membership and bans count matches.
+    private async Task<(List<ChampionRoleTierStat> Roles, List<ScopeMatchCountStat> ScopeMatches,
+        List<ChampionBanScopeStat> Bans)> BuildScopeStatsAsync(
         string patch, string queueFamily, DateTime computedAt, CancellationToken ct)
     {
         const int matchIdsPerBanPage = 2048;
         var participants = BaseParticipants(patch, queueFamily);
         var ranks = _context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily);
+        var hasRoles = AnalyticsQueueCatalog.HasRoles(queueFamily);
         var matchTiers =
             from participant in participants
             join rank in ranks on participant.SummonerId equals rank.SummonerId into playerRanks
             from rank in playerRanks.DefaultIfEmpty()
-            select new { participant.MatchId, Region = participant.Match.PlatformRegion ?? "", Tier = rank.Tier };
+            select new
+            {
+                participant.MatchId, Region = participant.Match.PlatformRegion ?? "", Tier = rank.Tier,
+                participant.ChampionId, Role = hasRoles ? participant.TeamPosition! : AnalyticsQueueCatalog.AllRoles,
+                participant.Win
+            };
 
+        var roles = new Dictionary<(string Region, string Tier, int Champion, string Role), ChampionRoleTierStat>();
         var memberships = new Dictionary<Guid, MatchCohort>();
         await foreach (var row in matchTiers.AsAsyncEnumerable().WithCancellation(ct))
         {
+            var key = (row.Region, Tier: row.Tier ?? RankTierCatalog.Unranked, row.ChampionId, row.Role);
+            if (!roles.TryGetValue(key, out var stats))
+                roles.Add(key, stats = new ChampionRoleTierStat
+                {
+                    Patch = patch, QueueFamily = queueFamily, PlatformRegion = row.Region, RankTier = key.Tier,
+                    ChampionId = row.ChampionId, Role = row.Role, ComputedAtUtc = computedAt
+                });
+            stats.Games++;
+            if (row.Win) stats.Wins++;
+
             memberships.TryGetValue(row.MatchId, out var prior);
             var tier = row.Tier == null ? 0 : TierBits.GetValueOrDefault(row.Tier);
             memberships[row.MatchId] = new MatchCohort(row.Region, prior.Tiers | tier);
@@ -470,7 +437,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
                     ChampionId = champion, BannedMatches = count, ComputedAtUtc = computedAt
                 });
         }
-        return (scopeMatches, banRows);
+        return (roles.Values.ToList(), scopeMatches, banRows);
 
         void Combine(string region, string scope, CohortTotals source)
         {

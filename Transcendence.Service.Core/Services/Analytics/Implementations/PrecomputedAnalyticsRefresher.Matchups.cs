@@ -74,6 +74,8 @@ public partial class PrecomputedAnalyticsRefresher
             {
                 for (var batch = 0; batch < Math.Clamp(_precomputedOptions.MatchupMaxRankBatchesPerRun, 1, 200); batch++)
                 {
+                    if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                        throw new StorageMaintenanceDeferredException("matchup-rank-pressure");
                     if (await Slice("matchup-rank", token => EnsureRankSnapshotSliceAsync(snapshot, token))) break;
                 }
                 if (!snapshot.RankSnapshotComplete) throw new StorageMaintenanceDeferredException("matchup-rank-budget");
@@ -115,6 +117,8 @@ public partial class PrecomputedAnalyticsRefresher
             {
                 for (var step = 0; step < maxChampionBatches && processed.Count < championIds.Count; step++)
                 {
+                    if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                        throw new StorageMaintenanceDeferredException("matchup-champion-pressure");
                     if (snapshot.PendingChampionId is { } champion)
                     {
                         if (await Slice("matchup-champion-page", token => AggregateMatchupChampionPageAsync(snapshot, champion, token)))
@@ -539,9 +543,10 @@ public partial class PrecomputedAnalyticsRefresher
                     (opponent.MatchId, opponent.ParticipantId),
                     out var opponentTimeline);
                 var hasTimeline = hasChampionTimeline && hasOpponentTimeline;
+                // Keep new facts and aggregates clustered in their large primary-key indexes.
                 facts.Add(new ChampionMatchupFact
                 {
-                    Id = Guid.NewGuid(),
+                    Id = Guid.CreateVersion7(),
                     MatchId = champion.MatchId,
                     ChampionParticipantId = champion.ParticipantId,
                     SummonerId = champion.SummonerId,
@@ -778,7 +783,7 @@ public partial class PrecomputedAnalyticsRefresher
                 var computedAt = DateTime.UtcNow;
                 _context.ChampionMatchupStats.AddRange(rows.Values.Select(row => new ChampionMatchupStat
                 {
-                    Id = Guid.NewGuid(), SnapshotId = snapshot.Id, Patch = snapshot.Patch, ChampionId = row.ChampionId,
+                    Id = Guid.CreateVersion7(), SnapshotId = snapshot.Id, Patch = snapshot.Patch, ChampionId = row.ChampionId,
                     RankTier = row.RankTier, Role = row.Role, OpponentChampionId = row.OpponentChampionId,
                     Games = row.Games, Wins = row.Wins, TimelineGames = row.TimelineGames,
                     SumGoldDiffAt15 = row.SumGoldDiffAt15, SumXpDiffAt15 = row.SumXpDiffAt15,
@@ -854,7 +859,7 @@ public partial class PrecomputedAnalyticsRefresher
             var computedAt = DateTime.UtcNow;
             var rows = grouped.Select(group => new ChampionMatchupStat
             {
-                Id = Guid.NewGuid(),
+                Id = Guid.CreateVersion7(),
                 SnapshotId = snapshot.Id,
                 Patch = snapshot.Patch,
                 RankTier = group.RankTier,

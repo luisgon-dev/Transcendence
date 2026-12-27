@@ -318,8 +318,10 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             break;
         }
 
+        await AdvanceAsync(patch, gate, pressure: new TestAnalyticsPressure(hard: true));
         await using (var db = NewDb())
         {
+            (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == generationId)).Should().Be(2);
             var corrected = await db.Matches.SingleAsync(row => row.Id == correctedMatchId);
             var capturedAt = DateTime.UtcNow;
             db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState
@@ -351,6 +353,10 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         await using (var db = NewDb())
         {
             (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == first.Id)).Should().Be(12);
+            (await db.ChampionMatchupFacts.Where(row => row.Patch == patch).Select(row => row.Id).ToArrayAsync())
+                .Should().OnlyContain(id => id.Version == 7);
+            (await db.ChampionMatchupStats.Where(row => row.SnapshotId == first.Id).Select(row => row.Id).ToArrayAsync())
+                .Should().OnlyContain(id => id.Version == 7);
             (await db.ChampionMatchupStats.Where(row => row.SnapshotId == first.Id).SumAsync(row => row.TimelineGames)).Should().Be(0);
             (await db.Set<ChampionMatchupPendingStat>().CountAsync(row => row.SnapshotId == first.Id)).Should().Be(0);
         }

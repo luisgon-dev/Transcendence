@@ -10,6 +10,7 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
@@ -57,21 +58,28 @@ public sealed class BoundedProfileWarmTests
         }
         await db.SaveChangesAsync();
         var gate = new Mock<IStorageMaintenanceSliceGate>();
-        WarmDefaultChampionProfilesJob NewJob() => new(provider.GetRequiredService<IServiceScopeFactory>(), db,
+        var pressure = new Mock<IAnalyticsPressureGate>();
+        WarmDefaultChampionProfilesJob NewJob(int max = 1) => new(provider.GetRequiredService<IServiceScopeFactory>(), db,
             Options.Create(new WarmDefaultChampionProfilesJobOptions
             {
-                MinimumGamesToWarm = 1, MaxChampionsPerRun = 1, MaxConcurrency = 1, IncludeProBuilds = false
-            }), NullLogger<WarmDefaultChampionProfilesJob>.Instance, provider.GetRequiredService<HybridCache>(), gate.Object);
+                MinimumGamesToWarm = 1, MaxChampionsPerRun = max, MaxConcurrency = 1, IncludeProBuilds = false
+            }), NullLogger<WarmDefaultChampionProfilesJob>.Instance, provider.GetRequiredService<HybridCache>(), gate.Object, pressure.Object);
+        await NewJob().ExecuteAsync(CancellationToken.None);
+        gate.VerifyNoOtherCalls();
+        pressure.Setup(x => x.CanContinueAsync(AnalyticsProjectionMode.Backfill, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         await NewJob().ExecuteAsync(CancellationToken.None);
         analytics.VerifyNoOtherCalls();
         (await db.AnalyticsResponseSnapshots.AnyAsync()).Should().BeFalse();
         gate.Setup(g => g.TryAcquire("default-profile-warm", CancellationToken.None, 120))
             .Returns(() => new StorageMaintenanceSlice(null, CancellationToken.None, TimeSpan.FromSeconds(30)));
-        await NewJob().ExecuteAsync(CancellationToken.None);
+        pressure.SetupSequence(x => x.CanContinueAsync(AnalyticsProjectionMode.Backfill, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true).ReturnsAsync(true).ReturnsAsync(false);
+        await NewJob(max: 2).ExecuteAsync(CancellationToken.None);
         (await db.AnalyticsResponseSnapshots.CountAsync(row => row.Feature == "profile-warm")).Should().Be(1);
         // If the next short run rescans raw data, the candidate list is empty and it cannot rotate.
         // The one-hour eligibility snapshot must remain stable between ticks.
         await db.Matches.IgnoreQueryFilters().ExecuteDeleteAsync();
+        pressure.Setup(x => x.CanContinueAsync(AnalyticsProjectionMode.Backfill, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         await NewJob().ExecuteAsync(CancellationToken.None);
         (await db.AnalyticsResponseSnapshots.CountAsync(row => row.Feature == "profile-warm")).Should().Be(2);
         analytics.Invocations.Where(call => call.Method.Name == nameof(IChampionAnalyticsService.RefreshDefaultProfileCacheAsync))

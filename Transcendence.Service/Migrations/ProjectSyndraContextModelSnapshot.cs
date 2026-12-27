@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261223054431_CoverHistoricalRollupVerification";
+    public override string LastMigrationId => "20261227222729_CoverChampionBuildMembership";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -3960,6 +3960,12 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("MatchId", "SummonerId")
                     .IsUnique();
+
+                var index = b.HasIndex("ChampionId", "TeamPosition", "MatchId")
+                    .HasDatabaseName("IX_MatchParticipants_BuildMembership")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "Id" });
 
                 b.HasIndex(new[] { "ChampionId" }, "IX_MatchParticipants_ChampionId_Covering");
 

@@ -69,11 +69,15 @@ public partial class PrecomputedAnalyticsRefresher
                 _context.Set<ChampionBuildWork>().Where(w => w.Patch != patch && !_context.Patches.Any(p => p.Version == w.Patch && p.IsActive))
                     .OrderBy(w => w.Id).Take(1).ExecuteDeleteAsync(token), ct);
         }
+        // Published inputs can remain on disk for reuse during the next scheduled refresh.
+        bool HasUnfinishedWork(ChampionBuildRefreshScope s) =>
+            !s.CompletedAtUtc.HasValue && work.Contains((s.ChampionId, s.Role));
+
         var due = scopes.Where(s => (!s.CompletedAtUtc.HasValue || s.EligibleGames >= MinBuildGames) &&
-                (work.Contains((s.ChampionId,s.Role))
+                (HasUnfinishedWork(s)
                     ? s.AttemptId == Guid.Empty || s.AttemptedAtUtc <= now.AddSeconds(-PairDeadlineSeconds(s.EligibleGames > largeLimit))
                     : s.AttemptedAtUtc <= (s.CompletedAtUtc.HasValue ? freshness : retry)))
-            .OrderByDescending(s => work.Contains((s.ChampionId,s.Role))).ThenBy(s => s.AttemptedAtUtc)
+            .OrderByDescending(HasUnfinishedWork).ThenBy(s => s.AttemptedAtUtc)
             .ThenBy(s => s.ChampionId).ThenBy(s => s.Role, StringComparer.Ordinal).ToList();
         var canary = due.FirstOrDefault(s => s.EligibleGames > 0 && _buildPartition?.IsCanary(s.ChampionId, s.Role) == true);
         var large = due.FirstOrDefault(s => s.EligibleGames > largeLimit && s != canary);

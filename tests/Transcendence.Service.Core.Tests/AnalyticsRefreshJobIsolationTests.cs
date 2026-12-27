@@ -10,6 +10,7 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.StaticData.Interfaces;
@@ -128,6 +129,31 @@ public class AnalyticsRefreshJobIsolationTests
             refresher => refresher.RefreshMatchupsAsync("16.14", It.IsAny<CancellationToken>()),
             Times.Once);
         harness.Refresher.VerifyNoOtherCalls();
+        harness.Analytics.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task MatchupJob_InvalidatesOnlyWhenThePublishedGenerationChanges()
+    {
+        await using var harness = await CreateHarnessAsync();
+        var job = new RefreshChampionMatchupsJob(harness.Db, harness.Refresher.Object, harness.Analytics.Object,
+            NullLogger<RefreshChampionMatchupsJob>.Instance);
+        harness.Refresher.SetupSequence(x => x.RefreshMatchupsAsync("16.14", It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                harness.Db.ChampionMatchupSnapshots.Add(new ChampionMatchupSnapshot
+                {
+                    Patch = "16.14", IsActive = true, Status = ChampionMatchupSnapshotStatus.Ready
+                });
+                await harness.Db.SaveChangesAsync();
+                return 12;
+            })
+            .ReturnsAsync(12);
+
+        await job.ExecuteAsync(default);
+        await job.ExecuteAsync(default);
+
+        harness.Analytics.Verify(x => x.InvalidateAnalyticsCacheForPatchAsync("16.14", CancellationToken.None), Times.Once);
     }
 
     [Fact]
@@ -153,6 +179,30 @@ public class AnalyticsRefreshJobIsolationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ChampionWarm_LeavesHotEntriesAndCooldownIntactWhenPressureRises(bool beforeRoster)
+    {
+        await using var harness = await CreateHarnessAsync();
+        var pressure = new Mock<IAnalyticsPressureGate>();
+        pressure.SetupSequence(x => x.CanContinueAsync(AnalyticsProjectionMode.Backfill, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(!beforeRoster).ReturnsAsync(false);
+        var storage = new Mock<IStorageMaintenanceSliceGate>();
+        storage.Setup(x => x.TryAcquire("champion-cache-warm", default, null))
+            .Returns(() => new StorageMaintenanceSlice(null, default, TimeSpan.FromSeconds(30)));
+        var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        var job = new RefreshChampionAnalyticsJob(harness.Analytics.Object, Mock.Of<IStaticDataService>(),
+            harness.Db, Mock.Of<IBackgroundJobClient>(), cache, Options.Create(new RefreshChampionAnalyticsJobOptions()),
+            NullLogger<RefreshChampionAnalyticsJob>.Instance, storage.Object, pressure.Object);
+
+        await job.ExecuteAdaptiveAsync(default);
+
+        harness.Analytics.VerifyNoOtherCalls();
+        Assert.Null(await cache.GetStringAsync("jobs:analytics-refresh:last-success-at"));
+        storage.Verify(x => x.TryAcquire("champion-cache-warm", default, null), beforeRoster ? Times.Never() : Times.Once());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ChampionWarmStopsAtSliceDeadlineButPropagatesWorkerCancellation(bool shutdown)
     {
         await using var harness = await CreateHarnessAsync();
@@ -169,10 +219,12 @@ public class AnalyticsRefreshJobIsolationTests
                 await Task.Delay(Timeout.Infinite, token);
                 return (TierListResponse)null!;
             });
+        var pressure = new Mock<IAnalyticsPressureGate>();
+        pressure.Setup(x => x.CanContinueAsync(AnalyticsProjectionMode.Backfill, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var job = new RefreshChampionAnalyticsJob(harness.Analytics.Object, Mock.Of<IStaticDataService>(),
             harness.Db, Mock.Of<IBackgroundJobClient>(), new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
             Options.Create(new RefreshChampionAnalyticsJobOptions { EnqueueIngestionWhenNoPopularChampions = false }),
-            NullLogger<RefreshChampionAnalyticsJob>.Instance, storage.Object);
+            NullLogger<RefreshChampionAnalyticsJob>.Instance, storage.Object, pressure.Object);
 
         if (shutdown)
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => job.ExecuteAsync(worker.Token));

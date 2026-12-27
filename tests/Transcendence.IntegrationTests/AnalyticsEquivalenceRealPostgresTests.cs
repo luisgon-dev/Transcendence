@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,6 +11,7 @@ using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
@@ -28,6 +30,36 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
     private static readonly string?[] Regions = [null, "NA1", "EUW1"];                 // null = ALL
     private static readonly string?[] Tiers = [null, "ALL", "EMERALD_PLUS", "MASTER_PLUS", "EMERALD", "DIAMOND"];
     private static readonly string?[] Roles = [null, "TOP", "MIDDLE"];
+
+    [Fact]
+    public async Task TabularRefreshReadsParticipantsOncePerQueueAndCountsMixedMatchesOnce()
+    {
+        var commands = new List<string>();
+        await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString)
+            .LogTo(commands.Add, [RelationalEventId.CommandExecuted])
+            .Options);
+        var patch = UniquePatch();
+        var match = AddGames(db, patch, "NA1", "MASTER", 103, "MIDDLE", 1, 0).Single();
+        AddParticipant(db, match, null, 104, "JUNGLE", false, 2);
+        AddParticipant(db, match, "MASTER", 105, "TOP", false, 3);
+        SeedBan(db, match, 99);
+        await db.SaveChangesAsync();
+        commands.Clear();
+
+        await RefreshAsync(db, patch);
+
+        commands.Count(sql => sql.Contains("FROM \"MatchParticipants\"")).Should().Be(AnalyticsQueueCatalog.SupportedQueueFamilies.Count);
+        var roles = await db.ChampionRoleTierStats.Where(row => row.Patch == patch).ToListAsync();
+        roles.Sum(row => row.Games).Should().Be(3);
+        roles.Sum(row => row.Wins).Should().Be(1);
+        roles.Single(row => row.ChampionId == 104).RankTier.Should().Be("UNRANKED");
+        var counts = await db.ScopeMatchCountStats.Where(row => row.Patch == patch && row.PlatformRegion == "NA1").ToListAsync();
+        counts.Single(row => row.RankScope == "MASTER").TotalMatches.Should().Be(1);
+        counts.Single(row => row.RankScope == "ALL").TotalMatches.Should().Be(1);
+        (await db.ChampionBanScopeStats.SingleAsync(row => row.Patch == patch && row.PlatformRegion == "NA1" &&
+            row.RankScope == "MASTER")).BannedMatches.Should().Be(1);
+    }
 
     [Fact]
     public async Task BansAcrossPagesCountEachMatchOnceInEveryApplicableScope()

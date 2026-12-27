@@ -9,6 +9,7 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Queries;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -33,12 +34,14 @@ public class WarmDefaultChampionProfilesJob(
     IOptions<WarmDefaultChampionProfilesJobOptions> options,
     ILogger<WarmDefaultChampionProfilesJob> logger,
     HybridCache cache,
-    IStorageMaintenanceSliceGate storage)
+    IStorageMaintenanceSliceGate storage,
+    IAnalyticsPressureGate pressure)
 {
     [Queue(HangfireQueues.AnalyticsWarm)]
     [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct)
     {
+        if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
         try
         {
             await StorageMaintenanceSlices.RunAsync(storage, "default-profile-warm", WarmAsync, ct, options.Value.MaxRunSeconds);
@@ -103,13 +106,18 @@ public class WarmDefaultChampionProfilesJob(
                 $"{opts.RankTier}:{champion}", DateTime.MinValue))
             .Take(Math.Clamp(opts.MaxChampionsPerRun, 1, 200)).ToList();
         var maxConcurrency = Math.Clamp(opts.MaxConcurrency, 1, 8);
-        using var gate = new SemaphoreSlim(maxConcurrency);
         var warmed = 0;
         var failed = 0;
 
-        var tasks = champions.Select(async championId =>
+        foreach (var batch in champions.Chunk(maxConcurrency))
         {
-            await gate.WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
+            await Task.WhenAll(batch.Select(WarmChampionAsync));
+        }
+
+        async Task WarmChampionAsync(int championId)
+        {
             try
             {
                 // Fresh DI scope per champion -> isolated DbContext. The analytics compute path is
@@ -153,13 +161,7 @@ public class WarmDefaultChampionProfilesJob(
                 Interlocked.Increment(ref failed);
                 logger.LogWarning(ex, "Failed to warm default profile for champion {ChampionId}", championId);
             }
-            finally
-            {
-                gate.Release();
-            }
-        });
-
-        await Task.WhenAll(tasks);
+        }
 
         stopwatch.Stop();
         logger.LogInformation(

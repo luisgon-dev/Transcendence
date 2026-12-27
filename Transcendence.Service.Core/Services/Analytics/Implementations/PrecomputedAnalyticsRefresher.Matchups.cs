@@ -74,6 +74,8 @@ public partial class PrecomputedAnalyticsRefresher
             {
                 for (var batch = 0; batch < Math.Clamp(_precomputedOptions.MatchupMaxRankBatchesPerRun, 1, 200); batch++)
                 {
+                    if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                        throw new StorageMaintenanceDeferredException("matchup-rank-pressure");
                     if (await Slice("matchup-rank", token => EnsureRankSnapshotSliceAsync(snapshot, token))) break;
                 }
                 if (!snapshot.RankSnapshotComplete) throw new StorageMaintenanceDeferredException("matchup-rank-budget");
@@ -115,6 +117,8 @@ public partial class PrecomputedAnalyticsRefresher
             {
                 for (var step = 0; step < maxChampionBatches && processed.Count < championIds.Count; step++)
                 {
+                    if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                        throw new StorageMaintenanceDeferredException("matchup-champion-pressure");
                     if (snapshot.PendingChampionId is { } champion)
                     {
                         if (await Slice("matchup-champion-page", token => AggregateMatchupChampionPageAsync(snapshot, champion, token)))

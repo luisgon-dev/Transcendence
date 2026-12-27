@@ -4,6 +4,7 @@ using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
@@ -26,7 +27,8 @@ public class RefreshChampionAnalyticsJob(
     IDistributedCache distributedCache,
     IOptions<RefreshChampionAnalyticsJobOptions> options,
     ILogger<RefreshChampionAnalyticsJob> logger,
-    IStorageMaintenanceSliceGate storage)
+    IStorageMaintenanceSliceGate storage,
+    IAnalyticsPressureGate pressure)
 {
     private const string LastRefreshAtCacheKey = "jobs:analytics-refresh:last-success-at";
     private const string LastRefreshPatchCacheKey = "jobs:analytics-refresh:last-patch";
@@ -50,6 +52,7 @@ public class RefreshChampionAnalyticsJob(
 
     private async Task RunSliceAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
     {
+        if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
         try
         {
             await StorageMaintenanceSlices.RunAsync(storage, "champion-cache-warm", refresh, ct);
@@ -149,14 +152,10 @@ public class RefreshChampionAnalyticsJob(
 
             await staticDataService.EnsureStaticDataForPatchAsync(currentPatch, ct);
 
-            // Step 1: Invalidate only this patch's analytics cache. Keeps other patches, the pro
-            // roster, and pro-playrate entries warm so a routine current-patch refresh does not
-            // cold-start every cached entry at once.
-            logger.LogInformation("Invalidating analytics cache for patch {Patch}", currentPatch);
-            await analyticsService.InvalidateAnalyticsCacheForPatchAsync(currentPatch, ct);
-
-            // Step 2: Get popular champions to pre-warm
+            // Finish the roster scan before evicting anything. A deferred scan must leave hot keys intact.
             var popularChampions = await GetPopularChampionsAsync(currentPatch, ct);
+            if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
+            await analyticsService.InvalidateAnalyticsCacheForPatchAsync(currentPatch, ct);
             logger.LogInformation("Pre-warming cache for {Count} popular champions", popularChampions.Count);
             if (popularChampions.Count == 0 && options.Value.EnqueueIngestionWhenNoPopularChampions)
             {
@@ -170,12 +169,13 @@ public class RefreshChampionAnalyticsJob(
             // A partial warm must not invalidate the same patch again on every heartbeat.
             await SaveRefreshStateAsync(currentPatch, ct);
 
-            // Step 3: Pre-warm tier lists (high value, relatively few combinations)
+            // Pre-warm tier lists (high value, relatively few combinations)
             foreach (var role in Roles)
             {
                 foreach (var tier in PrimaryTiers)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
                     try
                     {
                         await analyticsService.GetTierListAsync(role, tier, null, null, ct);
@@ -189,7 +189,7 @@ public class RefreshChampionAnalyticsJob(
             }
 
             ct.ThrowIfCancellationRequested();
-            // Step 4: Pre-warm unified tier lists
+            if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
             try
             {
                 await analyticsService.GetTierListAsync("ALL", null, null, null, ct);
@@ -201,7 +201,7 @@ public class RefreshChampionAnalyticsJob(
                 logger.LogWarning(ex, "Failed to pre-warm unified tier list variants");
             }
 
-            // Step 5: Pre-warm win rates / builds / matchups (and, bounded, pro-builds) for the
+            // Pre-warm win rates / builds / matchups (and, bounded, pro-builds) for the
             // top champions per role at the SAME parameters the champion page reads — rankTier =
             // the frontend default (Emerald+), win rates with no role filter (the profile endpoint
             // reads the full by-role table to resolve the most-played lane). Warming the wrong tier
@@ -226,6 +226,7 @@ public class RefreshChampionAnalyticsJob(
                 {
                     var champ = roleChampions[i];
                     ct.ThrowIfCancellationRequested();
+                    if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
                     try
                     {
                         await analyticsService.GetWinRatesAsync(

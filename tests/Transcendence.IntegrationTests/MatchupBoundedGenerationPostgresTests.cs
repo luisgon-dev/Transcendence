@@ -288,22 +288,23 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             await db.Database.ExecuteSqlAsync($"""
                 INSERT INTO "ChampionMatchupStats" ("Id", "SnapshotId", "Patch", "RankTier", "ChampionId", "Role",
                     "OpponentChampionId", "Games", "Wins", "TimelineGames", "SumGoldDiffAt15", "SumXpDiffAt15", "ComputedAtUtc")
-                SELECT gen_random_uuid(), {generation.Id}, {patch}, 'MASTER', 1, 'TOP', n, 1, 1, 0, 0, 0, {now}
-                FROM generate_series(1, {count}) n
+                SELECT gen_random_uuid(), {generation.Id}, {patch}, 'MASTER', n, 'TOP', 1, 1, 1, 0, 0, 0, {now}
+                FROM generate_series({count}, 1, -1) n
                 """);
         }
         var obsolete = generations[2].Id;
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO "ChampionMatchupRankSnapshots" ("SnapshotId","SummonerId","RankTier")
-            SELECT {obsolete}, gen_random_uuid(), 'MASTER' FROM generate_series(1,20001)
+            SELECT {obsolete}, lpad(n::text, 32, '0')::uuid, 'MASTER' FROM generate_series(20001, 1, -1) n
             """);
         var ranks = db.ChampionMatchupRankSnapshots.Where(row => row.SnapshotId == obsolete);
         var options = new PrecomputedAnalyticsOptions { RetainedMatchupGenerations = 1, MatchupMinimumRefreshMinutes = 45 };
         await AdvanceAsync(patch, new DeferralGate(), options, new TestAnalyticsPressure(hard: true));
         (await ranks.CountAsync()).Should().Be(20001);
         await AdvanceAsync(patch, new DeferralGate(), options);
-        (await ranks.CountAsync()).Should().Be(1);
+        (await ranks.Select(row => row.SummonerId).SingleAsync()).Should().Be(Guid.Parse("00000000-0000-0000-0000-000000020001"));
         var rows = db.ChampionMatchupStats.Where(row => row.Patch == patch);
+        (await rows.Where(row => row.SnapshotId == obsolete).Select(row => row.ChampionId).SingleAsync()).Should().Be(10001);
         (await rows.Select(row => row.SnapshotId).ToArrayAsync()).Should().BeEquivalentTo(generations.Select(g => (Guid?)g.Id));
         await AdvanceAsync(patch, new DeferralGate(), options);
         (await ranks.AnyAsync()).Should().BeFalse();

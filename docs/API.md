@@ -427,6 +427,9 @@ not outrank supported pairings. The same `synergies` payload is included by the 
   `recommendation`, and the page's `patchSelection`. `buildsState` and `matchupsState` independently
   report `Ready`, `Preparing`, or `Unavailable`. Each section can carry its own computed timestamp.
   A completed empty snapshot is `Ready`. A published snapshot remains visible while a fresher one runs.
+  When a scheduled publisher covers the requested Solo/Duo build or matchup, it owns refreshes
+  for that section. The profile keeps serving the newest available result with its original timestamp.
+  Missing sections and regional requests remain eligible for bounded on-demand work.
   If the published scope exceeds the 5,000-participant limit for on-demand builds, the profile
   keeps its existing build or reports `Unavailable` until a snapshot is published. Matchups remain independent.
 - Set `includeOptionalSections=false` to skip synergy and recommendation reads and return null for those two fields.

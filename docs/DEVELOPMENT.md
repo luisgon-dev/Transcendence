@@ -850,7 +850,9 @@ one-worker `analytics-batch` pool; response warming has a separate one-worker `a
   between the quarter-hour archive runs that can take the exclusive storage lock.
   A committed active-patch transition also queues the first tabular rollup.
 - `refresh-champion-matchups` advances the incremental/resumable matchup generation
-  (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `*/5 * * * *`).
+  (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `* * * * *`). The one-minute schedule
+  resumes unfinished work on the existing batch worker. Overlapping ticks coalesce. A completed
+  generation stays active for at least 45 minutes before the next refresh starts.
   It uses the concurrently built `IX_Matches_MatchupDiscovery` for all successful Solo/Duo games,
   including remakes. During migration adoption, monitor `pg_stat_progress_create_index` and verify
   `pg_index.indisready` and `pg_index.indisvalid` for this index. The concurrent build still consumes
@@ -864,7 +866,8 @@ one-worker `analytics-batch` pool; response warming has a separate one-worker `a
   Configure `Jobs:Schedule:EnableRefreshRequestedChampionSections` consistently on the API and worker
   so admission and processing agree. The worker processes up to four exact-scope sections per run,
   with a maximum of 96 outstanding requests and 256 retained responses per section. Active scopes
-  can request refresh after two hours. Historical scopes can request an initial result while their
+  can request refresh after two hours unless the matching snapshot already has an enabled scheduled
+  publisher. Historical scopes can request an initial result while their
   source is retained. Results are retained for up to 60 days within the row limit.
   A scoped request can return unavailable when its input exceeds the worker's 5,000-participant
   build limit or 20,000-pair matchup limit. Any previously published result stays readable.
@@ -878,7 +881,10 @@ generation, and champion batches commit independently. An interrupted generation
 persisted rank/champion progress; a timed-out multi-champion batch recursively splits. Only a complete
 Ready generation is visible to reads.
 
-- `Analytics:Precompute:MatchupSourceMatchBatchSize` (default `250`, clamped to 10–2,000)
+- `Analytics:Precompute:MatchupMaxRunSeconds` (default `90`, clamped to 5–1,800)
+- `Analytics:Precompute:MatchupMaxRankBatchesPerRun` (default `80`, each page defaults to 1,000 summoners)
+- `Analytics:Precompute:MatchupMaxChampionBatchesPerRun` (default `48`, each step handles one champion or a recovery page on the worker)
+- `Analytics:Precompute:MatchupSourceMatchBatchSize` (default `250`, clamped to 1–100, at most 25 under soft pressure)
 - `Analytics:Precompute:MatchupChampionBatchSize` (default `8`, clamped to 1–100)
 - `Analytics:Precompute:CommandTimeoutSeconds` (default `45`, clamped to 15–600)
 - `Analytics:Precompute:MaxGenerationResumeAttempts` (default `3`, clamped to 1–20)

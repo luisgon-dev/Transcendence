@@ -133,14 +133,14 @@ internal static class ChampionBuildVolumeReplay
         retained.Inputs.Should().Equal(second.Inputs!);
         retained.Revision.Should().Be(second.Revision);
         reads.Captures.Should().Be(totalPages);
-        var proofQueries = (totalPages + 3) / 4;
-        reads.Verifications.Should().Be(proofQueries);
+        totalPages.Should().BeGreaterThan(2);
+        reads.Verifications.Should().Be(1, "the first changed page exhausted the repair budget");
         var stageBytes = await db.Database.SqlQuery<long>($"""
             SELECT COALESCE(sum(octet_length("Inputs")),0)::bigint AS "Value" FROM "ChampionBuildWorkPage" WHERE "WorkId"={workId}
             """).SingleAsync();
         pressure.HardAfterProofs = reads.Verifications + 1;
         (await RunWorkerAsync(1)).Should().Be(0);
-        reads.Verifications.Should().Be(proofQueries + 1);
+        reads.Verifications.Should().Be(2);
         reads.Captures.Should().Be(totalPages + 1);
         (await pages.CountAsync(p => p.Revision != null)).Should().Be(totalPages);
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
@@ -148,7 +148,7 @@ internal static class ChampionBuildVolumeReplay
         pressure.Soft = true;
         gate.BlockWork = true;
         (await RunWorkerAsync(64)).Should().Be(0);
-        reads.Verifications.Should().Be(proofQueries + 1);
+        reads.Verifications.Should().Be(2);
         gate.BlockWork = false;
         var last = await pages.OrderByDescending(p => p.Bucket).ThenByDescending(p => p.Number).FirstAsync();
         var removed = new Guid(last.Members.AsSpan(last.Members.Length - 16,16));
@@ -158,7 +158,8 @@ internal static class ChampionBuildVolumeReplay
         var publishedAt = elapsed.Elapsed;
         var repaired = last.Members.Length > 16 ? 1 : 0;
         reads.Captures.Should().Be(totalPages + 1 + repaired);
-        reads.Verifications.Should().Be(proofQueries + 1 + (totalPages - 1 + 3) / 4);
+        reads.Verifications.Should().Be(2 + totalPages / 2,
+            "the successful attempt must verify all unchanged pages, up to two per query");
         (await pages.AnyAsync()).Should().BeFalse();
         (await db.Set<ChampionBuildWork>().AnyAsync(w => w.Id == workId)).Should().BeFalse();
 

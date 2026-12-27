@@ -70,11 +70,13 @@ public sealed class ChampionScopedSectionService(
                            (includeMatchups && (row.Feature == MatchupDemand || row.Feature == MatchupOutput))))
             .ToDictionaryAsync(row => row.Feature, ct);
 
-        var build = Latest(await builds.ReadBuildsSnapshotAsync(normalized, ct),
+        var publishedBuild = await builds.ReadBuildsSnapshotAsync(normalized, ct);
+        var build = Latest(publishedBuild,
             ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now));
         var hasRoles = includeMatchups && AnalyticsQueueCatalog.HasRoles(normalized.QueueFamily);
+        var publishedMatchup = hasRoles ? await matchups.ReadMatchupsSnapshotAsync(normalized, ct) : null;
         var matchup = hasRoles
-            ? Latest(await matchups.ReadMatchupsSnapshotAsync(normalized, ct),
+            ? Latest(publishedMatchup,
                 ReadOutput<ChampionMatchupsResponse>(rows.GetValueOrDefault(MatchupOutput), now))
             : null;
 
@@ -82,8 +84,11 @@ public sealed class ChampionScopedSectionService(
                          db.Database.IsNpgsql();
         var buildDemand = PendingState(rows.GetValueOrDefault(BuildDemand), now);
         var matchupDemand = PendingState(rows.GetValueOrDefault(MatchupDemand), now);
-        var requestBuilds = canRequest && buildDemand is null && NeedsRefresh(build, now);
-        var requestMatchups = canRequest && hasRoles && matchupDemand is null && NeedsRefresh(matchup, now);
+        // Scheduled generations own their refresh. Their source cutoff can predate publication by hours.
+        var requestBuilds = canRequest && buildDemand is null && NeedsRefresh(build, now) &&
+                            (publishedBuild is null || !schedule.Value.EnableRefreshChampionBuildSnapshots);
+        var requestMatchups = canRequest && hasRoles && matchupDemand is null && NeedsRefresh(matchup, now) &&
+                              (publishedMatchup is null || !schedule.Value.EnableRefreshChampionMatchups);
         string[] preparing = requestBuilds || requestMatchups
             ? await TryAdmitAsync(normalized, requestBuilds, requestMatchups,
                 build is not null, matchup is not null, now, ct)
@@ -288,6 +293,17 @@ public sealed class ChampionScopedSectionService(
         {
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempt.CancelAfter(AttemptBudget);
+            // Publication can overtake a queued request. Only retire the attempt we actually read.
+            if (scope is not null && (row.Feature == BuildDemand
+                    ? schedule.Value.EnableRefreshChampionBuildSnapshots &&
+                      await builds.ReadBuildsSnapshotAsync(scope, attempt.Token) is not null
+                    : schedule.Value.EnableRefreshChampionMatchups &&
+                      await matchups.ReadMatchupsSnapshotAsync(scope, attempt.Token) is not null))
+            {
+                await Demands.Where(item => item.Id == row.Id && item.Payload == row.Payload)
+                    .ExecuteDeleteAsync(attempt.Token);
+                return;
+            }
             payload = scope is null ? null : await ComputeAsync(scope, row.Feature, attempt.Token);
         }
         catch (Exception error) when (!ct.IsCancellationRequested &&

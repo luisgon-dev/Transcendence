@@ -234,7 +234,7 @@ public class RefreshChampionAnalyticsJob(
                             new ChampionAnalyticsFilter(RankTier: preWarmTier),
                             ct);
 
-                        await analyticsService.GetBuildsAsync(champ.ChampionId, role, preWarmTier, null, null, ct);
+                        await analyticsService.WarmBuildsSnapshotAsync(champ.ChampionId, role, preWarmTier, currentPatch, ct);
                         await analyticsService.GetMatchupsAsync(champ.ChampionId, role, preWarmTier, null, null, ct);
 
                         preWarmCount++;

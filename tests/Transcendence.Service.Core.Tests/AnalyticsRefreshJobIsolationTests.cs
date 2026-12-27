@@ -7,7 +7,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
 using Transcendence.Service.Core.Services.Analytics;
@@ -23,6 +25,34 @@ namespace Transcendence.Service.Core.Tests;
 
 public class AnalyticsRefreshJobIsolationTests
 {
+    [Fact]
+    public async Task AdaptiveWarmUsesSnapshotOnlyBuildsForPopularChampions()
+    {
+        await using var harness = await CreateHarnessAsync();
+        harness.Db.MatchParticipants.Add(new MatchParticipant
+        {
+            ChampionId = 54, TeamPosition = "TOP", ParticipantId = 1, TeamId = 100,
+            Match = new() { MatchId = "NA1_WARM", Patch = "16.14", QueueId = 420, Status = FetchStatus.Success },
+            Summoner = new Summoner { Puuid = "warm", PlatformRegion = "NA1", Region = "AMERICAS" }
+        });
+        await harness.Db.SaveChangesAsync();
+        var pressure = new Mock<IAnalyticsPressureGate>();
+        pressure.Setup(x => x.CanContinueAsync(AnalyticsProjectionMode.Backfill, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var storage = new Mock<IStorageMaintenanceSliceGate>();
+        storage.Setup(x => x.TryAcquire("champion-cache-warm", default, null))
+            .Returns(() => new StorageMaintenanceSlice(null, default, TimeSpan.FromSeconds(30)));
+        var job = new RefreshChampionAnalyticsJob(harness.Analytics.Object, Mock.Of<IStaticDataService>(),
+            harness.Db, Mock.Of<IBackgroundJobClient>(), new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
+            Options.Create(new RefreshChampionAnalyticsJobOptions()), NullLogger<RefreshChampionAnalyticsJob>.Instance,
+            storage.Object, pressure.Object);
+
+        await job.ExecuteAdaptiveAsync(default);
+
+        harness.Analytics.Verify(x => x.WarmBuildsSnapshotAsync(54, "TOP", "EMERALD_PLUS", "16.14",
+            It.IsAny<CancellationToken>()), Times.Once);
+        Assert.DoesNotContain(harness.Analytics.Invocations, call => call.Method.Name == nameof(IChampionAnalyticsService.GetBuildsAsync));
+    }
+
     [Fact]
     public async Task TabularJob_DoesNotInvokeBuildProOrMatchupSurfaces()
     {

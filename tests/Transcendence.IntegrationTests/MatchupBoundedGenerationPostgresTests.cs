@@ -353,6 +353,10 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         await using (var db = NewDb())
         {
             (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == first.Id)).Should().Be(12);
+            (await db.ChampionMatchupFacts.Where(row => row.Patch == patch).Select(row => row.Id).ToArrayAsync())
+                .Should().OnlyContain(id => id.Version == 7);
+            (await db.ChampionMatchupStats.Where(row => row.SnapshotId == first.Id).Select(row => row.Id).ToArrayAsync())
+                .Should().OnlyContain(id => id.Version == 7);
             (await db.ChampionMatchupStats.Where(row => row.SnapshotId == first.Id).SumAsync(row => row.TimelineGames)).Should().Be(0);
             (await db.Set<ChampionMatchupPendingStat>().CountAsync(row => row.SnapshotId == first.Id)).Should().Be(0);
         }

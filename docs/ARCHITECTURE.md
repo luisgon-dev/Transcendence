@@ -396,6 +396,8 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - Matchup generation pauses between rank or champion batches under hard pressure. A successful
   tick keeps cached entries when the active generation is unchanged. Promotion invalidates the
   patch, as does an error that leaves the commit outcome uncertain.
+  New matchup facts and aggregates use UUIDv7 to keep successive inserts close together in
+  PostgreSQL primary-key indexes. Existing IDs and the timestamp-plus-ID cursor stay valid.
 - Champion analytics use HybridCache (L1 in-memory 1h / L2 Redis 24h via `AnalyticsCacheOptions`). Cache keys vary by champion × role × rankTier × region × patch, so the pre-warm set must match what the frontend actually requests or real reads cold-compute (3–6s) on every miss.
 - `RefreshChampionAnalyticsJob` pre-warms win-rate/build/matchup (and, bounded, pro-build) aggregates for the top champions per role **at the page-default tier** — `Jobs:RefreshChampionAnalytics:PreWarmRankTier` (default `EMERALD_PLUS`), the same tier the champion page reads — instead of the all-ranks key the page never requests by default. Win rates are warmed with no role filter (the profile endpoint reads the full by-role table to resolve the most-played lane).
 - Pro-builds pre-warming is gated by `PreWarmProBuilds` and bounded separately by `ProBuildChampionsPerRoleToPreWarm` (default 8, lower than the standard `ChampionsPerRoleToPreWarm`) because the pro-builds compute is heavier; it warms the role-scoped (most-played-lane) default that the pro-builds page lands on.

@@ -748,6 +748,21 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         await _cache.RemoveByTagAsync("proroster", ct);
     }
 
+    public async Task WarmBuildsSnapshotAsync(int championId, string role, string? rankTier, string patch, CancellationToken ct)
+    {
+        var tier = NormalizeRankTier(rankTier);
+        var lane = role.ToUpperInvariant();
+        const string queue = QueueCatalog.QueueFamilyRankedSoloDuo;
+        const string region = AnalyticsRegionCatalog.GlobalRegionCode;
+        // Read the revision first so a concurrent publication can't put an old payload under the new key.
+        var key = await BuildBuildsKeyAsync(_context, championId, lane, tier, region, queue, patch, ct);
+        var scope = new ChampionSectionScope(patch, queue, region, tier, lane, championId);
+        var snapshot = await _buildService.ReadBuildsSnapshotAsync(scope, ct);
+        if (snapshot is { State: ChampionSectionState.Ready, Data: { } builds })
+            await _cache.SetAsync(key, builds, AnalyticsCacheOptions,
+                new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "builds" }, ct);
+    }
+
     public async Task<string?> RefreshDefaultProfileCacheAsync(
         int championId,
         string? rankTier,
@@ -798,13 +813,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         effectiveRole ??= "MIDDLE"; // mirror GetProfile's final fallback so the key always matches
 
         // ── Builds + matchups for the resolved lane (region=ALL, given tier) ──
-        var buildsKey = await BuildBuildsKeyAsync(_context,
-            championId, effectiveRole, normalizedTier, normalizedRegion,
-            QueueCatalog.QueueFamilyRankedSoloDuo, currentPatch, ct);
-        var buildsTags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(currentPatch), "builds" };
-        var builds = await _buildService.ComputeBuildsFromStatsAsync(
-            championId, effectiveRole, tierForCompute, normalizedRegion, currentPatch, ct);
-        await _cache.SetAsync(buildsKey, builds, AnalyticsCacheOptions, buildsTags, ct);
+        await WarmBuildsSnapshotAsync(championId, effectiveRole, tierForCompute, currentPatch, ct);
 
         var matchupsKey = BuildMatchupsKey(
             championId, effectiveRole, normalizedTier, normalizedRegion,

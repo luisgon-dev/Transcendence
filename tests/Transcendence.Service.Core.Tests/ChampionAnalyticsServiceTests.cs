@@ -332,6 +332,26 @@ public class ChampionAnalyticsServiceTests
     };
 
     [Fact]
+    public async Task BuildWarmMissLeavesTheKeyEmptyAndOnlyAForegroundReadComputesBuilds()
+    {
+        await using var harness = await Harness.CreateAsync();
+        harness.SetActivePatch("15.1", DateTime.UtcNow.AddHours(-300));
+        await harness.Db.SaveChangesAsync();
+        var scope = new ChampionSectionScope("15.1", "RANKED_SOLO_DUO", "ALL", "EMERALD_PLUS", "TOP", 54);
+
+        await harness.Service.WarmBuildsSnapshotAsync(54, "TOP", "EMERALD_PLUS", "15.1", default);
+        harness.BuildService.Verify(x => x.ReadBuildsSnapshotAsync(scope, It.IsAny<CancellationToken>()), Times.Once);
+        harness.BuildService.VerifyNoOtherCalls();
+
+        harness.BuildService.Setup(x => x.ComputeBuildsFromStatsAsync(54, "TOP", "EMERALD_PLUS", "ALL",
+                "RANKED_SOLO_DUO", "15.1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChampionBuildsResponse(54, "TOP", "EMERALD_PLUS", "ALL", "15.1", [], []));
+        await harness.Service.GetBuildsAsync(54, "TOP", "EMERALD_PLUS", null, null, default);
+        harness.BuildService.Verify(x => x.ComputeBuildsFromStatsAsync(54, "TOP", "EMERALD_PLUS", "ALL",
+            "RANKED_SOLO_DUO", "15.1", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task RefreshDefaultProfileCacheAsync_WarmsTheKeysTheDefaultProfileReadsHit()
     {
         await using var harness = await Harness.CreateAsync();
@@ -344,9 +364,10 @@ public class ChampionAnalyticsServiceTests
                 new ChampionWinRateDto(103, "MIDDLE", "EMERALD_PLUS", 200, 110, 0.55, 0.2, 0.02, 1, 50, "15.1"),
                 new ChampionWinRateDto(103, "TOP", "EMERALD_PLUS", 40, 18, 0.45, 0.05, 0.02, 12, 50, "15.1")
             ]);
-        harness.BuildService
-            .Setup(x => x.ComputeBuildsFromStatsAsync(103, "MIDDLE", "EMERALD_PLUS", "ALL", "15.1", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ChampionBuildsResponse(103, "MIDDLE", "EMERALD_PLUS", "ALL", "15.1", [], []));
+        var scope = new ChampionSectionScope("15.1", "RANKED_SOLO_DUO", "ALL", "EMERALD_PLUS", "MIDDLE", 103);
+        harness.BuildService.Setup(x => x.ReadBuildsSnapshotAsync(scope, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChampionScopedSection<ChampionBuildsResponse>(ChampionSectionState.Ready, DateTime.UtcNow,
+                new ChampionBuildsResponse(103, "MIDDLE", "EMERALD_PLUS", "ALL", "15.1", [], [])));
         harness.MatchupService
             .Setup(x => x.ComputeMatchupsFromStatsAsync(103, "MIDDLE", "EMERALD_PLUS", "ALL", "15.1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ChampionMatchupsResponse
@@ -376,9 +397,8 @@ public class ChampionAnalyticsServiceTests
         harness.WinRateService.Verify(
             x => x.ComputeWinRatesFromStatsAsync(103, It.IsAny<ChampionAnalyticsFilter>(), "15.1", It.IsAny<CancellationToken>()),
             Times.Once);
-        harness.BuildService.Verify(
-            x => x.ComputeBuildsFromStatsAsync(103, "MIDDLE", "EMERALD_PLUS", "ALL", "15.1", It.IsAny<CancellationToken>()),
-            Times.Once);
+        harness.BuildService.Verify(x => x.ReadBuildsSnapshotAsync(scope, It.IsAny<CancellationToken>()), Times.Once);
+        harness.BuildService.VerifyNoOtherCalls();
         harness.MatchupService.Verify(
             x => x.ComputeMatchupsFromStatsAsync(103, "MIDDLE", "EMERALD_PLUS", "ALL", "15.1", It.IsAny<CancellationToken>()),
             Times.Once);

@@ -144,8 +144,9 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
             !saved.Members.AsSpan().SequenceEqual(p.Members)).ToDictionary(p => (p.Bucket, p.Number));
         if (changed.Count <= repairsAvailable)
         {
-            var stable = pages.Values.Where(p => current.ContainsKey((p.Bucket, p.Number)) && !changed.ContainsKey((p.Bucket, p.Number)));
-            foreach (var batch in stable.Chunk(4))
+            var stable = pages.Values.Where(p => current.ContainsKey((p.Bucket, p.Number)) && !changed.ContainsKey((p.Bucket, p.Number)))
+                .OrderBy(p => p.Bucket).ThenBy(p => p.Number);
+            foreach (var batch in stable.Chunk(2))
             {
                 var membership = batch.Select(p => (Page: p, Ids: Unpack(p.Members))).ToList();
                 var revisions = await SliceAsync(token => source.RevisionsAsync(membership.SelectMany(m => m.Ids).ToArray(), token), ct, finalizing: true);
@@ -155,6 +156,8 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
                     if (ids.Any(id => !revisions.ContainsKey(id)) || page.Revision != ChampionBuildInputSource.Hash(ids.Select(id => (id, revisions[id]))))
                         changed[(page.Bucket, page.Number)] = page;
                 }
+                // A later attempt must verify every page again in its own repeatable-read snapshot.
+                if (changed.Count > repairsAvailable) break;
             }
         }
 

@@ -232,6 +232,32 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         int TimelineGames, long Gold, long Xp, DateTime? Latest);
 
     [Fact]
+    public async Task A_fast_run_can_cross_the_old_rank_and_champion_caps_without_another_scheduled_tick()
+    {
+        var patch = $"budget-{Guid.NewGuid():N}"[..20];
+        await using var db = NewDb();
+        var now = DateTime.UtcNow;
+        var generation = new ChampionMatchupSnapshot
+        {
+            Id = Guid.NewGuid(), Patch = patch, StartedAtUtc = now, SourceCutoffUtc = now
+        };
+        db.ChampionMatchupSnapshots.Add(generation);
+        db.ChampionMatchupFacts.AddRange(Enumerable.Range(1, 32).Select(champion => new ChampionMatchupFact
+        {
+            Id = Guid.NewGuid(), MatchId = Guid.NewGuid(), SummonerId = Guid.NewGuid(), Patch = patch,
+            ChampionId = champion, Role = "TOP", OpponentChampionId = 99, CreatedAtUtc = now, UpdatedAtUtc = now
+        }));
+        await db.SaveChangesAsync();
+        await AdvanceAsync(patch, new DeferralGate(), new PrecomputedAnalyticsOptions { MatchupRankBatchSize = 1 });
+
+        await db.Entry(generation).ReloadAsync();
+        generation.IsActive.Should().BeTrue();
+        generation.AttemptCount.Should().Be(1);
+        generation.SourceFactCount.Should().Be(32);
+        generation.ProcessedChampionCount.Should().Be(32);
+    }
+
+    [Fact]
     public async Task CleanupPrunesOnlyOneBoundedPageOfTheObsoleteGeneration()
     {
         var patch = $"cleanup-{Guid.NewGuid():N}"[..20];
@@ -255,11 +281,21 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
                 FROM generate_series(1, {count}) n
                 """);
         }
+        var obsolete = generations[2].Id;
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "ChampionMatchupRankSnapshots" ("SnapshotId","SummonerId","RankTier")
+            SELECT {obsolete}, gen_random_uuid(), 'MASTER' FROM generate_series(1,20001)
+            """);
+        var ranks = db.ChampionMatchupRankSnapshots.Where(row => row.SnapshotId == obsolete);
         var options = new PrecomputedAnalyticsOptions { RetainedMatchupGenerations = 1, MatchupMinimumRefreshMinutes = 45 };
+        await AdvanceAsync(patch, new DeferralGate(), options, new TestAnalyticsPressure(hard: true));
+        (await ranks.CountAsync()).Should().Be(20001);
         await AdvanceAsync(patch, new DeferralGate(), options);
+        (await ranks.CountAsync()).Should().Be(1);
         var rows = db.ChampionMatchupStats.Where(row => row.Patch == patch);
         (await rows.Select(row => row.SnapshotId).ToArrayAsync()).Should().BeEquivalentTo(generations.Select(g => (Guid?)g.Id));
         await AdvanceAsync(patch, new DeferralGate(), options);
+        (await ranks.AnyAsync()).Should().BeFalse();
         (await rows.Select(row => row.SnapshotId).ToArrayAsync()).Should().BeEquivalentTo(generations.Take(2).Select(g => (Guid?)g.Id));
     }
 

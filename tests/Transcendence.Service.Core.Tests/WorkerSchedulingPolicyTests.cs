@@ -180,7 +180,7 @@ public class WorkerSchedulingPolicyTests
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshChampionMatchupsJobId &&
             x.IsEnabled &&
-            x.CronExpression == "*/5 * * * *");
+            x.CronExpression == "* * * * *");
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshChampionBuildSnapshotsJobId &&
             x.IsEnabled &&

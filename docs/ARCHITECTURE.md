@@ -399,6 +399,10 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   For on-demand profile builds, the API and worker check the published game count before admission
   and execution. Scopes over 5,000 participants wait for published data. The raw query retains its
   own cap for changes since publication.
+- Profile reads check scheduled coverage separately for builds and matchups. An enabled publisher
+  with a matching snapshot owns refreshes even when its source cutoff is older than two hours.
+  The worker rechecks coverage before reading raw inputs and retires a superseded request only
+  if the attempt still matches. A newer exact result remains visible until the publisher catches up.
 - Matchup generation pauses between rank or champion batches under hard pressure. A successful
   tick keeps cached entries when the active generation is unchanged. Promotion invalidates the
   patch, as does an error that leaves the commit outcome uncertain.
@@ -1034,11 +1038,11 @@ Historical research uses a private ClickHouse MergeTree store for item and oppon
 
 Historical replay can project a verified archive chunk into typed Parquet on the existing archive mount. The worker uses DuckDB to select the source rows needed for a replay checkpoint. Each derived manifest identifies the source manifest and checksums its files. The worker applies the same source, row count and file size checks when resuming a checkpoint and reading a published archive. A checkpoint may omit whole stages. It cannot claim timeline or purchase rows absent from the source. The original archive remains available for independent verification and recovery.
 
-Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
+Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. PostgreSQL joins each page of summoners to solo ranks and inserts their frozen tiers in one statement. Conflicting rows keep their original tiers. The existing batch worker can resume every minute within a 90-second run budget. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
 
-Cleanup selects up to 10,000 physical rows from one obsolete generation in the same PostgreSQL
-statement that deletes them. This avoids sorting retired matchup rows by UUID. Active, building
-and retained generations stay outside the selection.
+Cleanup waits during hard pressure. Each pass removes up to 10,000 aggregate rows and 20,000 rank
+rows from one obsolete generation. Each PostgreSQL delete selects physical rows in the same statement.
+Active, building and retained generations stay outside the selection.
 
 Under soft database or host pressure, each matchup source batch materializes at most 25 changed matches. Hard pressure defers the page without advancing past unprocessed matches. Requested champion build and matchup sections also wait during hard pressure without spending a retry. The existing 45-minute request lifetime still applies.
 
@@ -1099,7 +1103,9 @@ Matchups and synergies use opponent and allied participants from the same match.
 
 The build worker checks one indexed role/tier atom for a new tabular generation. When the generation changes, a short statement reconciles the durable work queue against the committed atoms. The worker claims due champion/role pairs, prioritizes the configured ClickHouse canary, and commits both all-region rank responses together. Each claim has a unique identifier so a superseded attempt cannot publish. Ineligible pairs retire on their next slice. API and warm-cache readers key the two materialized global ranks by their current snapshot identity. Deleted pairs retain a revision for the fallback cache. An in-flight reader writing an older response therefore writes to its own earlier cache key. Runs rotate through the least recently attempted scopes and retain usable answers when a read times out.
 
-Large cohorts checkpoint groups of up to 256 participants in PostgreSQL. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions, incorporates small corrections, and invalidates pages that need another pass. Both responses become visible in one transaction. Only unfinished scopes get priority for resuming work. With `RetainPublishedBuildInputs` enabled, completed scopes keep their pages for reuse at the normal refresh interval (six hours by default). Otherwise publication removes the pages. Retirement always removes them. Soft pressure limits new input capture, while a hard-pressure decision or an exclusive storage lease defers the work. An interruption during final certification can repeat revision checks.
+Large cohorts checkpoint groups of up to 256 participants in PostgreSQL. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions two pages at a time. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
+
+Only unfinished scopes get priority for resuming work. With `RetainPublishedBuildInputs` enabled, completed scopes keep their pages for reuse at the normal refresh interval (six hours by default). Otherwise publication removes the pages. Retirement always removes them. Soft pressure limits new input capture, while a hard-pressure decision or an exclusive storage lease defers the work. An interruption during final certification can repeat revision checks.
 
 
 ### Revisioned Build Lab facts

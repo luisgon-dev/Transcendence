@@ -14,6 +14,7 @@ internal sealed record ChampionBuildInput(ChampionBuildParticipant Participant, 
 
 internal sealed class ChampionBuildInputSource(TranscendenceContext db, string patch, int champion, string role)
 {
+    internal const int PageSize = 128;
     private sealed record RevisionRow(Guid Id, string Revision);
     private sealed record CapturedRow(Guid Id, string Revision, Guid MatchId, int ParticipantId, bool Win, int Spell1, int Spell2,
         string Region, string[] RankTiers, int[] Items, string Runes, string Purchases, string? FirstThree, string? MaxOrder);
@@ -38,7 +39,7 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
     internal static string Hash(IEnumerable<(Guid Id, string Revision)> rows) =>
         "v1." + Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(string.Concat(rows.OrderBy(r => r.Id).Select(r => r.Revision)))));
 
-    private Task<List<T>> QueryAsync<T>(Guid[] ids, bool full, CancellationToken ct)
+    private async Task<List<T>> QueryAsync<T>(Guid[] ids, bool full, CancellationToken ct)
     {
         var captureFields = full ? """
             ,p."MatchId",p."ParticipantId",p."Win",p."SummonerSpell1Id" AS "Spell1",p."SummonerSpell2Id" AS "Spell2",
@@ -74,6 +75,14 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
             LEFT JOIN "MatchParticipantSkillOrders" s ON s."MatchId"=p."MatchId" AND s."ParticipantId"=p."ParticipantId"
             WHERE p."Id"=ANY(@ids)
             """;
-        return db.Database.SqlQueryRaw<T>(query, new NpgsqlParameter("ids", ids)).ToListAsync(ct);
+        Task<List<T>> ReadAsync(Guid[] batch) =>
+            db.Database.SqlQueryRaw<T>(query, new NpgsqlParameter("ids", batch)).ToListAsync(ct);
+        if (ids.Length <= PageSize) return await ReadAsync(ids);
+
+        // Older pages have 256 members. Keep their hash and bound each cold seven-table read.
+        var rows = new List<T>(ids.Length);
+        foreach (var batch in ids.Chunk(PageSize))
+            rows.AddRange(await ReadAsync(batch));
+        return rows;
     }
 }

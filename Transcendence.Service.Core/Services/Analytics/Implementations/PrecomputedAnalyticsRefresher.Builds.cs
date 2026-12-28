@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.RiotApi;
 
@@ -56,7 +57,7 @@ public partial class PrecomputedAnalyticsRefresher
         var now = DateTime.UtcNow;
         var freshness = now.AddMinutes(-Math.Clamp(_precomputedOptions.BuildRefreshMinutes, 1, 1440));
         var retry = now.AddMinutes(-2);
-        var largeLimit = Math.Max(100, _precomputedOptions.BuildLargePairGames);
+        var largeLimit = _precomputedOptions.LargePairLimit;
         var scopes = await state.Where(x => x.ChampionId > 0).ToListAsync(ct);
         var resumable = _context.Database.IsNpgsql() && _buildService is ChampionBuildComputeService;
         var work = new HashSet<(int,string)>();
@@ -83,8 +84,21 @@ public partial class PrecomputedAnalyticsRefresher
         var lastLarge = scopes.Where(s => s.EligibleGames > largeLimit).MaxBy(s => s.AttemptedAtUtc);
         // A retained refresh can stay unfinished for hours. Share the slot with first publications.
         var preferFirstPublication = lastLarge?.PublishedRevision != Guid.Empty;
+        var keys = await _context.AnalyticsResponseSnapshots.AsNoTracking()
+            .Where(r => r.Patch == patch && r.Feature == ChampionScopedSectionService.BuildDemand &&
+                r.ComputedAtUtc > now - ChampionScopedSectionService.DemandLifetime)
+            .Select(r => r.ScopeKey).Take(ChampionScopedSectionService.PendingLimit).ToListAsync(ct);
+        var requested = keys.Select(k => ChampionSectionScope.FromKey(patch, k)).OfType<ChampionSectionScope>()
+            .Where(s => ChampionBuildComputeService.SnapshotRank(s) != null)
+            .Select(s => (s.ChampionId, s.Role)).ToHashSet();
+        bool Requested(ChampionBuildRefreshScope s) =>
+            s.PublishedRevision == Guid.Empty && requested.Contains((s.ChampionId, s.Role));
+        // Share first-publication slots with background work even under continuous demand.
+        var lastFirst = scopes.Where(s => s.EligibleGames > largeLimit && s.PublishedRevision == Guid.Empty).MaxBy(s => s.AttemptedAtUtc);
+        var prioritizeRequest = lastFirst == null || lastFirst.AttemptedAtUtc == DateTime.UnixEpoch || !Requested(lastFirst);
         var large = due.Where(s => s.EligibleGames > largeLimit && s != canary)
-            .OrderByDescending(s => (s.PublishedRevision == Guid.Empty) == preferFirstPublication).FirstOrDefault();
+            .OrderByDescending(s => (s.PublishedRevision == Guid.Empty) == preferFirstPublication)
+            .ThenByDescending(s => prioritizeRequest && Requested(s)).FirstOrDefault();
         var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary).ToList();
         var largeOverdue = large != null && lastLarge?.AttemptedAtUtc <= now.AddMinutes(-10);
         if (mode == AnalyticsProjectionMode.Incremental && large != null && small.Count > 0)

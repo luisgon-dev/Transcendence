@@ -36,7 +36,7 @@ services:
       - monitor
 
   grafana:
-    image: grafana/grafana:13.1.0-25893932881-ubuntu
+    image: grafana/grafana:13.1.13-ubuntu@sha256:a918dc0af86862a6e49607b56d3987be8b268b1f193ac91c21ff284bd9085347
     container_name: transcendence-grafana
     restart: unless-stopped
     environment:

@@ -34,7 +34,7 @@ public class AnalyticsRefreshJobIsolationTests
         if (!published) await harness.Db.ChampionRoleTierStats.ExecuteDeleteAsync();
         harness.Db.MatchParticipants.Add(new MatchParticipant
         {
-            ChampionId = 54, TeamPosition = "TOP", ParticipantId = 1, TeamId = 100,
+            ChampionId = 99, TeamPosition = "TOP", ParticipantId = 1, TeamId = 100,
             Match = new() { MatchId = "NA1_WARM", Patch = "16.14", QueueId = 420, Status = FetchStatus.Success },
             Summoner = new Summoner { Puuid = "warm", PlatformRegion = "NA1", Region = "AMERICAS" }
         });
@@ -44,8 +44,9 @@ public class AnalyticsRefreshJobIsolationTests
         var storage = new Mock<IStorageMaintenanceSliceGate>();
         storage.Setup(x => x.TryAcquire("champion-cache-warm", default, null))
             .Returns(() => new StorageMaintenanceSlice(null, default, TimeSpan.FromSeconds(30)));
+        var jobs = new Mock<IBackgroundJobClient>();
         var job = new RefreshChampionAnalyticsJob(harness.Analytics.Object, Mock.Of<IStaticDataService>(),
-            harness.Db, Mock.Of<IBackgroundJobClient>(), new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
+            harness.Db, jobs.Object, new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
             Options.Create(new RefreshChampionAnalyticsJobOptions()), NullLogger<RefreshChampionAnalyticsJob>.Instance,
             storage.Object, pressure.Object);
 
@@ -53,6 +54,9 @@ public class AnalyticsRefreshJobIsolationTests
 
         harness.Analytics.Verify(x => x.WarmLaneSnapshotsAsync(54, "TOP", "EMERALD_PLUS", "16.14", true,
             It.IsAny<CancellationToken>()), published ? Times.Once() : Times.Never());
+        Assert.DoesNotContain(harness.Analytics.Invocations, call => call.Method.Name == nameof(IChampionAnalyticsService.WarmLaneSnapshotsAsync)
+            && call.Arguments[0] is 99);
+        jobs.VerifyNoOtherCalls();
         if (!published)
             harness.Analytics.Verify(x => x.GetTierListAsync(It.IsAny<string>(), It.IsAny<string>(), null, null,
                 It.IsAny<CancellationToken>()), Times.Never);

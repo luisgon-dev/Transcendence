@@ -304,6 +304,16 @@ public sealed class ChampionScopedSectionService(
                     .ExecuteDeleteAsync(attempt.Token);
                 return;
             }
+            // A capped rank result can still scan the entire role before the rank filter.
+            if (scope != null && row.Feature == BuildDemand && schedule.Value.EnableRefreshChampionBuildSnapshots &&
+                ChampionBuildComputeService.SnapshotRank(scope) != null &&
+                await db.Set<ChampionBuildRefreshScope>().AnyAsync(s => s.Patch == scope.Patch &&
+                    s.ChampionId == scope.ChampionId && s.Role == scope.Role && s.EligibleGames > MaxBuildParticipants &&
+                    s.CompletedAtUtc == null && db.Patches.Any(p => p.Version == s.Patch && p.IsActive), attempt.Token))
+            {
+                await FinishAsync(row, state with { NextAttemptAtUtc = Now.AddMinutes(5) }, null, computedAt, ct);
+                return;
+            }
             payload = scope is null ? null : await ComputeAsync(scope, row.Feature, attempt.Token);
         }
         catch (Exception error) when (!ct.IsCancellationRequested &&

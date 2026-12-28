@@ -144,7 +144,8 @@ codes; only domain jobs certify success. Terminal writes are revision-guarded an
 Full-history continuations retain their execution identity; newer requests wait for the older active
 cursor owner rather than taking over its stored progress. Exhausted history failures update the
 matching stored history row, fenced by operation ID. The worker expires completed leaf
-operations in batches after seven days by default. Status clients treat missing or expired
+operations after seven days by default. Each delete takes at most 100 leaves and stops at the configured
+batch total or the storage deadline. Status clients treat missing or expired
 records as errors. Live checks that have waited 15 minutes expire before a fresh Riot call.
 The all-region apex crawl, maintenance, lock cleanup and cache warming ticks coalesce by method. When a newer tick of
 the same recurring schedule is pending, running or successful, the worker skips a superseded
@@ -392,8 +393,10 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - Daily and adaptive champion cache refreshes use one shared storage slice (60 seconds by default).
   Under soft storage or foreground pressure the worker defers optional warming. It checks again
   after selecting popular champions, before invalidating hot entries or advancing the cooldown,
-  and between tier and champion fills. Default-profile warming selects its hourly roster from
-  published ranked solo role totals and checks pressure before every batch. It uses the incremental
+  and between tier and champion fills. Both warmers select champions from published ranked solo
+  role totals. Before publication, the adaptive warmer checks only for the existence of raw games
+  to decide whether to enqueue ingestion. Default-profile warming checks pressure before every
+  batch. It uses the incremental
   budget on patches with complete synergy facts. The raw fallback requires the backfill budget.
   Only completed champions advance their coverage timestamps.
 - Worker cache factories pass the job deadline to database queries. Both hosts wait for the
@@ -404,7 +407,10 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   snapshot leaves that key untouched. Direct reads retain their existing fallbacks.
   For on-demand profile builds, the API and worker check the published game count before admission
   and execution. Scopes over 5,000 participants wait for published data. The raw query retains its
-  own cap for changes since publication.
+  own cap for changes since publication. If an active global solo build request fits the cap only
+  after rank filtering and the full role exceeds it, the scheduled publisher handles the request
+  for all ranks and Emerald+. The demand worker checks again in five minutes without spending a
+  retry. The publisher shares first-publication slots with other due roles.
 - Profile reads check scheduled coverage separately for builds and matchups. An enabled publisher
   with a matching snapshot owns refreshes even when its source cutoff is older than two hours.
   The worker rechecks coverage before reading raw inputs and retires a superseded request only
@@ -1117,7 +1123,7 @@ Matchups and synergies use opponent and allied participants from the same match.
 
 The build worker checks one indexed role/tier atom for a new tabular generation. When the generation changes, a short statement reconciles the durable work queue against the committed atoms. The worker claims due champion/role pairs, prioritizes the configured ClickHouse canary, and commits both all-region rank responses together. Each claim has a unique identifier so a superseded attempt cannot publish. Ineligible pairs retire on their next slice. API and warm-cache readers key the two materialized global ranks by their current snapshot identity. Deleted pairs retain a revision for the fallback cache. An in-flight reader writing an older response therefore writes to its own earlier cache key. Runs rotate through the least recently attempted scopes and retain usable answers when a read times out.
 
-Large cohorts checkpoint groups of up to 256 participants in PostgreSQL. New pages keep adjacent participant IDs together for read locality. Existing checkpoints retain their original membership. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions two pages at a time. A single pending page on a small cohort can be captured directly in that snapshot. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
+Large cohorts checkpoint groups of up to 128 participants in PostgreSQL. New pages keep adjacent participant IDs together for read locality. Existing checkpoints retain their original membership. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions. Capture and verification queries read at most 128 participants each, including when resuming older 256-member pages. A single pending page on a small cohort can be captured directly in that snapshot. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
 
 When both are due, the large build slot alternates between scopes awaiting their first published revision and refreshes of existing revisions. Within each group unfinished scopes resume first. With `RetainPublishedBuildInputs` enabled, completed scopes keep their pages for reuse at the normal refresh interval (six hours by default). Otherwise publication removes the pages. Retirement always removes them. Soft pressure limits new input capture, while a hard-pressure decision or an exclusive storage lease defers the work. An interruption during final certification can repeat revision checks.
 

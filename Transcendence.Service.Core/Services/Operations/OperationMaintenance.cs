@@ -81,8 +81,17 @@ public sealed class OperationMaintenance(TranscendenceContext db, IOptions<Opera
         var operations = db.BackgroundOperations.Where(x =>
             (x.Status == OperationStatuses.Succeeded || x.Status == OperationStatuses.Partial || x.Status == OperationStatuses.Failed)
             && x.CompletedAtUtc < completedBefore && !db.BackgroundOperations.Any(child => child.ParentId == x.Id))
-            .OrderBy(x => x.CompletedAtUtc).Select(x => x.Id).Take(batch);
-        telemetry.Deleted("operation", await db.BackgroundOperations.Where(x => operations.Contains(x.Id)).ExecuteDeleteAsync(ct));
+            .OrderBy(x => x.CompletedAtUtc).Select(x => x.Id);
+        // Commit progress before cascading request deletes on a cold index can exhaust the slice.
+        for (var remaining = batch; remaining > 0;)
+        {
+            var take = Math.Min(100, remaining);
+            var ids = operations.Take(take);
+            var deleted = await db.BackgroundOperations.Where(x => ids.Contains(x.Id)).ExecuteDeleteAsync(ct);
+            telemetry.Deleted("operation", deleted);
+            if (deleted < take) break;
+            remaining -= deleted;
+        }
         var refresh = db.UserRefreshTokens.Where(x => x.ExpiresAtUtc < expiredBefore)
             .OrderBy(x => x.ExpiresAtUtc).Select(x => x.Id).Take(batch);
         telemetry.Deleted("refresh", await db.UserRefreshTokens.Where(x => refresh.Contains(x.Id)).ExecuteDeleteAsync(ct));

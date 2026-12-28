@@ -13,7 +13,7 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
     IStorageMaintenanceSliceGate? gate, IAnalyticsPressureGate? pressure, AnalyticsProjectionMode mode, ChampionBuildReadBudget? readBudget,
     PrecomputedAnalyticsTelemetry? telemetry, bool retainPublishedInputs = false)
 {
-    private const int PageSize = 256;
+    private const int PageSize = ChampionBuildInputSource.PageSize;
     private readonly ChampionBuildInputSource source = new(db, scope.Patch, scope.ChampionId, scope.Role);
     private sealed record Page(int Bucket, int Number, byte[] Members, string? Revision);
 
@@ -144,16 +144,13 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         {
             var stable = pages.Values.Where(p => current.ContainsKey((p.Bucket, p.Number)) && !changed.ContainsKey((p.Bucket, p.Number)))
                 .OrderBy(p => p.Bucket).ThenBy(p => p.Number);
-            foreach (var batch in stable.Chunk(2))
+            foreach (var page in stable)
             {
-                var membership = batch.Select(p => (Page: p, Ids: Unpack(p.Members))).ToList();
-                var revisions = await SliceAsync(token => source.RevisionsAsync(membership.SelectMany(m => m.Ids).ToArray(), token), ct, finalizing: true);
-                foreach (var (page, ids) in membership)
-                {
-                    telemetry?.RecordBuildCheckpointPage("verify");
-                    if (ids.Any(id => !revisions.ContainsKey(id)) || page.Revision != ChampionBuildInputSource.Hash(ids.Select(id => (id, revisions[id]))))
-                        changed[(page.Bucket, page.Number)] = page;
-                }
+                var ids = Unpack(page.Members);
+                var revisions = await SliceAsync(token => source.RevisionsAsync(ids, token), ct, finalizing: true);
+                telemetry?.RecordBuildCheckpointPage("verify");
+                if (ids.Any(id => !revisions.ContainsKey(id)) || page.Revision != ChampionBuildInputSource.Hash(ids.Select(id => (id, revisions[id]))))
+                    changed[(page.Bucket, page.Number)] = page;
                 // A later attempt must verify every page again in its own repeatable-read snapshot.
                 if (changed.Count > repairsAvailable) break;
             }

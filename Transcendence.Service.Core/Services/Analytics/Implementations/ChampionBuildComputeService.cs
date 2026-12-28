@@ -346,14 +346,18 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         return snapshot?.Data ?? await ComputeBuildsAsync(championId, role, rankTier, region, scope.QueueFamily, patch, ct);
     }
 
+    internal static string? SnapshotRank(ChampionSectionScope scope)
+    {
+        var scopeToken = AnalyticsScopeMath.ScopeTokenOf(AnalyticsScopeMath.ParseRankTierScope(scope.RankTier));
+        return scope.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo &&
+               AnalyticsRegionCatalog.NormalizeToFilter(scope.Region) == null &&
+               scopeToken is RankTierCatalog.EmeraldPlusScope or RankTierCatalog.AllScope ? scopeToken : null;
+    }
+
     public async Task<ChampionScopedSection<ChampionBuildsResponse>?> ReadBuildsSnapshotAsync(
         ChampionSectionScope scope, CancellationToken ct)
     {
-        var scopeToken = AnalyticsScopeMath.ScopeTokenOf(AnalyticsScopeMath.ParseRankTierScope(scope.RankTier));
-        if (scope.QueueFamily != QueueCatalog.QueueFamilyRankedSoloDuo ||
-            AnalyticsRegionCatalog.NormalizeToFilter(scope.Region) != null ||
-            scopeToken is not (RankTierCatalog.EmeraldPlusScope or RankTierCatalog.AllScope))
-            return null;
+        if (SnapshotRank(scope) is not { } scopeToken) return null;
 
         var snapshot = await _context.ChampionBuildSnapshots.AsNoTracking()
             .Where(x => x.Patch == scope.Patch && x.ChampionId == scope.ChampionId &&

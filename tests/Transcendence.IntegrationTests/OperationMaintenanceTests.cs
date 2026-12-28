@@ -67,8 +67,10 @@ public sealed class OperationMaintenanceTests(PostgresIntegrationFixture fixture
         await transaction.RollbackAsync();
     }
 
-    [Fact]
-    public async Task Retention_is_bounded_preserves_active_children_and_removes_owned_requests()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(117)]
+    public async Task Retention_is_bounded_preserves_active_children_and_removes_owned_requests(int batch)
     {
         await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
             .UseNpgsql(fixture.ConnectionString).Options);
@@ -81,15 +83,15 @@ public sealed class OperationMaintenanceTests(PostgresIntegrationFixture fixture
         };
         var parent = Row("succeeded");
         var active = Row("running"); active.ParentId = parent.Id;
-        var old = Enumerable.Range(0, 3).Select(_ => Row("failed")).ToArray();
+        var old = Enumerable.Range(0, batch + 2).Select(_ => Row("failed")).ToArray();
         db.AddRange(parent, active); db.AddRange(old);
         var request = new BackgroundOperationRequest { Id = Guid.NewGuid(), ExecutionId = old[0].Id, OwnerKind = "User", OwnerId = Guid.NewGuid() };
         db.Add(request); await db.SaveChangesAsync();
         using var telemetry = new OperationTelemetry();
-        var maintenance = new OperationMaintenance(db, Options.Create(new OperationRetentionOptions { BatchSize = 1 }), telemetry);
+        var maintenance = new OperationMaintenance(db, Options.Create(new OperationRetentionOptions { BatchSize = batch }), telemetry);
         var before = await db.BackgroundOperations.CountAsync();
         await maintenance.RunBatchAsync(now);
-        (await db.BackgroundOperations.CountAsync()).Should().Be(before - 1);
+        (await db.BackgroundOperations.CountAsync()).Should().Be(before - batch);
         (await db.BackgroundOperations.AnyAsync(x => x.Id == active.Id)).Should().BeTrue();
         (await db.BackgroundOperations.AnyAsync(x => x.Id == parent.Id)).Should().BeTrue();
         // Subsequent batches drain all old leaves while keeping the parent/active child pair.

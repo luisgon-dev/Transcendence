@@ -108,8 +108,13 @@ internal static class ChampionBuildVolumeReplay
         var pages = db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == workId);
         var first = await pages.SingleAsync(p => p.Revision != null);
         var totalPages = await pages.CountAsync();
-        totalPages.Should().Be((count + 255) / 256, "new pages should be filled in order without scattered partial buckets");
+        totalPages.Should().Be((count + 127) / 128, "new pages should be filled in order without scattered partial buckets");
         (await pages.AnyAsync(page => page.Bucket != 0)).Should().BeFalse();
+        // Resume an older 256-member page alongside new pages without changing its persisted membership.
+        var legacy = await pages.Where(p => p.Revision == null).OrderBy(p => p.Number).Take(2).ToListAsync();
+        var combined = legacy[0].Members.Concat(legacy[1].Members).ToArray();
+        await pages.Where(p => p.Number == legacy[0].Number).ExecuteUpdateAsync(s => s.SetProperty(p => p.Members, combined));
+        await pages.Where(p => p.Number == legacy[1].Number).ExecuteDeleteAsync();
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
         var corrected = new Guid(first.Members.AsSpan(0,16));
         await db.MatchParticipants.Where(p => p.Id == corrected).ExecuteUpdateAsync(s => s.SetProperty(p => p.Win,p => !p.Win));
@@ -127,6 +132,7 @@ internal static class ChampionBuildVolumeReplay
         finally { release.SetResult(); }
         (await firstWorker).Should().Be(0);
         var second = await pages.SingleAsync(p => p.Revision != null && (p.Bucket != first.Bucket || p.Number != first.Number));
+        second.Members.Should().Equal(combined);
         for (var i = 0; i < totalPages && await pages.AnyAsync(p => p.Bucket == first.Bucket && p.Number == first.Number && p.Revision != null); i++)
             (await RunWorkerAsync(Math.Min(64, await pages.CountAsync(p => p.Revision == null)))).Should().Be(0);
         var invalid = await pages.SingleAsync(p => p.Revision == null);
@@ -142,7 +148,7 @@ internal static class ChampionBuildVolumeReplay
             """).SingleAsync();
         pressure.HardAfterProofs = reads.Verifications + 1;
         (await RunWorkerAsync(1)).Should().Be(0);
-        reads.Verifications.Should().Be(2);
+        reads.Verifications.Should().Be(2, "hard pressure must interrupt verification after one read");
         reads.Captures.Should().Be(totalPages + 1);
         (await pages.CountAsync(p => p.Revision != null)).Should().Be(totalPages);
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
@@ -160,8 +166,8 @@ internal static class ChampionBuildVolumeReplay
         var publishedAt = elapsed.Elapsed;
         var repaired = last.Members.Length > 16 ? 1 : 0;
         reads.Captures.Should().Be(totalPages + 1 + repaired);
-        reads.Verifications.Should().Be(2 + totalPages / 2,
-            "the successful attempt must verify all unchanged pages, up to two per query");
+        reads.Verifications.Should().Be(2 + (totalPages - 1),
+            "the successful attempt must recheck every unchanged page in full");
         (await pages.AnyAsync()).Should().BeFalse();
         (await db.Set<ChampionBuildWork>().AnyAsync(w => w.Id == workId)).Should().BeFalse();
 
@@ -253,6 +259,7 @@ internal static class ChampionBuildVolumeReplay
         {
             if (command.CommandText.Contains("AS \"Revision\"", StringComparison.Ordinal))
             {
+                ((Guid[])command.Parameters["ids"].Value!).Length.Should().BeInRange(1, 128);
                 if (command.CommandText.Contains("AS \"Items\"", StringComparison.Ordinal))
                 {
                     Interlocked.Increment(ref Captures);

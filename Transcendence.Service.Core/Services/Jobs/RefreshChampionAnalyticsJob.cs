@@ -158,7 +158,9 @@ public class RefreshChampionAnalyticsJob(
             if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
             await analyticsService.InvalidateAnalyticsCacheForPatchAsync(currentPatch, ct);
             logger.LogInformation("Pre-warming cache for {Count} popular champions", popularChampions.Count);
-            if (popularChampions.Count == 0 && options.Value.EnqueueIngestionWhenNoPopularChampions)
+            if (popularChampions.Count == 0 && options.Value.EnqueueIngestionWhenNoPopularChampions &&
+                !await db.MatchParticipants.AnyAsync(mp => mp.Match.Patch == currentPatch &&
+                    mp.Match.Status == FetchStatus.Success && mp.TeamPosition != null, ct))
             {
                 backgroundJobClient.Enqueue<ChampionAnalyticsIngestionJob>(job =>
                     job.ExecuteAsync(CancellationToken.None));
@@ -171,8 +173,7 @@ public class RefreshChampionAnalyticsJob(
             await SaveRefreshStateAsync(currentPatch, ct);
 
             // Before the first tabular publication, the read path would aggregate raw matches.
-            if (!await db.ChampionRoleTierStats.AnyAsync(row => row.Patch == currentPatch &&
-                    row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo, ct)) return;
+            if (popularChampions.Count == 0) return;
 
             // Pre-warm tier lists (high value, relatively few combinations)
             foreach (var role in Roles)
@@ -299,19 +300,18 @@ public class RefreshChampionAnalyticsJob(
     {
         var effectiveTakeCount = Math.Max(25, options.Value.PopularChampionsTakeCount);
 
-        var popular = await db.MatchParticipants
+        var popular = await db.ChampionRoleTierStats
             .AsNoTracking()
-            .Where(mp => mp.Match.Patch == currentPatch
-                      && mp.Match.Status == Data.Models.LoL.Match.FetchStatus.Success
-                      && mp.TeamPosition != null)
-            .GroupBy(mp => new { mp.ChampionId, mp.TeamPosition })
+            .Where(row => row.Patch == currentPatch && row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo)
+            .GroupBy(row => new { row.ChampionId, row.Role })
             .Select(g => new
             {
                 g.Key.ChampionId,
-                Role = g.Key.TeamPosition!,
-                Games = g.Count()
+                g.Key.Role,
+                Games = g.Sum(row => row.Games)
             })
             .OrderByDescending(x => x.Games)
+            .ThenBy(x => x.ChampionId).ThenBy(x => x.Role)
             .Take(effectiveTakeCount)
             .ToListAsync(ct);
 

@@ -79,6 +79,51 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
     }
 
     [Fact]
+    public async Task Narrow_rank_request_prioritizes_the_large_scheduled_role_without_a_duplicate_raw_scan()
+    {
+        var scope = new ChampionSectionScope("997.5", Solo, "ALL", "EMERALD_PLUS", "MIDDLE", 103).Normalize()!;
+        await using var host = fixture.Factory.Services.CreateAsyncScope();
+        var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        var regional = scope with { Region = "NA1", RankTier = "EMERALD" };
+        var lowerRank = RoleStat(regional with { RankTier = "SILVER" });
+        lowerRank.Games = ChampionScopedSectionService.MaxBuildParticipants;
+        var earlier = RoleStat(regional with { ChampionId = 98 });
+        earlier.Games = lowerRank.Games + 3;
+        db.Patches.Add(new Patch { Version = scope.Patch, ReleaseDate = DateTime.UtcNow, IsActive = true });
+        db.ChampionRoleTierStats.AddRange(RoleStat(regional), lowerRank, earlier);
+        db.Add(new ChampionBuildRefreshScope { Patch = scope.Patch, ChampionId = scope.ChampionId,
+            Role = scope.Role!, EligibleGames = earlier.Games, AttemptedAtUtc = DateTime.UnixEpoch });
+        AddGame(db, regional, opponent: 101, item: 3078);
+        db.AnalyticsResponseSnapshots.Add(Demand(scope, ChampionScopedSectionService.BuildDemand, DateTime.UtcNow.AddMinutes(-1)));
+        await db.SaveChangesAsync();
+        try
+        {
+            var before = DateTime.UtcNow;
+            await DrainAsync();
+            var pending = await OwnedRows(db, scope.Patch).AsNoTracking().SingleAsync();
+            pending.Feature.Should().Be(ChampionScopedSectionService.BuildDemand);
+            var state = AnalyticsSnapshotSerialization.Deserialize<ChampionScopedSectionService.AttemptState>(pending.Payload)!;
+            state.Attempts.Should().Be(0);
+            state.NextAttemptAtUtc.Should().BeAfter(before);
+
+            var publisher = ActivatorUtilities.CreateInstance<PrecomputedAnalyticsRefresher>(host.ServiceProvider);
+            (await publisher.RefreshBuildsAsync(scope.Patch, Ct)).Should().Be(2);
+            (await db.ChampionBuildSnapshots.Where(row => row.Patch == scope.Patch)
+                .Select(row => row.ChampionId).Distinct().SingleAsync()).Should().Be(scope.ChampionId);
+            (await ReadAsync(scope)).Builds.State.Should().Be(ChampionSectionState.Ready);
+        }
+        finally
+        {
+            await OwnedRows(db, scope.Patch).ExecuteDeleteAsync();
+            await db.ChampionBuildSnapshots.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Set<ChampionBuildRefreshScope>().Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Matches.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.ChampionRoleTierStats.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Patches.Where(row => row.Version == scope.Patch).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task Oversized_builds_skip_admission_and_recheck_pending_work_without_blocking_matchups()
     {
         var scope = new ChampionSectionScope("997.8", Solo, "ALL", "EMERALD_PLUS", "MIDDLE", 103).Normalize()!;

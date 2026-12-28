@@ -506,6 +506,18 @@ Do not collapse them.
 | **Gate** | `performance` CI job | seeded, hermetic stack | a change in the number means a change in the code, so it is attributable to a commit |
 | **Trend** | `transcendence-web-perf.timer` on prod | the live deployment | what users actually get; moves with data growth as well as code |
 
+### Live champion coverage
+
+Run `pnpm verify:champions --patch 16.24` with the current patch number, or omit `--patch` to
+discover it. The Champion coverage workflow also runs Tuesdays at 16:17 UTC and on manual dispatch.
+It reads the public homepage, LoL landing page and tier list, follows each distinct champion URL,
+and checks the role-free default profile for every tier entry. It checks the active patch, Solo/Duo
+global Emerald+ scope, grade, win rates, trend, items, skill orders, matchups and rendered setup.
+The check spaces requests and reports affected URLs together. Use `--web` for another web origin
+and `--api` for its corresponding analytics base ending in `/api/lol/analytics`.
+Fixture tests run in CI without production access. The live check waits until after the early
+patch window and runs independently of PR and deployment checks.
+
 ### The gate
 
 One CI job (`performance`) stands up Postgres, Redis, migrations, `seed-leaderboard.sql` and the

@@ -25,6 +25,7 @@ public sealed class ChampionScopedSectionService(
 {
     internal const string BuildDemand = "profile-build-demand-v1";
     internal const string BuildOutput = "profile-build-result-v1";
+    internal const string DefaultBuildSample = "profile-build-sample-v1";
     internal const string MatchupDemand = "profile-matchup-demand-v1";
     internal const string MatchupOutput = "profile-matchup-result-v1";
 
@@ -66,13 +67,14 @@ public sealed class ChampionScopedSectionService(
         var key = normalized.Key;
         var rows = await db.AnalyticsResponseSnapshots.AsNoTracking()
             .Where(row => row.ScopeKey == key && row.Patch == normalized.Patch &&
-                          (row.Feature == BuildDemand || row.Feature == BuildOutput ||
+                          (row.Feature == BuildDemand || row.Feature == BuildOutput || row.Feature == DefaultBuildSample ||
                            (includeMatchups && (row.Feature == MatchupDemand || row.Feature == MatchupOutput))))
             .ToDictionaryAsync(row => row.Feature, ct);
 
         var publishedBuild = await builds.ReadBuildsSnapshotAsync(normalized, ct);
         var build = Latest(publishedBuild,
-            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now));
+            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now)) ??
+            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(DefaultBuildSample), now);
         var hasRoles = includeMatchups && AnalyticsQueueCatalog.HasRoles(normalized.QueueFamily);
         var publishedMatchup = hasRoles ? await matchups.ReadMatchupsSnapshotAsync(normalized, ct) : null;
         var matchup = hasRoles
@@ -86,7 +88,8 @@ public sealed class ChampionScopedSectionService(
         var matchupDemand = PendingState(rows.GetValueOrDefault(MatchupDemand), now);
         // Scheduled generations own their refresh. Their source cutoff can predate publication by hours.
         var requestBuilds = canRequest && buildDemand is null && NeedsRefresh(build, now) &&
-                            (publishedBuild is null || !schedule.Value.EnableRefreshChampionBuildSnapshots);
+                            (!schedule.Value.EnableRefreshChampionBuildSnapshots ||
+                             (publishedBuild is null && build?.Data?.SampledGames is null));
         var requestMatchups = canRequest && hasRoles && matchupDemand is null && NeedsRefresh(matchup, now) &&
                               (publishedMatchup is null || !schedule.Value.EnableRefreshChampionMatchups);
         string[] preparing = requestBuilds || requestMatchups
@@ -397,7 +400,7 @@ public sealed class ChampionScopedSectionService(
 
         await DeleteOldestAsync(Demands.Where(row => row.ComputedAtUtc <= now - DemandLifetime), PendingLimit, ct);
         var results = db.AnalyticsResponseSnapshots
-            .Where(row => row.Feature == BuildOutput || row.Feature == MatchupOutput);
+            .Where(row => row.Feature == BuildOutput || row.Feature == DefaultBuildSample || row.Feature == MatchupOutput);
         await DeleteOldestAsync(results.Where(row => row.ComputedAtUtc <= now - ResultLifetime), 32, ct);
         await transaction.CommitAsync(ct);
     }

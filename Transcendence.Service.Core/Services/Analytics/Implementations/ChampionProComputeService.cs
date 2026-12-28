@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
@@ -216,7 +217,7 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         var proSkillByParticipant = (await _context.MatchParticipantSkillOrders
                 .AsNoTracking()
                 .Where(s => proMatchGuids.Contains(s.MatchId))
-                .Select(s => new { s.MatchId, s.ParticipantId, s.FirstThree, s.MaxOrder })
+                .Select(s => new { s.MatchId, s.ParticipantId, s.Sequence, s.FirstThree, s.MaxOrder })
                 .ToListAsync(ct))
             .GroupBy(s => (s.MatchId, s.ParticipantId))
             .ToDictionary(g => g.Key, g => g.First());
@@ -251,7 +252,7 @@ public sealed class ChampionProComputeService : IChampionProComputeService
                     Items = orderedItems,
                     Spell1Id = r.SummonerSpell1Id,
                     Spell2Id = r.SummonerSpell2Id,
-                    SkillOrder = skill is not null ? new SkillOrderDto(skill.FirstThree, skill.MaxOrder) : null,
+                    SkillOrder = skill is not null ? TimelineBuildParser.ReadSkillOrder(championId, skill.Sequence, skill.FirstThree, skill.MaxOrder) : null,
                     RuneInfo = runeInfo
                 };
             })

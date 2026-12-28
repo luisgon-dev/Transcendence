@@ -745,7 +745,12 @@ public partial class PrecomputedAnalyticsRefresher
             query = IsMatchupPostgres
                 ? query.Where(row => EF.Functions.GreaterThan(ValueTuple.Create(row.UpdatedAtUtc, row.Id), ValueTuple.Create(date, id)))
                 : query.Where(row => row.UpdatedAtUtc > date || (row.UpdatedAtUtc == date && row.Id.CompareTo(id) > 0));
-        var facts = await query.OrderBy(row => row.UpdatedAtUtc).ThenBy(row => row.Id).Take(pageSize).ToListAsync(ct);
+        var facts = await query.OrderBy(row => row.UpdatedAtUtc).ThenBy(row => row.Id).Take(pageSize)
+            .Select(row => new
+            {
+                row.UpdatedAtUtc, row.Id, row.SummonerId, row.Role, row.OpponentChampionId, row.Win,
+                row.HasTimeline, row.GoldDiffAt15, row.XpDiffAt15, row.TimelineDerivedAtUtc
+            }).ToListAsync(ct);
         var summonerIds = facts.Select(row => row.SummonerId).Distinct().ToArray();
         var ranks = await _context.ChampionMatchupRankSnapshots.AsNoTracking()
             .Where(row => row.SnapshotId == snapshot.Id && summonerIds.Contains(row.SummonerId))

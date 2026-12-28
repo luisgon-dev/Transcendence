@@ -7,9 +7,8 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Caching.Hybrid;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
-using Transcendence.Data.Models.LoL.Match;
-using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Analytics;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -41,7 +40,7 @@ public class WarmDefaultChampionProfilesJob(
     [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct)
     {
-        if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
+        if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct)) return;
         try
         {
             await StorageMaintenanceSlices.RunAsync(storage, "default-profile-warm", WarmAsync, ct, options.Value.MaxRunSeconds);
@@ -72,20 +71,22 @@ public class WarmDefaultChampionProfilesJob(
         if (!await db.ChampionRoleTierStats.AnyAsync(row => row.Patch == patch &&
                 row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo, ct)) return;
 
+        // Only a fully materialized patch can avoid the raw synergy self-join under soft pressure.
+        var mode = await ChampionSynergyFactMaterializer.HasCoverageAsync(db, patch, ct)
+            ? AnalyticsProjectionMode.Incremental
+            : AnalyticsProjectionMode.Backfill;
         var minGames = Math.Max(1, opts.MinimumGamesToWarm);
-        // Short runs must not repeat the corpus scan twelve times per hour. Preserve the original
-        // hourly eligibility cadence; cache factories own their context even if a caller cancels.
         var champions = await cache.GetOrCreateAsync(
-            $"analytics:profile-warm-candidates:v1:{patch}:{minGames}",
+            $"analytics:profile-warm-candidates:v2:{patch}:{minGames}",
             async cancel =>
             {
                 using var queryScope = scopeFactory.CreateScope();
                 var queryDb = queryScope.ServiceProvider.GetRequiredService<TranscendenceContext>();
                 queryDb.Database.SetCommandTimeout(30);
-                return await queryDb.MatchParticipants.AsNoTracking().OnPatch(patch).FromSuccessfulMatches()
-                    .Where(mp => mp.TeamPosition != null)
-                    .GroupBy(mp => mp.ChampionId)
-                    .Select(group => new { ChampionId = group.Key, Games = group.Count() })
+                return await queryDb.ChampionRoleTierStats.AsNoTracking()
+                    .Where(row => row.Patch == patch && row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo)
+                    .GroupBy(row => row.ChampionId)
+                    .Select(group => new { ChampionId = group.Key, Games = group.Sum(row => row.Games) })
                     .Where(row => row.Games >= minGames).OrderByDescending(row => row.Games)
                     .Select(row => row.ChampionId).ToListAsync(cancel);
             },
@@ -115,7 +116,7 @@ public class WarmDefaultChampionProfilesJob(
         foreach (var batch in champions.Chunk(maxConcurrency))
         {
             ct.ThrowIfCancellationRequested();
-            if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct)) return;
+            if (!await pressure.CanContinueAsync(mode, ct)) return;
             await Task.WhenAll(batch.Select(WarmChampionAsync));
         }
 

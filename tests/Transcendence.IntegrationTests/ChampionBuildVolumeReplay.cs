@@ -21,7 +21,7 @@ internal static class ChampionBuildVolumeReplay
     internal static async Task RunAsync(TranscendenceContext db, string sourcePatch, ITestOutputHelper output)
     {
         var count = int.TryParse(Environment.GetEnvironmentVariable("BUILD_VOLUME_REPLAY_ROWS"), out var requested)
-            ? Math.Clamp(requested, 768, 100_000) : 768;
+            ? Math.Clamp(requested, 768, 100_000) : 1280;
         const string patch = "build-volume-16.23";
         var timelinePath = Path.Combine(AppContext.BaseDirectory, "../../../../..", "tests",
             "Transcendence.IntegrationTests", "Fixtures", "shen-middle-timelines.json");
@@ -108,6 +108,8 @@ internal static class ChampionBuildVolumeReplay
         var pages = db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == workId);
         var first = await pages.SingleAsync(p => p.Revision != null);
         var totalPages = await pages.CountAsync();
+        totalPages.Should().Be((count + 255) / 256, "new pages should be filled in order without scattered partial buckets");
+        (await pages.AnyAsync(page => page.Bucket != 0)).Should().BeFalse();
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
         var corrected = new Guid(first.Members.AsSpan(0,16));
         await db.MatchParticipants.Where(p => p.Id == corrected).ExecuteUpdateAsync(s => s.SetProperty(p => p.Win,p => !p.Win));
@@ -240,7 +242,7 @@ internal static class ChampionBuildVolumeReplay
         }
     }
 
-    private sealed class SourceReads : DbCommandInterceptor
+    internal sealed class SourceReads : DbCommandInterceptor
     {
         internal Func<Task>? BeforeCapture;
         internal int Captures;

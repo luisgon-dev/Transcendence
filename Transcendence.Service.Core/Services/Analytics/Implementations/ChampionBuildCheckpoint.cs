@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Data;
 using System.IO.Compression;
 using System.Text.Json;
@@ -27,6 +26,9 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         var pending = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id && p.Revision == null)
             .OrderBy(p => p.Bucket).ThenBy(p => p.Number).Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision))
             .Take(pageLimit + 1).ToListAsync(token), ct);
+        // A one-page build can capture inside the publishing snapshot without rereading every input.
+        if (pending.Count == 1 && scope.EligibleGames <= PageSize)
+            return await VerifyAndPublishAsync(work, pageLimit, publish, ct);
         foreach (var page in pending.Take(pageLimit))
         {
             if (!await SliceAsync(token => CaptureAsync(work.Id, page, token), ct)) return 0;
@@ -60,22 +62,18 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
             Patch = scope.Patch,
             ChampionId = scope.ChampionId,
             Role = scope.Role,
-            Buckets = Math.Max(1, (members.Count + PageSize * 4 - 1) / (PageSize * 4))
+            Buckets = 1
         };
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO "ChampionBuildWork" ("Id","Patch","ChampionId","Role","Buckets") VALUES
             ({work.Id},{work.Patch},{work.ChampionId},{work.Role},{work.Buckets})
             """, ct);
-        foreach (var page in Split(members, work.Buckets))
+        // Keep adjacent UUIDv7 participants together. Existing checkpoints retain their original buckets.
+        foreach (var page in ReconcileMembers(members, [], 0).Values)
             await ResetPageAsync(work.Id, page, ct);
         await transaction.CommitAsync(ct);
         return work;
     }
-
-    private static IEnumerable<Page> Split(List<Guid> members, int buckets) => members.Order()
-        .GroupBy(id => (int)(BinaryPrimitives.ReadUInt32LittleEndian(id.ToByteArray().AsSpan(12)) % (uint)buckets))
-        .SelectMany(bucket => bucket.Chunk(PageSize).Select((ids, n) =>
-            new Page(bucket.Key, n, ids.SelectMany(id => id.ToByteArray()).ToArray(), null)));
 
     private static Guid[] Unpack(byte[] members)
     {
@@ -140,7 +138,7 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         var members = await SliceAsync(source.MembersAsync, ct, finalizing: true);
         var current = ReconcileMembers(members, pages, work.Buckets);
         var removed = pages.Keys.Except(current.Keys).ToList();
-        var changed = current.Values.Where(p => !pages.TryGetValue((p.Bucket, p.Number), out var saved) ||
+        var changed = current.Values.Where(p => p.Revision == null || !pages.TryGetValue((p.Bucket, p.Number), out var saved) ||
             !saved.Members.AsSpan().SequenceEqual(p.Members)).ToDictionary(p => (p.Bucket, p.Number));
         if (changed.Count <= repairsAvailable)
         {
@@ -185,7 +183,8 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
                 revised.Add((page, capture.Revision, await EncodeInputsAsync(capture.Inputs, ct)));
             telemetry?.RecordBuildCheckpointPage("capture");
         }
-        var orderedPages = pages.Values.OrderBy(p => p.Bucket).ThenBy(p => p.Number);
+        var orderedPages = pages.Values.Where(p => current.ContainsKey((p.Bucket, p.Number)) && !changed.ContainsKey((p.Bucket, p.Number)))
+            .OrderBy(p => p.Bucket).ThenBy(p => p.Number);
         foreach (var batch in orderedPages.Chunk(8))
         {
             var first = batch[0];

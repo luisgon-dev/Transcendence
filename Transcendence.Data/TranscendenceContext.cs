@@ -1013,6 +1013,16 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             entity.Property(x => x.Role).HasMaxLength(32);
             entity.HasIndex(x => new { x.MatchId, x.ChampionParticipantId }).IsUnique();
             entity.HasIndex(x => new { x.Patch, x.ChampionId, x.UpdatedAtUtc });
+            entity.HasIndex(x => new { x.Patch, x.ChampionId, x.UpdatedAtUtc, x.Id })
+                .HasDatabaseName("IX_ChampionMatchupFacts_Aggregation")
+                .HasAnnotation("Npgsql:IndexInclude", new[]
+                {
+                    nameof(ChampionMatchupFact.SummonerId), nameof(ChampionMatchupFact.Role),
+                    nameof(ChampionMatchupFact.OpponentChampionId), nameof(ChampionMatchupFact.Win),
+                    nameof(ChampionMatchupFact.HasTimeline), nameof(ChampionMatchupFact.GoldDiffAt15),
+                    nameof(ChampionMatchupFact.XpDiffAt15), nameof(ChampionMatchupFact.TimelineDerivedAtUtc)
+                })
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
             entity.HasIndex(x => new { x.Patch, x.SummonerId });
         });
 
@@ -1214,5 +1224,13 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             entity.Property(x => x.Patch).HasMaxLength(32);
             entity.HasIndex(x => x.Patch);
         });
+
+        // Keep new pages eligible for index-only reads without revisiting already visible pages on every pass.
+        foreach (var fact in new[] { typeof(ChampionMatchupFact), typeof(ChampionSynergyFact) })
+            modelBuilder.Entity(fact)
+                .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_threshold", 25000)
+                .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_scale_factor", 0)
+                .HasAnnotation("Npgsql:StorageParameter:vacuum_max_eager_freeze_failure_rate", 0)
+                .HasAnnotation("Npgsql:StorageParameter:autovacuum_analyze_scale_factor", 0.01);
     }
 }

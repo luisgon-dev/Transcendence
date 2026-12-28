@@ -388,8 +388,10 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - Daily and adaptive champion cache refreshes use one shared storage slice (60 seconds by default).
   Under soft storage or foreground pressure the worker defers optional warming. It checks again
   after selecting popular champions, before invalidating hot entries or advancing the cooldown,
-  and between tier and champion fills. Default-profile warming checks before each concurrent
-  batch. Only completed champions advance their coverage timestamps.
+  and between tier and champion fills. Default-profile warming selects its hourly roster from
+  published ranked solo role totals and checks pressure before every batch. It uses the incremental
+  budget on patches with complete synergy facts. The raw fallback requires the backfill budget.
+  Only completed champions advance their coverage timestamps.
 - Worker cache factories pass the job deadline to database queries. Both hosts wait for the
   factory to finish using its scoped database context before releasing it. Web requests that
   disconnect still allow their fills to complete. On worker expiry, unfilled keys populate on demand.
@@ -601,8 +603,15 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
 - Champion synergy analytics self-joins the focal champion-role to same-match, same-team partners,
   then keeps only actionable Bottom/Utility and Jungle/lane pairings. Results are filtered by the
   same rank, region, queue, and patch scopes as the champion page and ranked by Wilson lower-bound
-  lift over the focal baseline. The hourly default-profile warm also fills the synergy cache in an
-  isolated per-champion DI scope, preserving the no-shared-DbContext concurrency rule.
+  lift over the focal baseline. On fully materialized patches one grouped read computes the baseline
+  and partners against the same rank snapshot. The five-minute default-profile job refreshes expired
+  synergy snapshots in an isolated per-champion DI scope.
+- Matchup aggregation and its resumable page query share a covering index ordered by patch,
+  champion, update time and fact ID. Both fact tables trigger vacuum after 25,000 inserts to keep
+  index-only reads effective. Routine passes skip eager freezing of already visible pages.
+- Regional leaderboard refreshes fetch the requested number of ranked rows first. When legacy
+  queue aliases duplicate a player on a full page, the query expands to three times the limit
+  and takes the highest ranked row for each player.
 
 ### Public Dataset Stats
 
@@ -1104,7 +1113,7 @@ Matchups and synergies use opponent and allied participants from the same match.
 
 The build worker checks one indexed role/tier atom for a new tabular generation. When the generation changes, a short statement reconciles the durable work queue against the committed atoms. The worker claims due champion/role pairs, prioritizes the configured ClickHouse canary, and commits both all-region rank responses together. Each claim has a unique identifier so a superseded attempt cannot publish. Ineligible pairs retire on their next slice. API and warm-cache readers key the two materialized global ranks by their current snapshot identity. Deleted pairs retain a revision for the fallback cache. An in-flight reader writing an older response therefore writes to its own earlier cache key. Runs rotate through the least recently attempted scopes and retain usable answers when a read times out.
 
-Large cohorts checkpoint groups of up to 256 participants in PostgreSQL. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions two pages at a time. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
+Large cohorts checkpoint groups of up to 256 participants in PostgreSQL. New pages keep adjacent participant IDs together for read locality. Existing checkpoints retain their original membership. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions two pages at a time. A single pending page on a small cohort can be captured directly in that snapshot. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
 
 When both are due, the large build slot alternates between scopes awaiting their first published revision and refreshes of existing revisions. Within each group unfinished scopes resume first. With `RetainPublishedBuildInputs` enabled, completed scopes keep their pages for reuse at the normal refresh interval (six hours by default). Otherwise publication removes the pages. Retirement always removes them. Soft pressure limits new input capture, while a hard-pressure decision or an exclusive storage lease defers the work. An interruption during final certification can repeat revision checks.
 

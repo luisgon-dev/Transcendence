@@ -37,6 +37,8 @@ public class SummonerRefreshJob(
     IBackgroundOperationTracker operations,
     IRefreshLockLifecycleTelemetry? lockTelemetry = null) : ISummonerRefreshJob
 {
+    // A Riot page can contain 100 matches with ten players and their rune and item rows each.
+    private const int MatchWriteBatchSize = 8;
     private sealed record BackfillSyncResult(int PersistedCount, int FailedCount, int DeferredCount);
     private sealed record WindowSyncResult(int PersistedCount, int FailedCount, int DeferredCount);
     private sealed record PersistenceResult(List<DataMatch> Matches, int FailedCount);
@@ -581,10 +583,10 @@ public class SummonerRefreshJob(
                 }
             }
 
-            if (matchesToPersist.Count > 0)
+            foreach (var batch in matchesToPersist.Chunk(MatchWriteBatchSize))
             {
-                var persistedMatches = await PersistMatchesAsync(matchesToPersist, gameName, tagLine, ct);
-                accounting?.Persist(matchesToPersist, persistedMatches.Matches);
+                var persistedMatches = await PersistMatchesAsync(batch, gameName, tagLine, ct);
+                accounting?.Persist(batch, persistedMatches.Matches);
                 persistedCount += persistedMatches.Matches.Count;
                 persistenceFailures += persistedMatches.FailedCount;
                 await EnqueueTimelineForRankedMatchesAsync(persistedMatches.Matches, ct);
@@ -785,10 +787,10 @@ public class SummonerRefreshJob(
                 }
             }
 
-            if (matchesToPersist.Count > 0)
+            foreach (var batch in matchesToPersist.Chunk(MatchWriteBatchSize))
             {
-                var persistedMatches = await PersistMatchesAsync(matchesToPersist, gameName, tagLine, ct);
-                accounting?.Persist(matchesToPersist, persistedMatches.Matches);
+                var persistedMatches = await PersistMatchesAsync(batch, gameName, tagLine, ct);
+                accounting?.Persist(batch, persistedMatches.Matches);
                 persistedCount += persistedMatches.Matches.Count;
                 persistenceFailures += persistedMatches.FailedCount;
                 hadFetchFailure |= persistedMatches.FailedCount > 0;

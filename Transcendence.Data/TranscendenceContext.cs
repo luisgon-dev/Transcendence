@@ -120,7 +120,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         RankedRefreshChanges.Capture(changed, Set<RankedRefreshChange>());
     }
 
-    private static async Task<bool> TryMergeMonotonicSummonerActivityAsync(
+    private async Task<bool> TryMergeMonotonicSummonerActivityAsync(
         DbUpdateConcurrencyException exception,
         CancellationToken cancellationToken)
     {
@@ -130,36 +130,29 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         if (exception.InnerException != null || exception.Entries.Count == 0)
             return false;
 
-        const string activityProperty = nameof(Summoner.LastActiveAtUtc);
-        foreach (var entry in exception.Entries)
+        // Npgsql can report only the first stale player in a match batch. Reconcile the
+        // other activity-only updates in one read before spending our single retry.
+        var updates = ChangeTracker.Entries<Summoner>()
+            .Where(e => e.State == EntityState.Modified && e.Property(s => s.LastActiveAtUtc).IsModified &&
+                        e.Properties.Count(p => p.IsModified) == 1)
+            .ToDictionary(e => e.Entity.Id);
+        if (exception.Entries.Any(e => e.Entity is not Summoner player || !updates.ContainsKey(player.Id)))
+            return false;
+
+        var ids = updates.Keys.ToArray();
+        var current = await Summoners.AsNoTracking().Where(s => ids.Contains(s.Id)).ToListAsync(cancellationToken);
+        if (current.Count != updates.Count)
+            return false;
+
+        foreach (var player in current)
         {
-            if (entry.Entity is not Summoner || entry.State != EntityState.Modified)
-                return false;
-
-            var modifiedProperties = entry.Properties
-                .Where(property => property.IsModified)
-                .Select(property => property.Metadata.Name)
-                .ToList();
-            if (modifiedProperties.Count != 1 || modifiedProperties[0] != activityProperty)
-                return false;
-        }
-
-        foreach (var entry in exception.Entries)
-        {
-            var databaseValues = await entry.GetDatabaseValuesAsync(cancellationToken);
-            if (databaseValues == null)
-                return false;
-
-            var proposedActivity = entry.CurrentValues.GetValue<DateTime?>(activityProperty);
-            var databaseActivity = databaseValues.GetValue<DateTime?>(activityProperty);
-            var shouldAdvance = proposedActivity.HasValue
-                                && (!databaseActivity.HasValue || proposedActivity.Value > databaseActivity.Value);
-            var mergedActivity = shouldAdvance ? proposedActivity : databaseActivity;
-
-            entry.OriginalValues.SetValues(databaseValues);
-            entry.CurrentValues.SetValues(databaseValues);
-            entry.CurrentValues[activityProperty] = mergedActivity;
-            entry.Property(activityProperty).IsModified = shouldAdvance;
+            var entry = updates[player.Id];
+            var proposed = entry.Entity.LastActiveAtUtc;
+            var advance = proposed.HasValue && (!player.LastActiveAtUtc.HasValue || proposed > player.LastActiveAtUtc);
+            entry.OriginalValues.SetValues(player);
+            entry.CurrentValues.SetValues(player);
+            if (advance) entry.Entity.LastActiveAtUtc = proposed;
+            entry.Property(s => s.LastActiveAtUtc).IsModified = advance;
         }
 
         return true;

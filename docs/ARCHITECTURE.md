@@ -212,9 +212,12 @@ Operational implication:
   column as an optimistic-concurrency token. A stale tracked profile write fails fast instead of
   silently overwriting a newer name, rank, icon, or refresh update.
 - `LastActiveAtUtc` is the sole mergeable `Summoner` field. On an `xmin` collision the context
-  reloads the row and performs one bounded retry only when that timestamp is the only changed
-  property, preserving the later value. A second collision or any profile-field conflict is surfaced
-  to the caller.
+  reloads all activity-only updates in the match batch in one query. PostgreSQL can report just the
+  first stale row. The single retry preserves each player's later timestamp. A missing player, another
+  collision or a profile-field conflict still fails the save.
+- Recent and non-ranked refreshes keep their Riot pagination and write at most eight match
+  aggregates per batch. Each committed batch contributes to import accounting and timeline
+  dispatch before the next write. Per-match recovery stays local to the affected batch.
 - Other contended workflows use explicit serialization rather than row versions: summoner refreshes
   and backfills use leased `RefreshLock` ownership, timeline replacement uses a per-match advisory
   transaction lock, and analytics replacement is a single patch-level transaction. Idempotent

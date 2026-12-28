@@ -86,7 +86,7 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
         var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
         var regional = scope with { Region = "NA1", RankTier = "EMERALD" };
         var lowerRank = RoleStat(regional with { RankTier = "SILVER" });
-        lowerRank.Games = ChampionScopedSectionService.MaxBuildParticipants;
+        lowerRank.Games = 3_325;
         var earlier = RoleStat(regional with { ChampionId = 98 });
         earlier.Games = lowerRank.Games + 3;
         db.Patches.Add(new Patch { Version = scope.Patch, ReleaseDate = DateTime.UtcNow, IsActive = true });

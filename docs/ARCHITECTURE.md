@@ -407,8 +407,8 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   snapshot leaves that key untouched. Direct reads retain their existing fallbacks.
   For on-demand profile builds, the API and worker check the published game count before admission
   and execution. Scopes over 5,000 participants wait for published data. The raw query retains its
-  own cap for changes since publication. If an active global solo build request fits the cap only
-  after rank filtering and the full role exceeds it, the scheduled publisher handles the request
+  own cap for changes since publication. When the full role exceeds the large build threshold
+  (2,500 games by default), the scheduled publisher handles active global solo build requests
   for all ranks and Emerald+. The demand worker checks again in five minutes without spending a
   retry. The publisher shares first-publication slots with other due roles.
 - Profile reads check scheduled coverage separately for builds and matchups. An enabled publisher

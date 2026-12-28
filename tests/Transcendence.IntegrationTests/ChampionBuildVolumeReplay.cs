@@ -107,14 +107,15 @@ internal static class ChampionBuildVolumeReplay
         var workId = await db.Set<ChampionBuildWork>().Where(w => w.Patch == patch).Select(w => w.Id).SingleAsync();
         var pages = db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == workId);
         var first = await pages.SingleAsync(p => p.Revision != null);
-        var totalPages = await pages.CountAsync();
-        totalPages.Should().Be((count + 127) / 128, "new pages should be filled in order without scattered partial buckets");
+        var sourceBatches = await pages.CountAsync();
+        sourceBatches.Should().Be((count + 127) / 128, "new pages should be filled in order without scattered partial buckets");
         (await pages.AnyAsync(page => page.Bucket != 0)).Should().BeFalse();
         // Resume an older 256-member page alongside new pages without changing its persisted membership.
         var legacy = await pages.Where(p => p.Revision == null).OrderBy(p => p.Number).Take(2).ToListAsync();
         var combined = legacy[0].Members.Concat(legacy[1].Members).ToArray();
         await pages.Where(p => p.Number == legacy[0].Number).ExecuteUpdateAsync(s => s.SetProperty(p => p.Members, combined));
         await pages.Where(p => p.Number == legacy[1].Number).ExecuteDeleteAsync();
+        var totalPages = sourceBatches - 1;
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
         var corrected = new Guid(first.Members.AsSpan(0,16));
         await db.MatchParticipants.Where(p => p.Id == corrected).ExecuteUpdateAsync(s => s.SetProperty(p => p.Win,p => !p.Win));
@@ -140,7 +141,7 @@ internal static class ChampionBuildVolumeReplay
         var retained = await pages.SingleAsync(p => p.Bucket == second.Bucket && p.Number == second.Number);
         retained.Inputs.Should().Equal(second.Inputs!);
         retained.Revision.Should().Be(second.Revision);
-        reads.Captures.Should().Be(totalPages);
+        reads.Captures.Should().Be(sourceBatches);
         totalPages.Should().BeGreaterThan(2);
         reads.Verifications.Should().Be(1, "the first changed page exhausted the repair budget");
         var stageBytes = await db.Database.SqlQuery<long>($"""
@@ -149,7 +150,7 @@ internal static class ChampionBuildVolumeReplay
         pressure.HardAfterProofs = reads.Verifications + 1;
         (await RunWorkerAsync(1)).Should().Be(0);
         reads.Verifications.Should().Be(2, "hard pressure must interrupt verification after one read");
-        reads.Captures.Should().Be(totalPages + 1);
+        reads.Captures.Should().Be(sourceBatches + 1);
         (await pages.CountAsync(p => p.Revision != null)).Should().Be(totalPages);
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
         pressure.HardAfterProofs = int.MaxValue;
@@ -165,8 +166,8 @@ internal static class ChampionBuildVolumeReplay
         (await RunWorkerAsync(64)).Should().Be(2);
         var publishedAt = elapsed.Elapsed;
         var repaired = last.Members.Length > 16 ? 1 : 0;
-        reads.Captures.Should().Be(totalPages + 1 + repaired);
-        reads.Verifications.Should().Be(2 + (totalPages - 1),
+        reads.Captures.Should().Be(sourceBatches + 1 + repaired);
+        reads.Verifications.Should().Be(2 + (sourceBatches - 1),
             "the successful attempt must recheck every unchanged page in full");
         (await pages.AnyAsync()).Should().BeFalse();
         (await db.Set<ChampionBuildWork>().AnyAsync(w => w.Id == workId)).Should().BeFalse();
@@ -186,7 +187,7 @@ internal static class ChampionBuildVolumeReplay
         allRanks.CoreBuildPath.Should().NotBeNullOrEmpty();
         allRanks.Boots.Should().NotBeNullOrEmpty();
         gate.Pages.Should().BeGreaterThan(3);
-        output.WriteLine($"Source pages {totalPages}, captures {reads.Captures}, grouped proof queries {reads.Verifications}, repeated proof queries after hard pressure 1, retained compressed inputs {stageBytes} bytes, final publication tick {(publishedAt-finalStart).TotalSeconds:F2}s, worker time {publishedAt.TotalSeconds:F2}s.");
+        output.WriteLine($"Checkpoint pages {totalPages}, captures {reads.Captures}, verification queries {reads.Verifications}, repeated proof queries after hard pressure 1, retained compressed inputs {stageBytes} bytes, final publication tick {(publishedAt-finalStart).TotalSeconds:F2}s, worker time {publishedAt.TotalSeconds:F2}s.");
         using var process = Process.GetCurrentProcess();
         output.WriteLine($"Large-pair replay published {count} skill orders and {purchases} ordered purchases in {elapsed.Elapsed.TotalSeconds:F2}s across {gate.Pages} leased reads. The longest read took {gate.MaximumSeconds:F3}s. The test host's peak working set was {process.PeakWorkingSet64 / 1048576d:F0} MiB.");
         if (count == 768)

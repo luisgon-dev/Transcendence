@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -17,8 +18,10 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
     private readonly ChampionBuildInputSource source = new(db, scope.Patch, scope.ChampionId, scope.Role);
     private sealed record Page(int Bucket, int Number, byte[] Members, string? Revision);
 
-    internal async Task<int> AdvanceAsync(int pageLimit, Func<List<ChampionBuildInput>, CancellationToken, Task<int>> publish, CancellationToken ct)
+    internal async Task<int> AdvanceAsync(int pageLimit, TimeSpan captureBudget,
+        Func<List<ChampionBuildInput>, CancellationToken, Task<int>> publish, CancellationToken ct)
     {
+        var started = Stopwatch.GetTimestamp();
         var existing = db.Set<ChampionBuildWork>().AsNoTracking()
             .Where(w => w.Patch == scope.Patch && w.ChampionId == scope.ChampionId && w.Role == scope.Role);
         var work = await SliceAsync(async token => await existing.SingleOrDefaultAsync(token) ?? await CreateAsync(token), ct);
@@ -32,6 +35,8 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         foreach (var page in pending.Take(pageLimit))
         {
             if (!await SliceAsync(token => CaptureAsync(work.Id, page, token), ct)) return 0;
+            // Leave time for a cold read. Resume from committed pages instead of cancelling midway through the next one.
+            if (Stopwatch.GetElapsedTime(started) >= captureBudget) return 0;
         }
         if (pending.Count > pageLimit) return 0;
         return await VerifyAndPublishAsync(work, pageLimit - pending.Count, publish, ct);

@@ -38,7 +38,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     private const string RankedSoloQueueType = "RANKED_SOLO_5x5";
 
     /// <summary>Minimum (champion, role) games on a patch before a build snapshot is computed (mirrors the build sample floor).</summary>
-    private const int MinBuildGames = 30;
+    internal const int MinBuildGames = 30;
 
     /// <summary>The rank scopes precomputed for builds: the page default + all-ranks. Specific tiers fall back to raw.</summary>
     private static readonly (string Scope, string? RankTier)[] BuildScopes =

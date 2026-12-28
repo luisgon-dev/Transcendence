@@ -99,12 +99,15 @@ public partial class PrecomputedAnalyticsRefresher
         var large = due.Where(s => s.EligibleGames > largeLimit && s != canary)
             .OrderByDescending(s => (s.PublishedRevision == Guid.Empty) == preferFirstPublication)
             .ThenByDescending(s => prioritizeRequest && Requested(s)).FirstOrDefault();
-        var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary).ToList();
+        var lastSmall = scopes.Where(s => s.EligibleGames <= largeLimit).MaxBy(s => s.AttemptedAtUtc);
+        var prioritizeSmall = lastSmall == null || lastSmall.AttemptedAtUtc == DateTime.UnixEpoch ||
+            !requested.Contains((lastSmall.ChampionId, lastSmall.Role));
+        var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary)
+            .OrderByDescending(s => prioritizeSmall && s.EligibleGames >= MinBuildGames && Requested(s)).ToList();
         var largeOverdue = large != null && lastLarge?.AttemptedAtUtc <= now.AddMinutes(-10);
         if (mode == AnalyticsProjectionMode.Incremental && large != null && small.Count > 0)
         {
-            var lastSmall = scopes.Where(s => s.EligibleGames <= largeLimit).Max(s => s.AttemptedAtUtc);
-            largeOverdue = lastSmall >= lastLarge?.AttemptedAtUtc;
+            largeOverdue = lastSmall?.AttemptedAtUtc >= lastLarge?.AttemptedAtUtc;
         }
         var order = new[] { canary, largeOverdue ? large : small.FirstOrDefault(), largeOverdue ? small.FirstOrDefault() : large }
             .OfType<ChampionBuildRefreshScope>().Concat(small).Distinct()
@@ -199,7 +202,10 @@ public partial class PrecomputedAnalyticsRefresher
         {
             var checkpoint = new ChampionBuildCheckpoint(_context, scope, claim, _storageGate, _buildPressure, mode, _buildReadBudget, _telemetry, _precomputedOptions.RetainPublishedBuildInputs);
             var pageLimit = mode == AnalyticsProjectionMode.Incremental ? 1 : Math.Clamp(_precomputedOptions.BuildCheckpointPagesPerRun, 1, 128);
-            var result = await checkpoint.AdvanceAsync(pageLimit, async (inputs, token) =>
+            var captureBudget = scope.EligibleGames > _precomputedOptions.LargePairLimit
+                ? TimeSpan.MaxValue
+                : TimeSpan.FromSeconds(Math.Clamp(_precomputedOptions.BuildMaxRunSeconds, 1, PairDeadlineSeconds(false) / 2));
+            var result = await checkpoint.AdvanceAsync(pageLimit, captureBudget, async (inputs, token) =>
             {
                 async Task AggregateAsync()
                 {

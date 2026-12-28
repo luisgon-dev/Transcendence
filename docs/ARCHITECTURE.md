@@ -407,10 +407,10 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   snapshot leaves that key untouched. Direct reads retain their existing fallbacks.
   For on-demand profile builds, the API and worker check the published game count before admission
   and execution. Scopes over 5,000 participants wait for published data. The raw query retains its
-  own cap for changes since publication. When the full role exceeds the large build threshold
-  (2,500 games by default), the scheduled publisher handles active global solo build requests
-  for all ranks and Emerald+. The demand worker checks again in five minutes without spending a
-  retry. The publisher shares first-publication slots with other due roles.
+  own cap for changes since publication. When an eligible role has scheduled work (at least 30 games),
+  the enabled publisher handles active global solo build requests for all ranks and Emerald+.
+  The demand worker checks again in five minutes without spending a retry. The publisher shares
+  first-publication slots with other due roles.
 - Profile reads check scheduled coverage separately for builds and matchups. An enabled publisher
   with a matching snapshot owns refreshes even when its source cutoff is older than two hours.
   The worker rechecks coverage before reading raw inputs and retires a superseded request only
@@ -536,7 +536,8 @@ when publication is off or ClickHouse is unavailable. The archiver still waits f
 When soft pressure blocks ordinary backfill and a verified chunk has been frozen for
 more than 24 hours, each historical and coaching backfill job can repair one frozen
 page of up to eight matches under the incremental pressure limits. The jobs retain
-their storage gate and time limits. Only the archive worker can authorize pruning.
+their storage gate and time limits. Coaching fact and benchmark writers try the shared projection
+lock once per slice. A busy lock defers the run with the pending work and cursor intact. Only the archive worker can authorize pruning.
 Verified files are never replaced after partial pruning. The active/retained patch is rechecked
 inside each small prune transaction, serialized with patch promotion. Source deletion and removal
 of frozen IDs commit together. `_DONE` is written only when the complete cohort has been pruned.
@@ -1123,7 +1124,7 @@ Matchups and synergies use opponent and allied participants from the same match.
 
 The build worker checks one indexed role/tier atom for a new tabular generation. When the generation changes, a short statement reconciles the durable work queue against the committed atoms. The worker claims due champion/role pairs, prioritizes the configured ClickHouse canary, and commits both all-region rank responses together. Each claim has a unique identifier so a superseded attempt cannot publish. Ineligible pairs retire on their next slice. API and warm-cache readers key the two materialized global ranks by their current snapshot identity. Deleted pairs retain a revision for the fallback cache. An in-flight reader writing an older response therefore writes to its own earlier cache key. Runs rotate through the least recently attempted scopes and retain usable answers when a read times out.
 
-Large cohorts checkpoint groups of up to 128 participants in PostgreSQL. New pages keep adjacent participant IDs together for read locality. Existing checkpoints retain their original membership. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions. Capture and verification queries read at most 128 participants each, including when resuming older 256-member pages. A single pending page on a small cohort can be captured directly in that snapshot. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
+Large cohorts checkpoint groups of up to 128 participants in PostgreSQL. New pages keep adjacent participant IDs together for read locality. After each capture, small builds yield if they have spent 30 seconds or reached the configured run budget. The next tick resumes from committed pages. Existing checkpoints retain their original membership. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions. Capture and verification queries read at most 128 participants each, including when resuming older 256-member pages. A single pending page on a small cohort can be captured directly in that snapshot. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
 
 When both are due, the large build slot alternates between scopes awaiting their first published revision and refreshes of existing revisions. Within each group unfinished scopes resume first. With `RetainPublishedBuildInputs` enabled, completed scopes keep their pages for reuse at the normal refresh interval (six hours by default). Otherwise publication removes the pages. Retirement always removes them. Soft pressure limits new input capture, while a hard-pressure decision or an exclusive storage lease defers the work. An interruption during final certification can repeat revision checks.
 

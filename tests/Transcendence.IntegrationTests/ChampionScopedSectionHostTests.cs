@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -78,15 +79,17 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
         }
     }
 
-    [Fact]
-    public async Task Narrow_rank_request_prioritizes_the_large_scheduled_role_without_a_duplicate_raw_scan()
+    [Theory]
+    [InlineData(3_325)]
+    [InlineData(137)]
+    public async Task Narrow_rank_request_prioritizes_the_scheduled_role_without_a_duplicate_raw_scan(int lowerRankGames)
     {
         var scope = new ChampionSectionScope("997.5", Solo, "ALL", "EMERALD_PLUS", "MIDDLE", 103).Normalize()!;
         await using var host = fixture.Factory.Services.CreateAsyncScope();
         var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
         var regional = scope with { Region = "NA1", RankTier = "EMERALD" };
         var lowerRank = RoleStat(regional with { RankTier = "SILVER" });
-        lowerRank.Games = 3_325;
+        lowerRank.Games = lowerRankGames;
         var earlier = RoleStat(regional with { ChampionId = 98 });
         earlier.Games = lowerRank.Games + 3;
         db.Patches.Add(new Patch { Version = scope.Patch, ReleaseDate = DateTime.UtcNow, IsActive = true });
@@ -106,7 +109,8 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             state.Attempts.Should().Be(0);
             state.NextAttemptAtUtc.Should().BeAfter(before);
 
-            var publisher = ActivatorUtilities.CreateInstance<PrecomputedAnalyticsRefresher>(host.ServiceProvider);
+            var publisher = ActivatorUtilities.CreateInstance<PrecomputedAnalyticsRefresher>(host.ServiceProvider,
+                Options.Create(new PrecomputedAnalyticsOptions { BuildPairsPerRun = 1 }));
             (await publisher.RefreshBuildsAsync(scope.Patch, Ct)).Should().Be(2);
             (await db.ChampionBuildSnapshots.Where(row => row.Patch == scope.Patch)
                 .Select(row => row.ChampionId).Distinct().SingleAsync()).Should().Be(scope.ChampionId);

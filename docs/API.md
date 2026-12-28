@@ -71,6 +71,9 @@ This is a navigational summary; the OpenAPI spec is the source of truth.
 ### LoL Summoners and Stats
 
 - `GET /api/lol/summoners/{region}/{name}/{tag}`
+- `GET /api/lol/summoners/{region}/{name}/{tag}/identity` is a public, rate-limited database lookup.
+  It returns the existing summoner UUID as a JSON string on `200`, `404` when absent or `400` for an
+  unsupported platform. It never loads profile statistics or enqueues a refresh.
 - `GET /api/lol/summoners/search`
 - `POST /api/lol/summoners/multi-search` (`AppOnly`)
 - `POST /api/lol/summoners/{region}/{name}/{tag}/refresh` (`UserOnly`)

@@ -77,6 +77,9 @@ public sealed class SummonerProfileService(
             .ToList();
     }
 
+    public async Task<Guid?> ResolveIdAsync(string platformRegion, string gameName, string tagLine, CancellationToken ct) =>
+        (await summonerRepository.FindByRiotIdAsync(platformRegion, gameName, tagLine, cancellationToken: ct))?.Id;
+
     public async Task<SummonerProfileResponse?> GetProfileByRiotIdAsync(
         string platformRegion,
         string gameName,

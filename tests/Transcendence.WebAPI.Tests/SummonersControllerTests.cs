@@ -28,6 +28,26 @@ public class SummonersControllerTests : IDisposable
 {
     private readonly ServiceProvider cacheProvider = new ServiceCollection().AddHybridCache().Services.BuildServiceProvider();
     public void Dispose() => cacheProvider.Dispose();
+
+    [Fact]
+    public async Task GetIdentity_ResolvesOnlyTheStoredId_WithoutRanksStatsOrRefresh()
+    {
+        var repository = new Mock<ISummonerRepository>(MockBehavior.Strict);
+        var id = Guid.NewGuid();
+        repository.Setup(r => r.FindByRiotIdAsync("NA1", "name", "tag", null, CancellationToken.None))
+            .ReturnsAsync(new Summoner { Id = id, PlatformRegion = "NA1", Region = "americas", Puuid = "private" });
+        repository.Setup(r => r.FindByRiotIdAsync("NA1", "unknown", "tag", null, CancellationToken.None))
+            .ReturnsAsync((Summoner?)null);
+        var controller = BuildController(repository.Object, new Mock<IRefreshLockRepository>(MockBehavior.Strict).Object,
+            new Mock<IBackgroundJobClient>(MockBehavior.Strict).Object, new Mock<ISummonerStatsService>(MockBehavior.Strict).Object);
+
+        (await controller.GetIdentity("na", "name", "tag", CancellationToken.None))
+            .Should().BeOfType<OkObjectResult>().Which.Value.Should().Be(id);
+        (await controller.GetIdentity("NA1", "unknown", "tag", CancellationToken.None)).Should().BeOfType<NotFoundResult>();
+        (await controller.GetIdentity("invalid", "name", "tag", CancellationToken.None)).Should().BeOfType<BadRequestObjectResult>();
+        repository.VerifyAll();
+    }
+
     [Fact]
     public async Task GetByRiotId_ReturnsBadRequestForInvalidRegion()
     {

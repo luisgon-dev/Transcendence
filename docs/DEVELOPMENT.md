@@ -1207,8 +1207,9 @@ chunks get priority, and pruning waits for their source ledger.
 
 Profile warming runs every five minutes, with `Jobs:WarmDefaultChampionProfiles:MaxChampionsPerRun=20`,
 `MaxRunSeconds=120`, `MaxConcurrency=1`, and oldest successful coverage first. Successful coverage
-survives worker restarts. Candidate eligibility retains its hourly cadence through a one-hour cached
-roster; a short tick does not rescan raw participants. Target complete default-profile coverage within two hours; verify coverage
+survives worker restarts. A one-hour cached roster sums published ranked solo role totals by champion.
+Only patches with complete synergy facts can warm under soft pressure. Hard pressure stops each
+new batch. Target complete default-profile coverage within two hours. Verify coverage
 and age rather than assuming every champion warmed. Synergy snapshots refresh at six hours; target
 age under eight hours. Regional leaderboard snapshots refresh up to eight scopes every five minutes;
 target age under thirty minutes. Both retain the previous successful snapshot on refresh failure;

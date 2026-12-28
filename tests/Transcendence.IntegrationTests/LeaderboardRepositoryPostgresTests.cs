@@ -11,6 +11,29 @@ namespace Transcendence.IntegrationTests;
 public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixture fixture)
 {
     [Fact]
+    public async Task Regional_ExpandsOnlyWhenLegacyAliasesCrowdOutTheNextPlayer()
+    {
+        var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();
+        var now = DateTime.UtcNow;
+        await using var db = NewDb();
+        var first = AddSummoner(db, region, "First", "TEST", "CHALLENGER", 850, 40, 10, now);
+        AddSummoner(db, region, "Second", "TEST", "DIAMOND", 75, 25, 20, now);
+        AddSummoner(db, region, "Third", "TEST", "GOLD", 50, 20, 20, now);
+        await db.SaveChangesAsync();
+        var repository = new LeaderboardRepository(db);
+        (await repository.GetRegionalAsync(region, false, 2)).Select(row => row.GameName).Should().Equal("First", "Second");
+        db.Ranks.Add(new Rank
+        {
+            Id = Guid.NewGuid(), SummonerId = first.Id, Summoner = first, QueueType = "RANKED_SOLO_5V5",
+            Tier = "CHALLENGER", RankNumber = "I", LeaguePoints = 750, Wins = 40, Losses = 10, UpdatedAt = now
+        });
+        await db.SaveChangesAsync();
+        var board = await repository.GetRegionalAsync(region, false, 2);
+        board.Select(row => row.GameName).Should().Equal("First", "Second");
+        board[0].LeaguePoints.Should().Be(850);
+    }
+
+    [Fact]
     public async Task Queries_RegionalAndChampionBoards_OnRealPostgres()
     {
         var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();

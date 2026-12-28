@@ -32,6 +32,28 @@ public sealed class SummonerConcurrencyTests(PostgresIntegrationFixture fixture)
     }
 
     [Fact]
+    public async Task MatchBatch_merges_all_stale_activity_rows_without_reverting_newer_profiles()
+    {
+        var ids = new[] { await SeedSummonerAsync(), await SeedSummonerAsync() };
+        await using var refresh = CreateContext();
+        await using var import = CreateContext();
+        var profiles = await refresh.Summoners.Where(s => ids.Contains(s.Id)).OrderBy(s => s.Id).ToListAsync();
+        var players = await import.Summoners.Where(s => ids.Contains(s.Id)).ToListAsync();
+        var now = TruncateToPostgresPrecision(DateTime.UtcNow);
+        profiles[0].GameName = "New name";
+        profiles[0].LastActiveAtUtc = now.AddMinutes(-3);
+        profiles[1].LastActiveAtUtc = now;
+        await refresh.SaveChangesAsync();
+        foreach (var player in players) player.LastActiveAtUtc = now.AddMinutes(-1);
+        await import.SaveChangesAsync();
+
+        var actual = await import.Summoners.AsNoTracking().Where(s => ids.Contains(s.Id)).OrderBy(s => s.Id).ToListAsync();
+        actual[0].GameName.Should().Be("New name");
+        actual[0].LastActiveAtUtc.Should().Be(now.AddMinutes(-1));
+        actual[1].LastActiveAtUtc.Should().Be(now);
+    }
+
+    [Fact]
     public async Task ConcurrentLastActiveUpdates_MergeToMonotonicMaximum()
     {
         var id = await SeedSummonerAsync();

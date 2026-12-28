@@ -93,6 +93,37 @@ public class SummonerRefreshJobTests
     }
 
     [Fact]
+    public async Task RecentImport_writes_a_full_page_in_bounded_batches_and_counts_every_match()
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        var summoner = harness.SeedSummoner("name", "tag", "batch-puuid");
+        await harness.Db.SaveChangesAsync();
+        harness.SummonerService.Setup(x => x.GetSummonerByRiotIdAsync("name", "tag", PlatformRoute.NA1,
+            It.IsAny<CancellationToken>())).ReturnsAsync(summoner);
+        harness.SummonerRepository.Setup(x => x.AddOrUpdateSummonerAsync(summoner,
+            It.IsAny<CancellationToken>())).ReturnsAsync(summoner);
+        var ids = Enumerable.Range(1, 20).Select(i => $"NA1_{i}").ToArray();
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(),
+            summoner.Puuid!, It.IsAny<int>(), It.IsAny<long?>(), It.IsAny<Queue?>(), It.IsAny<long?>(),
+            It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(ids);
+        harness.MatchService.Setup(x => x.GetMatchDetailsAsync(It.IsAny<string>(), It.IsAny<RegionalRoute>(),
+            PlatformRoute.NA1, It.IsAny<CancellationToken>())).ReturnsAsync(
+            (string id, RegionalRoute _, PlatformRoute _, CancellationToken _) => BuildMatch(id, QueueCatalog.RankedSoloDuoQueueId));
+        var committed = new List<int>();
+        harness.MatchRepository.Setup(x => x.AddMatchAsync(It.IsAny<MatchEntity>(), It.IsAny<CancellationToken>()))
+            .Returns<MatchEntity, CancellationToken>(async (match, ct) =>
+            {
+                committed.Add(await harness.Db.Matches.CountAsync(ct));
+                harness.Db.Matches.Add(match);
+            });
+
+        await harness.Job.RefreshByRiotId(Guid.NewGuid(), "name", "tag", PlatformRoute.NA1, "main", null);
+
+        committed.Distinct().Should().Equal(0, 8, 16);
+        (await harness.Db.Matches.Select(m => m.MatchId).ToListAsync()).Should().BeEquivalentTo(ids);
+    }
+
+    [Fact]
     public async Task FailedMasteryMutationIsDiscardedBeforeRecentHistoryPersistence()
     {
         await using var harness = await SummonerRefreshJobHarness.CreateAsync();

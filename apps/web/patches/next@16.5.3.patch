@@ -88,7 +88,7 @@ index b2cce64c2d1cece24fcf33ddf95d03ec9ccbb209..57f36959eb541cb79c95a8116267e3de
              let maxSize = maxDiskSize;
              if (typeof maxSize === 'undefined') {
                  // Ensure cacheDir exists before checking disk space
-@@ -45,19 +46,20 @@ async function getOrInitDiskLRU(cacheDir, maxDiskSize, readEntries, evictEntry)
+@@ -45,17 +46,18 @@ async function getOrInitDiskLRU(cacheDir, maxDiskSize, readEntries, evictEntry)
              for (const entry of entries){
                  // Skip entries with a non-positive size: `LRUCache.set()` rejects
                  // sizes <= 0, so a single such entry (e.g. a 0-byte or corrupt cache
@@ -113,6 +113,3 @@ index b2cce64c2d1cece24fcf33ddf95d03ec9ccbb209..57f36959eb541cb79c95a8116267e3de
 -    _diskLRUPromise = null;
 +    _diskLRUState = null;
  }
- 
- //# sourceMappingURL=disk-lru-cache.external.js.map
-\ No newline at end of file

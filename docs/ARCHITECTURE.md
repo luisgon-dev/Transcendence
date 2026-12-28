@@ -181,7 +181,8 @@ component renders read existing credentials and leave renewal to a writable requ
 
 Current app usage follows that policy:
 - LoL search/autosuggest sorts literal Riot ID prefixes using stored normalized fields and a covering
-  index. It checks participation in that order and stops once the requested number of eligible players
+  index. Only searches with a tag include the tag priority sort key. A constant key breaks the
+  ordering across the participation check. Search stops once the requested number of eligible players
   is found. Players with no visible matches never consume a result slot.
 - LoL profile GET resolves by Riot ID first, then uses the local summoner GUID for stats and matches.
 - Coaching pages and post-game reviews resolve that same GUID through the identity endpoint.

@@ -100,6 +100,8 @@ public sealed class SummonerSearchIndexTests(PostgresIntegrationFixture fixture)
 
         results.Select(x => x.GameName).Should().Equal($"Kro{suffix}", $"Kro{suffix}x");
         commands.Should().ContainSingle().Which.Should().Match("*ORDER BY*OFFSET*EXISTS*LIMIT*");
+        commands.Single().Should().NotContain("(SELECT 1)",
+            "a constant tag tie-breaker forces PostgreSQL to re-sort after probing every candidate");
         (await repository.SearchByPrefixAsync("NA1", $"kro{suffix}", null, 1)).Single().TagLine.Should().Be("NA1");
         (await repository.SearchByPrefixAsync("NA1", $"kro{suffix}_", null, 8)).Should().BeEmpty();
         (await repository.SearchByPrefixAsync("NA1", $"kro{suffix}", "%", 8)).Should().BeEmpty();

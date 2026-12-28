@@ -11,6 +11,8 @@ public interface ISummonerProfileService
         int limit,
         CancellationToken ct = default);
 
+    Task<Guid?> ResolveIdAsync(string platformRegion, string gameName, string tagLine, CancellationToken ct);
+
     Task<SummonerProfileResponse?> GetProfileByRiotIdAsync(
         string platformRegion,
         string gameName,

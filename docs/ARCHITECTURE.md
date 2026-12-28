@@ -181,6 +181,8 @@ component renders read existing credentials and leave renewal to a writable requ
 Current app usage follows that policy:
 - LoL search/autosuggest uses stored normalized Riot ID fields plus match participation presence.
 - LoL profile GET resolves by Riot ID first, then uses the local summoner GUID for stats and matches.
+- Coaching pages and post-game reviews resolve that same GUID through the identity endpoint.
+  They skip rank, teammate, mastery and season queries used only by the full profile.
   Its "stats updated" date is a single `max(MatchDate)` (`ISummonerMatchHistoryService.GetLatestMatchDateAsync`),
   not a match-history page: the page's items, runes, and team-relative scores were never shown on the
   profile and were three quarters of a cold profile's database time. "Frequently played with" selects up to 100 visible matches,

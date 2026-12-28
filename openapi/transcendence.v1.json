@@ -9669,6 +9669,11 @@
           },
           "queueFamily": {
             "type": "string"
+          },
+          "sampledGames": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
           }
         },
         "additionalProperties": false

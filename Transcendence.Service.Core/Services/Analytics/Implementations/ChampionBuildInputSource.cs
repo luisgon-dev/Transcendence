@@ -4,7 +4,9 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Queries;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.StaticData.Models;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -17,19 +19,30 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
     internal const int PageSize = 128;
     private sealed record RevisionRow(Guid Id, string Revision);
     private sealed record CapturedRow(Guid Id, string Revision, Guid MatchId, int ParticipantId, bool Win, int Spell1, int Spell2,
-        string Region, string[] RankTiers, int[] Items, string Runes, string Purchases, string? FirstThree, string? MaxOrder);
+        string Region, string[] RankTiers, int[] Items, string Runes, string Purchases, string? Sequence, string? FirstThree, string? MaxOrder);
 
-    internal Task<List<Guid>> MembersAsync(CancellationToken ct) => db.MatchParticipants.AsNoTracking().OnPatch(patch)
-        .FromSuccessfulMatches().InRankedSoloQueue().Where(p => p.ChampionId == champion && p.TeamPosition == role)
-        .Select(p => p.Id).ToListAsync(ct);
+    private IQueryable<MatchParticipant> Members => db.MatchParticipants.AsNoTracking()
+        .OnPatch(patch).FromSuccessfulMatches().InRankedSoloQueue().Where(p => p.ChampionId == champion && p.TeamPosition == role);
+
+    internal Task<List<Guid>> MembersAsync(CancellationToken ct) => Members.Select(p => p.Id).ToListAsync(ct);
+
+    internal async Task<List<ChampionBuildInput>> SampleAsync(CancellationToken ct)
+    {
+        var ids = await Members.OrderByDescending(p => p.MatchId).Select(p => p.Id).Take(PageSize).ToArrayAsync(ct);
+        return (await CaptureAsync(ids, ct)).Inputs;
+    }
 
     internal async Task<(string Revision, List<ChampionBuildInput> Inputs)> CaptureAsync(Guid[] ids, CancellationToken ct)
     {
         var rows = await QueryAsync<CapturedRow>(ids, true, ct);
-        var inputs = rows.Select(r => new ChampionBuildInput(new ChampionBuildParticipant(r.Id, r.Win, r.MatchId, r.ParticipantId,
+        var inputs = rows.Select(r =>
+        {
+            var skill = TimelineBuildParser.ReadSkillOrder(champion, r.Sequence, r.FirstThree, r.MaxOrder);
+            return new ChampionBuildInput(new ChampionBuildParticipant(r.Id, r.Win, r.MatchId, r.ParticipantId,
                 r.Spell1, r.Spell2, r.Items.ToList(), JsonSerializer.Deserialize<List<StoredRuneSelection>>(r.Runes)!),
-            r.Region, r.RankTiers, new ChampionBuildPathBuilder.BuildPathSample(r.Win, r.Spell1, r.Spell2,
-                JsonSerializer.Deserialize<ChampionBuildPathBuilder.BuildPurchaseRow[]>(r.Purchases)!, r.FirstThree, r.MaxOrder))).ToList();
+                r.Region, r.RankTiers, new ChampionBuildPathBuilder.BuildPathSample(r.Win, r.Spell1, r.Spell2,
+                    JsonSerializer.Deserialize<ChampionBuildPathBuilder.BuildPurchaseRow[]>(r.Purchases)!, skill?.FirstThree, skill?.MaxOrder));
+        }).ToList();
         return (Hash(rows.Select(r => (r.Id, r.Revision))), inputs);
     }
 
@@ -45,7 +58,7 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
             ,p."MatchId",p."ParticipantId",p."Win",p."SummonerSpell1Id" AS "Spell1",p."SummonerSpell2Id" AS "Spell2",
             COALESCE(m."PlatformRegion",'') AS "Region",COALESCE(r.tiers,ARRAY[]::text[]) AS "RankTiers",
             COALESCE(i.items,ARRAY[]::integer[]) AS "Items",COALESCE(u.runes,'[]') AS "Runes",
-            COALESCE(t.purchases,'[]') AS "Purchases",s."FirstThree",s."MaxOrder"
+            COALESCE(t.purchases,'[]') AS "Purchases",s."Sequence",s."FirstThree",s."MaxOrder"
             """ : "";
         var runeValues = full ? """
             ,json_agg(json_build_object('RuneId',x."RuneId",'SelectionTree',x."SelectionTree",
@@ -58,7 +71,7 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
             """ : "";
         var query = $"""
             SELECT p."Id",encode(sha256(convert_to(jsonb_build_array(p."Id",p."MatchId",p."ParticipantId",p."Win",
-                p."SummonerSpell1Id",p."SummonerSpell2Id",m."PlatformRegion",r.tiers,i.rev,u.rev,t.rev,s."FirstThree",s."MaxOrder")::text,'UTF8')),'hex') AS "Revision"
+                p."SummonerSpell1Id",p."SummonerSpell2Id",m."PlatformRegion",r.tiers,i.rev,u.rev,t.rev,s."Sequence",s."FirstThree",s."MaxOrder")::text,'UTF8')),'hex') AS "Revision"
                 {captureFields}
             FROM "MatchParticipants" p JOIN "Matches" m ON m."Id"=p."MatchId"
             LEFT JOIN LATERAL (SELECT array_agg(DISTINCT x."Tier" ORDER BY x."Tier") AS tiers FROM "Ranks" x

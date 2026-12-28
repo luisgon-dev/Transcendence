@@ -173,6 +173,28 @@ public class TimelineBuildParserTests
     }
 
     [Fact]
+    public void BuildSkillSequences_RestoresOnlyMissingMandatoryPointsAndRanksByCompletion()
+    {
+        var events = new[] { "EWQQRQEQEREEWWWRW", "WQEWWRWQWQRQQEEREE", "QEWQQRQEQEREEWWWRW", "QEQ" }
+            .SelectMany((points, i) => points.Select((point, t) => Skill(i + 1, "QWER".IndexOf(point) + 1, t + 1)));
+        var orders = TimelineBuildParser.BuildSkillSequences(events,
+            new Dictionary<int, int> { [1] = 221, [2] = 268, [3] = 221, [4] = 350 });
+        orders[0].FirstThree.Should().Be("QEW");
+        var udyr = TimelineBuildParser.ReadSkillOrder(77, "Q,R,W,E,R,R,R,W,R,E", "QRW", "W>E>Q")!;
+        udyr.MaxOrder.Should().Be("R>W>E>Q");
+        orders[0].MaxOrder.Should().Be("Q>E>W");
+        orders[2].Sequence.Should().Be(orders[0].Sequence);
+        orders[1].FirstThree.Should().Be("WQE");
+        orders[1].MaxOrder.Should().Be("W>Q>E");
+        orders[3].FirstThree.Should().Be("QEQ", "Yuumi's free W does not consume a point");
+        TimelineBuildParser.ReadSkillOrder(268, "Q,E,W,W,R,W,Q,W,Q,R,Q,Q,E,E,R,E,E", "QEW", "Q>E>W")!
+            .FirstThree.Should().Be("WQE");
+        var other = TimelineBuildParser.ReadSkillOrder(103, "E,W,Q,Q,Q,R,Q,W,Q,W,R,W,W,E,E,R,E,E", "EWQ", "E>W>Q")!;
+        other.FirstThree.Should().Be("EWQ");
+        other.MaxOrder.Should().Be("Q>W>E");
+    }
+
+    [Fact]
     public void BuildSkillSequences_DerivesSequenceFirstThreeAndMaxOrder()
     {
         var events = new[]

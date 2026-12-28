@@ -20,6 +20,31 @@ type ItemMeta = { name: string; plaintext?: string };
 type ItemMap = Record<string, ItemMeta>;
 type SpellMap = Record<string, { id: string; name: string }>;
 
+export function SkillOrderRows({ order }: { order: SkillOrderDto }) {
+  const starts = (order.firstThree ?? "").split("");
+  const priority = (order.maxOrder ?? "").split(">").filter(Boolean);
+  return (
+    <div className="grid gap-2">
+      {[{ label: "Levels 1–3", keys: starts }, { label: "Max order", keys: priority }].map(({ label, keys }) =>
+        keys.length ? (
+          <div key={label} className="flex flex-wrap items-center gap-1.5">
+            <span className="w-16 text-xs text-muted">{label}</span>
+            <span className="sr-only">{keys.join(" › ")}</span>
+            <span aria-hidden="true" className="flex items-center gap-1">
+              {keys.map((letter, index) => (
+                <Fragment key={index}>
+                  {index > 0 ? <span className="text-xs text-muted">›</span> : null}
+                  <AbilityPill letter={letter} emphasis={keys === priority && index === 0} />
+                </Fragment>
+              ))}
+            </span>
+          </div>
+        ) : null
+      )}
+    </div>
+  );
+}
+
 function formatGameClock(minutes?: number | null) {
   if (minutes == null || !Number.isFinite(minutes) || minutes <= 0) return "";
   const totalSeconds = Math.round(minutes * 60);
@@ -170,15 +195,9 @@ export function BuildBreakdown({
   const corePath = coreBuildPath ?? [];
   const situational = situationalSlots ?? [];
 
-  const maxOrderLetters = (skillOrder?.maxOrder ?? "")
-    .split(">")
-    .map((letter) => letter.trim())
-    .filter(Boolean);
-  const firstThreeLetters = (skillOrder?.firstThree ?? "").split("").filter(Boolean);
-
   const hasAnySection =
     spellPairs.length > 0 ||
-    maxOrderLetters.length > 0 ||
+    skillOrder?.maxOrder || skillOrder?.firstThree ||
     starters.length > 0 ||
     bootOptions.length > 0 ||
     corePath.length > 0 ||
@@ -210,43 +229,17 @@ export function BuildBreakdown({
           </Section>
         ) : null}
 
-        {maxOrderLetters.length > 0 ? (
-          <Section label="Skill Order">
-            <div className="grid gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="w-14 text-xs text-muted">Priority</span>
-                {maxOrderLetters.map((letter, idx) => (
-                  <Fragment key={idx}>
-                    {idx > 0 ? <span className="text-xs text-muted">›</span> : null}
-                    <AbilityPill letter={letter} emphasis={idx === 0} />
-                  </Fragment>
-                ))}
-                {skillOrder?.winRate != null ? (
-                  <>
-                    <WinRateText
-                      value={skillOrder.winRate}
-                      games={skillOrder.games}
-                      pickRate={skillOrder.pickRate}
-                      className="ml-1 text-xs"
-                    />
-                    {skillOrder.games != null ? (
-                      <Confidence games={skillOrder.games} minGames={minGames} />
-                    ) : null}
-                  </>
-                ) : null}
+        {skillOrder?.maxOrder || skillOrder?.firstThree ? (
+          <Section label="Skill order">
+            <SkillOrderRows order={skillOrder} />
+            {skillOrder.winRate != null && skillOrder.maxOrder ? (
+              <div className="mt-2 flex items-center gap-1.5">
+                <WinRateText value={skillOrder.winRate} games={skillOrder.games} pickRate={skillOrder.pickRate} className="text-xs" />
+                {skillOrder.games != null ? <Confidence games={skillOrder.games} minGames={minGames} /> : null}
               </div>
-              {firstThreeLetters.length > 0 ? (
-                <div className="flex items-center gap-1.5">
-                  <span className="w-14 text-xs text-muted">First 3</span>
-                  {firstThreeLetters.map((letter, idx) => (
-                    <AbilityPill key={idx} letter={letter} />
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            ) : null}
           </Section>
         ) : null}
-
         {starters.length > 0 ? (
           <Section label="Starting Items">
             <div className="grid gap-2">

@@ -417,7 +417,11 @@ not outrank supported pairings. The same `synergies` payload is included by the 
 - If patch item metadata is temporarily incomplete, the service uses a legacy exclusion fallback so builds still render while metadata refresh catches up.
 - The response also carries a sectioned, timeline-derived build path (all optional — `null`/empty when timeline data has not been ingested for the champion/patch):
   - `summonerSpells[]` — top normalized spell pairs with `games`/`winRate`/`pickRate`
-  - `skillOrder` — `{ firstThree, maxOrder, games, winRate, pickRate }` (e.g. `firstThree: "QWE"`, `maxOrder: "Q>E>W"`)
+  - `skillOrder` — `firstThree` is the most frequent opening three points, including repeats.
+    `maxOrder` ranks basic abilities by points invested, breaking ties by which reached that rank
+    first. Its most frequent order has its own `games`, `winRate` and `pickRate`. A player can
+    open E, W, Q and max Q first. Timeline reads restore omitted mandatory points for Zeri (Q)
+    and Azir (W). Free abilities do not consume the first point. Udyr's R counts as a basic ability.
   - `startingItems[]` — top opening item sets with `games`/`winRate`/`pickRate`
   - `boots[]` — boots options with `games`/`winRate`/`pickRate`
   - `coreBuildPath[]` — the ordered 1st→2nd→3rd core items, each with `games`, `winRate`, `pickRate`, and `avgCompletionMinute`
@@ -435,6 +439,9 @@ not outrank supported pairings. The same `synergies` payload is included by the 
   Missing sections and regional requests remain eligible for bounded on-demand work.
   If the published scope exceeds the 5,000-participant limit for on-demand builds, the profile
   keeps its existing build or reports `Unavailable` until a snapshot is published. Matchups remain independent.
+  When the active Solo/Duo global Emerald+ primary role has a bounded sample available, the profile
+  can return it as `Ready` until a complete result is available. `builds.sampledGames` counts the
+  scoped games in that sample, independent of the grade total. It is null or absent for full results.
 - Set `includeOptionalSections=false` to skip synergy and recommendation reads and return null for those two fields.
   Fetch them with `GET /api/lol/analytics/champions/{championId}/profile/sections` using the profile's
   effective `patch` and `role` and the same `queue`, `region`, and `rankTier`. This route serves published

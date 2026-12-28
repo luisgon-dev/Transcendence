@@ -602,6 +602,13 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   transaction admits deduplicated requests with materialized games and retained source data.
   A storage-gated worker computes a small batch independently of the request. Previous results stay
   visible while eligible scopes refresh. Durable synergy snapshots can also appear in the profile.
+- Before full build work, the same worker spends up to half its admission budget (at most 20 seconds)
+  on missing or stale default builds. It selects the most played Emerald+ role per champion and reads
+  at most one 128-participant membership page per pair for the active Solo/Duo patch. Rank filtering
+  precedes aggregation. Sample results use separate scoped keys, expire with other section results
+  and never advance full-build checkpoints. Complete scheduled or requested snapshots take precedence.
+  The champion page uses scoped timelines for both skill rows even when Build Lab supplies the items.
+  If that optional read is missing, the page shows observed ranked items with the same skills.
 - Responses include sample metadata (`sampleStatus`, `sampleSize`, `minimumRecommendedSampleSize`, `patchAgeHours`, `isEarlyPatchWindow`) so web surfaces can show selected-patch low-sample/no-data states explicitly.
 - `GET /api/lol/analytics/status` supplies the active game patch to the public header.
   Champion analytics selectors use `GET /api/lol/analytics/published-patches`.

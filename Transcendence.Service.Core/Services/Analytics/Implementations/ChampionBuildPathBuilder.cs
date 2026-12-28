@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.StaticData.Models;
@@ -115,7 +116,7 @@ internal sealed class ChampionBuildPathBuilder
     /// The fetches join against <paramref name="scopedParticipants"/> on (MatchId, ParticipantId) so
     /// only the queried champion's rows are read — not all 10 participants' rows per match.
     /// </summary>
-    internal async Task<BuildPathSections> ComputeBuildPathSectionsAsync(IReadOnlyList<ChampionBuildParticipant> participants,
+    internal async Task<BuildPathSections> ComputeBuildPathSectionsAsync(int championId, IReadOnlyList<ChampionBuildParticipant> participants,
         ChampionBuildReadBudget? budget, CancellationToken ct)
     {
         var samples = new List<BuildPathSample>(participants.Count);
@@ -132,12 +133,13 @@ internal sealed class ChampionBuildPathBuilder
             var skills = await ChampionBuildReadBudget.ReadAsync(budget, token => keys.Join(
                 _context.MatchParticipantSkillOrders.IgnoreQueryFilters().AsNoTracking(),
                 p => new { p.MatchId, p.ParticipantId }, t => new { t.MatchId, t.ParticipantId },
-                (p, t) => new { p.Id, t.FirstThree, t.MaxOrder }).ToDictionaryAsync(x => x.Id, token), ct);
+                (p, t) => new { p.Id, t.Sequence, t.FirstThree, t.MaxOrder }).ToDictionaryAsync(x => x.Id, token), ct);
             hasTimeline |= purchases.Count > 0 || skills.Count > 0;
             var ordered = purchases.ToLookup(p => p.Id, p => p.Purchase);
             foreach (var player in page)
             {
-                var skill = skills.GetValueOrDefault(player.Id);
+                var skill = skills.TryGetValue(player.Id, out var row)
+                    ? TimelineBuildParser.ReadSkillOrder(championId, row.Sequence, row.FirstThree, row.MaxOrder) : null;
                 samples.Add(new BuildPathSample(player.Win, player.SummonerSpell1Id, player.SummonerSpell2Id,
                     ordered[player.Id].OrderBy(p => p.PurchaseIndex).ToList(), skill?.FirstThree, skill?.MaxOrder));
             }
@@ -184,7 +186,7 @@ internal sealed class ChampionBuildPathBuilder
                 .OrderByDescending(g => g.Count())
                 .First();
             var dominantFirstThree = samples
-                .Where(s => !string.IsNullOrEmpty(s.SkillFirstThree))
+                .Where(s => s.SkillFirstThree?.Length == 3)
                 .GroupBy(s => s.SkillFirstThree!)
                 .OrderByDescending(g => g.Count())
                 .Select(g => g.Key)

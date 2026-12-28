@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Data.Models.LoL.Analytics;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -64,7 +65,7 @@ internal static class BuildLabFactCapture
         var participantIds = participants.Select(participant => participant.Id).ToList();
         var skills = (await context.MatchParticipantSkillOrders.AsNoTracking()
                 .Where(order => matchIds.Contains(order.MatchId))
-                .Select(order => new { order.MatchId, order.ParticipantId, order.MaxOrder, order.FirstThree })
+                .Select(order => new { order.MatchId, order.ParticipantId, order.Sequence, order.MaxOrder, order.FirstThree })
                 .ToListAsync(ct))
             .ToDictionary(order => (order.MatchId, order.ParticipantId));
         var runes = (await context.MatchParticipantRunes.IgnoreQueryFilters().AsNoTracking()
@@ -96,11 +97,13 @@ internal static class BuildLabFactCapture
                 var opening = BuildLabDecisions.OpeningBuy(itemEvents, prices);
                 if (opening.Rejection is OpeningBuyRejection.OverBudget or OpeningBuyRejection.UnknownPrice)
                     rejected[opening.Rejection] = rejected.GetValueOrDefault(opening.Rejection) + 1;
+                var skill = skills.TryGetValue((participant.MatchId, participant.ParticipantId), out var row)
+                    ? TimelineBuildParser.ReadSkillOrder(participant.ChampionId, row.Sequence, row.FirstThree, row.MaxOrder) : null;
                 var decisions = (opening.Decision is { } start ? [start] : Array.Empty<BuildLabDecision>())
                     .Concat(BuildLabDecisions.Items(itemEvents))
                     .Concat(BuildLabDecisions.Runes(runes[participant.Id]))
                     .Concat(BuildLabDecisions.Spells(participant.Spell1Id, participant.Spell2Id))
-                    .Concat(skills.TryGetValue((participant.MatchId, participant.ParticipantId), out var skill)
+                    .Concat(skill != null
                         ? BuildLabDecisions.Skills(skill.MaxOrder, skill.FirstThree)
                         : []);
                 foreach (var decision in decisions)

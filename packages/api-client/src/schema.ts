@@ -6096,6 +6096,8 @@ export interface components {
             coreBuildPath?: components["schemas"]["CoreItemStepDto"][] | null;
             situationalSlots?: components["schemas"]["SituationalSlotDto"][] | null;
             queueFamily: string;
+            /** Format: int32 */
+            sampledGames?: number | null;
         };
         ChampionBuildsResponseChampionScopedSection: {
             state: components["schemas"]["ChampionSectionState"];

@@ -18,6 +18,7 @@ def zeri():
                 trend=dict(points=[dict(patch="16.24", games=13885)]),
                 buildsState="Ready", matchupsState="Ready",
                 builds=dict(**scope, builds=[dict(games=20, items=[3095])],
+                            startingItems=[dict(games=18, items=[1086, 2003, 2003])],
                             skillOrder=dict(firstThree="QEQ", maxOrder="Q>W>E")),
                 matchups=dict(**scope, allMatchups=[dict(games=27)]))
 
@@ -50,12 +51,16 @@ class ChampionCoverageTests(unittest.TestCase):
             "web/lol": '<a href="/lol/champions/221?role=BOTTOM">Zeri</a>',
             "web/lol/tierlist": f'<a href="{tier}">Zeri</a><a href="{tier}#matchups">Matchups</a>',
             "api/champions/221/profile?rankTier=EMERALD_PLUS&includeOptionalSections=false": json.dumps(zeri()),
-            "web/lol/champions/221?role=BOTTOM": 'id="builds" aria-label="Champion matchups" Recommended setup Levels 1–3 Max order'
+            "web/lol/champions/221?role=BOTTOM": ('id="builds" aria-label="Champion matchups" Recommended setup '
+                                                   'Levels 1–3 Max order Starting Items <img alt="Health Potion">×2')
         }
         pages["web/lol/champions/221?role=BOTTOM&rankTier=EMERALD_PLUS"] = pages["web/lol/champions/221?role=BOTTOM"]
         with patch.object(coverage, "read", side_effect=pages.__getitem__) as read:
             self.assertFalse(coverage.scan("web", "api", "16.24"))
             self.assertEqual(len(pages), read.call_count)
+            page = pages["web/lol/champions/221?role=BOTTOM"]
+            self.assertEqual(["missing Health Potion quantity"], list(coverage.page_errors(page.replace("×2", ""), 2)))
+            self.assertEqual(["missing Health Potion"], list(coverage.page_errors(page.replace("Health Potion", ""), 2)))
             pages["web/lol/champions/221?role=BOTTOM"] = "No builds are available"
             self.assertTrue(coverage.scan("web", "api", "16.24"))
             pages["web/lol/champions/221?role=BOTTOM"] = pages["web/lol/champions/221?role=BOTTOM&rankTier=EMERALD_PLUS"]

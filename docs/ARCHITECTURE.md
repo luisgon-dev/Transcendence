@@ -613,6 +613,11 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   and never advance full-build checkpoints. Complete scheduled or requested snapshots take precedence.
   The champion page uses scoped timelines for both skill rows even when Build Lab supplies the items.
   If that optional read is missing, the page shows observed ranked items with the same skills.
+- For Solo/Duo opening buys, the build calculator replays first-minute item events from up to
+  128 scoped participants with Build Lab's undo, sale and starting-gold checks. Consuming an item
+  later cannot change the opening. Duplicate IDs represent quantity. Where lifecycle events are
+  absent, the calculator uses captured purchase paths. Older full builds retain their complete
+  results and can use the matching replay for just the starter section until recomputed.
 - Responses include sample metadata (`sampleStatus`, `sampleSize`, `minimumRecommendedSampleSize`, `patchAgeHours`, `isEarlyPatchWindow`) so web surfaces can show selected-patch low-sample/no-data states explicitly.
 - `GET /api/lol/analytics/status` supplies the active game patch to the public header.
   Champion analytics selectors use `GET /api/lol/analytics/published-patches`.

@@ -513,6 +513,7 @@ discover it. The Champion coverage workflow also runs Tuesdays at 16:17 UTC and 
 It reads the public homepage, LoL landing page and tier list, follows each distinct champion URL,
 and checks the role-free default profile for every tier entry. It checks the active patch, Solo/Duo
 global Emerald+ scope, grade, win rates, trend, items, skill orders, matchups and rendered setup.
+It also checks for starting items and verifies that observed Health Potions and their quantities render.
 The check spaces requests and reports affected URLs together. Use `--web` for another web origin
 and `--api` for its corresponding analytics base ending in `/api/lol/analytics`.
 Fixture tests run in CI without production access. The live check waits until after the early

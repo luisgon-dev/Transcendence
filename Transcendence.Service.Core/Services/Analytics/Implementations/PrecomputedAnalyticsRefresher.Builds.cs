@@ -180,10 +180,13 @@ public partial class PrecomputedAnalyticsRefresher
             .GroupBy(r => new { r.ChampionId, r.Role })
             .Select(g => new { g.Key.ChampionId, g.Key.Role, Games = g.Sum(x => x.Games) })
             .ToListAsync(ct);
+        // Keep older responses readable while the worker fills in replayed opening buys.
+        const string openingField = "\"openingGames\":";
         var samples = await _context.AnalyticsResponseSnapshots.AsNoTracking()
-            .Where(r => r.Feature == feature && r.Patch == patch).ToDictionaryAsync(r => r.ScopeKey, r => r.ComputedAtUtc, ct);
+            .Where(r => r.Feature == feature && r.Patch == patch && r.Payload.Contains(openingField))
+            .ToDictionaryAsync(r => r.ScopeKey, r => r.ComputedAtUtc, ct);
         var published = (await _context.ChampionBuildSnapshots.AsNoTracking()
-            .Where(r => r.Patch == patch && r.RankScope == rank)
+            .Where(r => r.Patch == patch && r.RankScope == rank && r.Payload.Contains(openingField))
             .Select(r => new { r.ChampionId, r.Role }).ToListAsync(ct)).Select(r => (r.ChampionId, r.Role)).ToHashSet();
         var refreshBefore = DateTime.UtcNow.AddMinutes(-Math.Clamp(_precomputedOptions.BuildRefreshMinutes, 1, 1440));
         var defaults = totals.OrderByDescending(t => t.Games).ThenBy(t => t.Role, StringComparer.Ordinal)

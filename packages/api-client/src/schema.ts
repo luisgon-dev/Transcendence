@@ -6098,6 +6098,8 @@ export interface components {
             queueFamily: string;
             /** Format: int32 */
             sampledGames?: number | null;
+            /** Format: int32 */
+            openingGames?: number | null;
         };
         ChampionBuildsResponseChampionScopedSection: {
             state: components["schemas"]["ChampionSectionState"];

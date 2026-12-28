@@ -9674,6 +9674,11 @@
             "type": "integer",
             "format": "int32",
             "nullable": true
+          },
+          "openingGames": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
           }
         },
         "additionalProperties": false

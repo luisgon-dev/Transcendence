@@ -78,6 +78,21 @@ public class TimelineBuildParserTests
     }
 
     [Fact]
+    public void Opening_consumables_keep_their_quantities_after_use_but_refunds_do_not_count()
+    {
+        var events = new[]
+        {
+            Purchase(1, BootsOfSpeed, 1000), Purchase(1, HealthPotion, 1000),
+            Purchase(1, HealthPotion, 1000), Purchase(1, HealthPotion, 2000),
+            Undo(1, HealthPotion, 0, 3000), Destroyed(1, HealthPotion, 55_000),
+            Destroyed(1, HealthPotion, 150_000), Sold(1, BootsOfSpeed, 190_000),
+            Purchase(1, HealthPotion, 300_000)
+        };
+        TimelineBuildParser.BuildPurchasePaths(events, Lookup).Single().Purchases.Select(p => p.ItemId)
+            .Should().Equal(BootsOfSpeed, HealthPotion, HealthPotion);
+    }
+
+    [Fact]
     public void BuildPurchasePaths_UndoRemovesThePrecedingPurchase()
     {
         var events = new[]

@@ -71,6 +71,8 @@ def profile_errors(data, champion, role, patch):
         else:
             if not any(r["games"] > 0 and any(r["items"]) for r in section.get("builds", [])):
                 yield "no items"
+            if not any(r["games"] > 0 and any(r["items"]) for r in section.get("startingItems") or []):
+                yield "no starting items"
             skills = section.get("skillOrder") or {}
             start = skills.get("firstThree") or ""
             priority = (skills.get("maxOrder") or "").split(">")
@@ -81,10 +83,14 @@ def profile_errors(data, champion, role, patch):
                 yield "max order"
 
 
-def page_errors(html):
-    for marker in ('id="builds"', 'aria-label="Champion matchups"', "Recommended setup", "Levels 1–3", "Max order"):
+def page_errors(html, potions=0):
+    for marker in ('id="builds"', 'aria-label="Champion matchups"', "Recommended setup", "Starting Items", "Levels 1–3", "Max order"):
         if marker not in html:
             yield f"missing {marker}"
+    if potions and 'alt="Health Potion"' not in html:
+        yield "missing Health Potion"
+    elif potions > 1 and f"×{potions}" not in html:
+        yield "missing Health Potion quantity"
     for message in ("No builds are available", "Too few games match", "No matchup stats", "still being calculated"):
         if message in html:
             yield message
@@ -130,13 +136,25 @@ def scan(web, api, expected_patch):
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             failures.append(f"{url} {error}")
 
+    potions = {}
+
+    def inspect_profile(body):
+        data = json.loads(body)
+        starters = (data.get("builds") or {}).get("startingItems") or []
+        potions[champion, role] = max((row["items"].count(2003) for row in starters[:2]), default=0)
+        return profile_errors(data, champion, role, patch)
+
     for (champion, explicit), role in sorted(profiles.items()):
         url = f"{api}/champions/{champion}/profile?rankTier={RANK}&includeOptionalSections=false"
         if explicit:
             url += f"&role={explicit}"
-        check(url, lambda body: profile_errors(json.loads(body), champion, role, patch))
-    for path in sorted(pages):
-        check(web + path, page_errors)
+        check(url, inspect_profile)
+    for path, (champion, role) in sorted(pages.items()):
+        count = potions.get((champion, role or roles.get(champion)), 0)
+        check(web + path, lambda body: page_errors(body, count))
+    if not any(potions.values()):
+        failures.append("no Health Potions in any opening buys")
+    print(f"Health Potions in {sum(n > 0 for n in potions.values())} profiles, multiple in {sum(n > 1 for n in potions.values())}")
     for failure in failures:
         print("FAIL", failure)
     print(f"Checked {len(profiles)} profiles and {len(pages)} pages, {len(failures)} failures")

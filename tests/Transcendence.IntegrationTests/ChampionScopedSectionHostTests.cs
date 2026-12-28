@@ -36,9 +36,19 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
         db.Add(new ChampionBuildRefreshScope { Patch = scope.Patch, ChampionId = 221, Role = "BOTTOM",
             EligibleGames = stat.Games, AttemptedAtUtc = DateTime.UtcNow });
         for (var i = 0; i < 5; i++) AddGame(db, regional, opponent: 101, item: 3078);
+        db.ItemVersions.AddRange(
+            new ItemVersion { PatchVersion = scope.Patch, ItemId = 1086, PriceTotal = 400 },
+            new ItemVersion { PatchVersion = scope.Patch, ItemId = 2003, PriceTotal = 50 });
         foreach (var match in db.Matches.Local.ToList())
+        {
             db.Add(new MatchParticipantSkillOrder { Match = match, ParticipantId = 1,
                 Sequence = "E,W,Q,Q,R,Q,E,Q,E,R,E,E,W,W,R,W,W", FirstThree = "EWQ", MaxOrder = "E>W>Q" });
+            var ids = new[] { 1086, 2003, 2003, 2003, 2003, 2003 };
+            for (var index = 0; index < ids.Length; index++)
+                db.Add(new MatchParticipantItemEvent { Match = match, ParticipantId = 1,
+                    EventIndex = index, TimestampMs = index < 3 ? 5_000 : 120_000 * index,
+                    ItemId = ids[index], EventType = index is 3 or 4 ? MatchItemEventType.Destroyed : MatchItemEventType.Purchased });
+        }
         AddGame(db, regional with { RankTier = "SILVER" }, opponent: 101, item: 3145);
         await db.SaveChangesAsync();
         try
@@ -52,6 +62,9 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             sample.Data.Builds.Should().NotBeEmpty();
             sample.Data.SkillOrder!.FirstThree.Should().Be("QEW");
             sample.Data.SkillOrder.MaxOrder.Should().Be("Q>E>W");
+            sample.Data.OpeningGames.Should().Be(5);
+            sample.Data.StartingItems!.Single().Items.Should().Equal(1086, 2003, 2003);
+            sample.Data.StartingItems!.Single().PickRate.Should().Be(1);
             (await db.AnalyticsResponseSnapshots.AnyAsync(row => row.Patch == scope.Patch &&
                 row.Feature == ChampionScopedSectionService.BuildDemand && row.ScopeKey == scope.Key)).Should().BeFalse();
             (await ReadAsync(regional)).Builds.Data.Should().BeNull();
@@ -63,7 +76,10 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
                     new ChampionBuildsResponse(221, "BOTTOM", "EMERALD_PLUS", "ALL", scope.Patch, [3095], []))
             });
             await db.SaveChangesAsync();
-            (await ReadAsync(scope)).Builds.Data!.GlobalCoreItems.Should().Equal(3095);
+            var full = (await ReadAsync(scope)).Builds.Data!;
+            full.GlobalCoreItems.Should().Equal(3095);
+            full.SampledGames.Should().BeNull();
+            full.StartingItems!.Single().Items.Should().Equal(1086, 2003, 2003);
         }
         finally
         {
@@ -71,6 +87,7 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             await db.ChampionBuildSnapshots.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
             await db.Set<ChampionBuildRefreshScope>().Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
             await db.Matches.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.ItemVersions.Where(row => row.PatchVersion == scope.Patch).ExecuteDeleteAsync();
             await db.ChampionRoleTierStats.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
             await db.Patches.Where(row => row.Version == scope.Patch).ExecuteDeleteAsync();
         }

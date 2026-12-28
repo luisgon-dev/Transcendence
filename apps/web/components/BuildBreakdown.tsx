@@ -165,6 +165,7 @@ export function BuildBreakdown({
   summonerSpells,
   skillOrder,
   startingItems,
+  openingGames,
   boots,
   coreBuildPath,
   situationalSlots,
@@ -178,6 +179,7 @@ export function BuildBreakdown({
   summonerSpells?: SummonerSpellPairDto[] | null;
   skillOrder?: SkillOrderDto | null;
   startingItems?: StarterItemSetDto[] | null;
+  openingGames?: number | null;
   boots?: ItemChoiceDto[] | null;
   coreBuildPath?: CoreItemStepDto[] | null;
   situationalSlots?: SituationalSlotDto[] | null;
@@ -242,19 +244,20 @@ export function BuildBreakdown({
         ) : null}
         {starters.length > 0 ? (
           <Section label="Starting Items">
+            {openingGames ? <p className="text-xs text-muted">Based on {openingGames} opening buys</p> : null}
             <div className="grid gap-2">
               {starters.slice(0, 2).map((set, idx) => (
                 <div key={idx} className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1">
-                    {(set.items ?? []).map((itemId, itemIdx) => (
-                      <ItemIcon
-                        key={itemIdx}
-                        itemId={itemId}
-                        version={itemVersion}
-                        items={items}
-                        size={26}
-                      />
-                    ))}
+                    {Array.from(new Set(set.items)).map(itemId => {
+                      const count = set.items.filter(id => id === itemId).length;
+                      return (
+                        <span key={itemId} className="inline-flex items-center gap-1">
+                          <ItemIcon itemId={itemId} version={itemVersion} items={items} size={26} />
+                          {count > 1 ? <span className="text-xs font-semibold">{`×${count}`}</span> : null}
+                        </span>
+                      );
+                    })}
                   </div>
                   <span className="flex items-center gap-1.5">
                     <WinRateText value={set.winRate} games={set.games} pickRate={set.pickRate} className="text-xs" />

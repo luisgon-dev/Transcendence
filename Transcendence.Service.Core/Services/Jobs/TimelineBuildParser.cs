@@ -152,7 +152,15 @@ public static class TimelineBuildParser
 
                 case ItemSoldType when e.ItemId is > 0:
                 case ItemDestroyedType when e.ItemId is > 0:
-                    RemoveLast(AcquisitionsFor(acquisitionsByParticipant, participantId), e.ItemId.Value);
+                    var items = AcquisitionsFor(acquisitionsByParticipant, participantId);
+                    var last = items.FindLastIndex(p => p.ItemId == e.ItemId.Value);
+                    if (last < 0) break;
+                    // Drinking a potion or selling an opening item later cannot undo the opening buy.
+                    if ((e.Type == ItemDestroyedType || e.Timestamp > starterCutoffMs) &&
+                        itemLookup(e.ItemId.Value) is { } meta &&
+                        BuildItemClassifier.Classify(meta, items[last].TimestampMs, starterCutoffMs) == BuildItemCategory.Starter)
+                        break;
+                    items.RemoveAt(last);
                     break;
             }
         }

@@ -422,7 +422,10 @@ not outrank supported pairings. The same `synergies` payload is included by the 
     first. Its most frequent order has its own `games`, `winRate` and `pickRate`. A player can
     open E, W, Q and max Q first. Timeline reads restore omitted mandatory points for Zeri (Q)
     and Azir (W). Free abilities do not consume the first point. Udyr's R counts as a basic ability.
-  - `startingItems[]` — top opening item sets with `games`/`winRate`/`pickRate`
+  - `startingItems[]` — opening purchases with `games`/`winRate`/`pickRate`. Each ID in
+    `items` represents one copy, so two Health Potions are encoded as `[2003, 2003]`.
+    `openingGames` gives the number of validated Solo/Duo opening buys in the bounded replay.
+    Zero means none were validated, and older snapshots may omit this field.
   - `boots[]` — boots options with `games`/`winRate`/`pickRate`
   - `coreBuildPath[]` — the ordered 1st→2nd→3rd core items, each with `games`, `winRate`, `pickRate`, and `avgCompletionMinute`
   - `situationalSlots[]` — 4th/5th/6th slots, each with the top item `options[]` (each option carries `games`/`winRate`/`pickRate`)

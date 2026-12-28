@@ -89,7 +89,8 @@ public record ChampionBuildsResponse(
     List<CoreItemStepDto>? CoreBuildPath = null,
     List<SituationalSlotDto>? SituationalSlots = null,
     string QueueFamily = "RANKED_SOLO_DUO",
-    int? SampledGames = null
+    int? SampledGames = null,
+    int? OpeningGames = null
 );
 
 public record ProMatchBuildDto(

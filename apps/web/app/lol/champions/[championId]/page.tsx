@@ -715,6 +715,7 @@ async function ChampionSections({
                 summonerSpells={builds?.summonerSpells}
                 skillOrder={builds?.skillOrder}
                 startingItems={builds?.startingItems}
+                openingGames={builds?.openingGames}
                 boots={builds?.boots}
                 coreBuildPath={builds?.coreBuildPath}
                 situationalSlots={builds?.situationalSlots}

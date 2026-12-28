@@ -72,9 +72,11 @@ public sealed class ChampionScopedSectionService(
             .ToDictionaryAsync(row => row.Feature, ct);
 
         var publishedBuild = await builds.ReadBuildsSnapshotAsync(normalized, ct);
+        var sample = ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(DefaultBuildSample), now);
         var build = Latest(publishedBuild,
-            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now)) ??
-            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(DefaultBuildSample), now);
+            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now)) ?? sample;
+        if (build?.Data is { OpeningGames: null } legacy && sample?.Data is { OpeningGames: > 0 } replay)
+            build = build with { Data = legacy with { StartingItems = replay.StartingItems, OpeningGames = replay.OpeningGames } };
         var hasRoles = includeMatchups && AnalyticsQueueCatalog.HasRoles(normalized.QueueFamily);
         var publishedMatchup = hasRoles ? await matchups.ReadMatchupsSnapshotAsync(normalized, ct) : null;
         var matchup = hasRoles

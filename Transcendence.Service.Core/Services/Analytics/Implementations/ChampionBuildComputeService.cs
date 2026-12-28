@@ -305,6 +305,9 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             : timelines.Any(t => t.Purchases.Count > 0 || t.SkillFirstThree != null || t.SkillMaxOrder != null)
                 ? ChampionBuildPathBuilder.BuildBuildPathSections(timelines) : ChampionBuildPathBuilder.BuildPathSections.Empty;
 
+        var (openings, openingGames) = normalizedQueue == QueueCatalog.QueueFamilyRankedSoloDuo
+            ? await new ChampionBuildPathBuilder(_context).ReadOpeningsAsync(matchData, patch, metadataBudget, ct)
+            : (null, 0);
         return new ChampionBuildsResponse(
             championId,
             effectiveRole,
@@ -315,11 +318,12 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             builds,
             SummonerSpells: sections.SummonerSpells,
             SkillOrder: sections.SkillOrder,
-            StartingItems: sections.StartingItems,
+            StartingItems: openings ?? sections.StartingItems,
             Boots: sections.Boots,
             CoreBuildPath: sections.CoreBuildPath,
             SituationalSlots: sections.SituationalSlots,
-            QueueFamily: normalizedQueue
+            QueueFamily: normalizedQueue,
+            OpeningGames: openingGames
         );
     }
 

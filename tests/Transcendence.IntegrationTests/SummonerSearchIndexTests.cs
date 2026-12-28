@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
@@ -11,7 +12,7 @@ namespace Transcendence.IntegrationTests;
 /// <summary>
 /// Search autosuggest matches the normalized name with LIKE 'PREFIX%'. Under a non-C collation (prod and
 /// this container use en_US.utf8) a default btree cannot serve LIKE, so every search read the whole
-/// Summoners table. IX_Summoners_SearchNamePattern uses text_pattern_ops so the prefix becomes an index
+/// Summoners table. The search indexes use text_pattern_ops so the prefix becomes an index
 /// range; these tests pin both the plan and the results.
 /// </summary>
 [Collection(PostgresIntegrationCollection.Name)]
@@ -64,8 +65,15 @@ public sealed class SummonerSearchIndexTests(PostgresIntegrationFixture fixture)
         await transaction.RollbackAsync();
 
         var text = string.Join('\n', plan);
-        text.Should().Contain("IX_Summoners_SearchNamePattern");
+        text.Should().ContainAny("IX_Summoners_SearchNamePattern", "IX_Summoners_SearchCandidates");
         text.Should().Contain("~>=~", "the LIKE prefix must become an index range, not a filter over the region");
+
+        await using var index = new NpgsqlCommand("""
+            SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indisvalid AND indisready
+              AND indexrelid = '"IX_Summoners_SearchCandidates"'::regclass
+            """, connection);
+        ((string?)await index.ExecuteScalarAsync()).Should().Contain("\"GameNameNormalized\" text_pattern_ops")
+            .And.Contain("""INCLUDE ("GameName", "TagLine", "TagLineNormalized", "ProfileIconId")""");
     }
 
     [Fact]
@@ -79,15 +87,22 @@ public sealed class SummonerSearchIndexTests(PostgresIntegrationFixture fixture)
             AddPlayedSummoner(db, $"Kr{suffix}", "NA1", "NA1"); // shorter than the prefix
             AddPlayedSummoner(db, $"Kro{suffix}", "EUW", "EUW1"); // other region
             db.Summoners.Add(NewSummoner($"Kro{suffix}zz", "NA1", "NA1")); // never played: excluded
+            db.Summoners.Add(NewSummoner($"Kro{suffix}", "AAA", "NA1")); // sorts first but has no matches
             await db.SaveChangesAsync();
         }
 
-        await using var context = CreateContext();
+        var commands = new List<string>();
+        await using var context = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString).LogTo(commands.Add, [RelationalEventId.CommandExecuted]).Options);
         var repository = new SummonerRepository(context, new RankRepository(context));
 
         var results = await repository.SearchByPrefixAsync("NA1", $"kro{suffix}", null, 8);
 
         results.Select(x => x.GameName).Should().Equal($"Kro{suffix}", $"Kro{suffix}x");
+        commands.Should().ContainSingle().Which.Should().Match("*ORDER BY*OFFSET*EXISTS*LIMIT*");
+        (await repository.SearchByPrefixAsync("NA1", $"kro{suffix}", null, 1)).Single().TagLine.Should().Be("NA1");
+        (await repository.SearchByPrefixAsync("NA1", $"kro{suffix}_", null, 8)).Should().BeEmpty();
+        (await repository.SearchByPrefixAsync("NA1", $"kro{suffix}", "%", 8)).Should().BeEmpty();
         (await repository.SearchByPrefixAsync("NA1", $"kro{suffix}", "eu", 8))
             .Select(x => x.GameName).Should().Equal($"Kro{suffix}x");
     }

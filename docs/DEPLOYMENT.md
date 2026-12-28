@@ -127,6 +127,10 @@ covering index and temporary sort files. Monitor `pg_stat_progress_create_index`
 then verify `pg_index.indisvalid` and `indisready` before promotion. If interrupted, inspect the
 index state before retrying. Application rollback keeps the index and table settings.
 
+`CoverSummonerSearchCandidates` adds the concurrent partial index `IX_Summoners_SearchCandidates`
+with `text_pattern_ops` for literal name prefixes. Verify the index is valid and ready, then exercise
+the public search probe with `region=NA1&q=Kr&limit=1`. The previous name index remains available.
+
 ### Adopting the analytical store
 
 CT104 runs ClickHouse as part of the signed Transcendence stack. The release controller starts the digest-pinned service on the existing private Docker network and allocates a local named volume. Its 2 CPU and 2 GiB limits apply independently of PostgreSQL. The WebAPI uses a read-only account. The worker publisher has table-level data privileges in the research database and read access to partition inventory.

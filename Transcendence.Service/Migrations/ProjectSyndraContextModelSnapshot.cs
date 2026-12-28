@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261228042526_CoverChampionAnalyticsFacts";
+    public override string LastMigrationId => "20261228050308_CoverSummonerSearchCandidates";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -817,6 +817,14 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.HasIndex("PlatformRegion", "GameName", "TagLine")
                     .HasDatabaseName("IX_Summoners_LegacyRiotId")
                     .HasFilter("\"GameNameNormalized\" IS NULL");
+
+                var index = b.HasIndex("PlatformRegion", "GameNameNormalized", "Id")
+                    .HasDatabaseName("IX_Summoners_SearchCandidates")
+                    .HasFilter("\"GameNameNormalized\" IS NOT NULL AND \"TagLineNormalized\" IS NOT NULL AND \"GameName\" IS NOT NULL AND \"TagLine\" IS NOT NULL")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "GameName", "TagLine", "TagLineNormalized", "ProfileIconId" });
+                NpgsqlIndexBuilderExtensions.HasOperators(index, new[] { null, "text_pattern_ops", null });
 
                 b.HasIndex("PlatformRegion", "GameNameNormalized", "TagLineNormalized")
                     .HasDatabaseName("IX_Summoners_SearchPrefix")

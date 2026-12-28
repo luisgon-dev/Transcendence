@@ -329,6 +329,18 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             .HasDatabaseName("IX_Summoners_SearchNamePattern")
             .HasFilter("\"GameNameNormalized\" IS NOT NULL AND \"TagLineNormalized\" IS NOT NULL");
 
+        // Sort broad prefixes without visiting the player heap for every candidate.
+        modelBuilder.Entity<Summoner>()
+            .HasIndex(s => new { s.PlatformRegion, s.GameNameNormalized, s.Id })
+            .HasDatabaseName("IX_Summoners_SearchCandidates")
+            .HasFilter("\"GameNameNormalized\" IS NOT NULL AND \"TagLineNormalized\" IS NOT NULL AND \"GameName\" IS NOT NULL AND \"TagLine\" IS NOT NULL")
+            .HasAnnotation("Npgsql:IndexOperators", new string?[] { null, "text_pattern_ops", null })
+            .HasAnnotation("Npgsql:IndexInclude", new[]
+            {
+                nameof(Summoner.GameName), nameof(Summoner.TagLine), nameof(Summoner.TagLineNormalized), nameof(Summoner.ProfileIconId)
+            })
+            .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
         // The Riot ID lookup's fallbacks for legacy rows written before the normalized keys existed
         // (~235K of 4.75M on 2026-09-27). Without these, every lookup that missed the normalized path
         // -- any summoner not stored yet -- walked the region's (PlatformRegion, UpdatedAt) index

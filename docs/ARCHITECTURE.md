@@ -179,7 +179,9 @@ component renders read existing credentials and leave renewal to a writable requ
 - `RiotSummonerId` and `AccountId` are non-canonical refresh artifacts. They must not be required for search, profile lookup, favorites, live-game resolution, or analytics joins.
 
 Current app usage follows that policy:
-- LoL search/autosuggest uses stored normalized Riot ID fields plus match participation presence.
+- LoL search/autosuggest sorts literal Riot ID prefixes using stored normalized fields and a covering
+  index. It checks participation in that order and stops once the requested number of eligible players
+  is found. Players with no visible matches never consume a result slot.
 - LoL profile GET resolves by Riot ID first, then uses the local summoner GUID for stats and matches.
 - Coaching pages and post-game reviews resolve that same GUID through the identity endpoint.
   They skip rank, teammate, mastery and season queries used only by the full profile.

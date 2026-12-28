@@ -21,8 +21,7 @@ public sealed class ChampionScopedSectionService(
     IOptions<MatchArchiveOptions> archive,
     IOptions<WorkerJobScheduleOptions> schedule,
     ILogger<ChampionScopedSectionService> logger,
-    TimeProvider? timeProvider = null,
-    IOptions<PrecomputedAnalyticsOptions>? precomputed = null)
+    TimeProvider? timeProvider = null)
 {
     internal const string BuildDemand = "profile-build-demand-v1";
     internal const string BuildOutput = "profile-build-result-v1";
@@ -41,7 +40,6 @@ public sealed class ChampionScopedSectionService(
 
     private const int BatchSize = 4;
     private const int CommandTimeoutSeconds = 5;
-    private readonly int largeLimit = (precomputed?.Value ?? new PrecomputedAnalyticsOptions()).LargePairLimit;
     private static readonly TimeSpan AttemptBudget = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan AdmissionBudget = TimeSpan.FromMilliseconds(400);
 
@@ -306,11 +304,11 @@ public sealed class ChampionScopedSectionService(
                     .ExecuteDeleteAsync(attempt.Token);
                 return;
             }
-            // A capped rank result can still scan the entire role before the rank filter.
+            // Even small global roles can exhaust the request budget looking up cold items and runes.
             if (scope != null && row.Feature == BuildDemand && schedule.Value.EnableRefreshChampionBuildSnapshots &&
                 ChampionBuildComputeService.SnapshotRank(scope) != null &&
                 await db.Set<ChampionBuildRefreshScope>().AnyAsync(s => s.Patch == scope.Patch &&
-                    s.ChampionId == scope.ChampionId && s.Role == scope.Role && s.EligibleGames > largeLimit &&
+                    s.ChampionId == scope.ChampionId && s.Role == scope.Role && s.EligibleGames >= PrecomputedAnalyticsRefresher.MinBuildGames &&
                     s.CompletedAtUtc == null && db.Patches.Any(p => p.Version == s.Patch && p.IsActive), attempt.Token))
             {
                 await FinishAsync(row, state with { NextAttemptAtUtc = Now.AddMinutes(5) }, null, computedAt, ct);

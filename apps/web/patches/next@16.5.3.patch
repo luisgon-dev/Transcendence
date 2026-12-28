@@ -1,8 +1,8 @@
 diff --git a/dist/server/image-optimizer.js b/dist/server/image-optimizer.js
-index 64a567edb27010733751ce087d7d43b64ad24c7f..1cb47bf2094ed955c4ffb24040984ea50ae1c2ed 100644
+index 40b68102bebbf914d14e599ba8e1aa8cbf0b51db..c2b5909ff072d6df3363414e24dfa586dc67bdd9 100644
 --- a/dist/server/image-optimizer.js
 +++ b/dist/server/image-optimizer.js
-@@ -124,11 +124,12 @@ async function initCacheEntries(cacheDir) {
+@@ -130,11 +130,12 @@ async function initCacheEntries(cacheDir) {
      const entries = [];
      for (const cacheKey of cacheKeys){
          try {
@@ -18,7 +18,7 @@ index 64a567edb27010733751ce087d7d43b64ad24c7f..1cb47bf2094ed955c4ffb24040984ea5
              });
          } catch  {
          // Skip entries that can't be read from disk
-@@ -156,15 +157,19 @@ async function writeToCacheDir(cacheDir, cacheKey, extension, maxAge, expireAt,
+@@ -236,15 +237,19 @@ async function writeToCacheDir(cacheDir, cacheKey, extension, maxAge, expireAt,
      });
      await _fs.promises.writeFile(filename, buffer);
  }
@@ -40,7 +40,7 @@ index 64a567edb27010733751ce087d7d43b64ad24c7f..1cb47bf2094ed955c4ffb24040984ea5
      const buffer = await _fs.promises.readFile(/* turbopackIgnore: true */ filePath);
      if (buffer.byteLength === 0) {
          throw new Error(`Invariant: image cache entry "${cacheKey}" is empty`);
-@@ -391,8 +396,8 @@ class ImageOptimizerCache {
+@@ -416,8 +421,8 @@ class ImageOptimizerCache {
          try {
              const now = Date.now();
              const { maxAge, expireAt, etag, upstreamEtag, buffer, extension } = await readFromCacheDir(this.cacheDir, cacheKey);
@@ -51,7 +51,7 @@ index 64a567edb27010733751ce087d7d43b64ad24c7f..1cb47bf2094ed955c4ffb24040984ea5
              lru == null ? void 0 : lru.get(cacheKey);
              return {
                  value: {
-@@ -450,8 +455,10 @@ class ImageOptimizerCache {
+@@ -475,8 +480,10 @@ class ImageOptimizerCache {
          // Fall back to filesystem cache
          const expireAt = Math.max(revalidate, this.nextConfig.images.minimumCacheTTL) * 1000 + Date.now();
          try {
@@ -65,7 +65,7 @@ index 64a567edb27010733751ce087d7d43b64ad24c7f..1cb47bf2094ed955c4ffb24040984ea5
                  throw new Error(`image of size ${value.buffer.byteLength} could not be tracked by lru cache`);
              }
 diff --git a/dist/server/lib/disk-lru-cache.external.js b/dist/server/lib/disk-lru-cache.external.js
-index b2cce64c2d1cece24fcf33ddf95d03ec9ccbb209..1b99068a840c5d503233e6e2bc1603f980dfadb3 100644
+index b2cce64c2d1cece24fcf33ddf95d03ec9ccbb209..57f36959eb541cb79c95a8116267e3ded5385e6d 100644
 --- a/dist/server/lib/disk-lru-cache.external.js
 +++ b/dist/server/lib/disk-lru-cache.external.js
 @@ -24,12 +24,13 @@ const _fs = require("fs");
@@ -88,7 +88,7 @@ index b2cce64c2d1cece24fcf33ddf95d03ec9ccbb209..1b99068a840c5d503233e6e2bc1603f9
              let maxSize = maxDiskSize;
              if (typeof maxSize === 'undefined') {
                  // Ensure cacheDir exists before checking disk space
-@@ -45,19 +46,20 @@ async function getOrInitDiskLRU(cacheDir, maxDiskSize, readEntries, evictEntry)
+@@ -45,17 +46,18 @@ async function getOrInitDiskLRU(cacheDir, maxDiskSize, readEntries, evictEntry)
              for (const entry of entries){
                  // Skip entries with a non-positive size: `LRUCache.set()` rejects
                  // sizes <= 0, so a single such entry (e.g. a 0-byte or corrupt cache
@@ -113,5 +113,3 @@ index b2cce64c2d1cece24fcf33ddf95d03ec9ccbb209..1b99068a840c5d503233e6e2bc1603f9
 -    _diskLRUPromise = null;
 +    _diskLRUState = null;
  }
-
- //# sourceMappingURL=disk-lru-cache.external.js.map

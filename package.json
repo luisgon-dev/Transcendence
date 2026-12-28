@@ -18,7 +18,7 @@
       "unrs-resolver"
     ],
     "patchedDependencies": {
-      "next@16.4.6": "apps/web/patches/next@16.4.6.patch"
+      "next@16.5.3": "apps/web/patches/next@16.5.3.patch"
     }
   },
   "scripts": {

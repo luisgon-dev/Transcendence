@@ -1,7 +1,7 @@
 # Recent-match loadout validation
 
-The current revision builds on main at `784cc2a9`. The earlier measurements below used
-`f99a1cc5` before the subsequent analytics and search migrations.
+The current read and write measurements use the revision based on main at `784cc2a9`.
+The initial implementation was measured on `f99a1cc5` before the analytics and search migrations.
 
 ## What changed
 
@@ -43,6 +43,17 @@ it back. Record elapsed SaveChanges time, WAL deltas and participant tuple updat
 the order of the three writers and take nine samples per case after one warmup. The test
 asserts zero extra parent updates on ingestion. Repair tests verify one update per existing
 parent per transaction, including legacy delete and reinsert.
+
+| Linux Release, PostgreSQL 18 | Median per ten matches | Median WAL bytes |
+|---|---:|---:|
+| Old model, triggers disabled | 173.40 ms | 701,312 |
+| Old model, triggers enabled | 190.55 ms | 711,792 |
+| New model, triggers enabled | 181.31 ms | 720,576 |
+
+The new writer added 7.91 ms per ten-match batch (4.6%) relative to the baseline
+in this run. The old writer added 9.9% during overlap. All 30 batches, including
+warmups, had zero extra participant updates. The initial experiment ran under different
+conditions. Repeat under representative staging traffic before host adoption.
 
 ## Regression coverage
 

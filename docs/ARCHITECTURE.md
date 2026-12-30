@@ -639,6 +639,10 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
 - Regional leaderboard refreshes fetch the requested number of ranked rows first. When legacy
   queue aliases duplicate a player on a full page, the query expands to three times the limit
   and takes the highest ranked row for each player.
+- Champion leaderboards group qualifying games by player before looking up Riot IDs. A single
+  PostgreSQL query carries the matching game IDs through the candidate limit, then reads kills,
+  deaths and assists only for those candidates using the unique match and player key. Queue,
+  season, region and lane filters apply to the same set of games for every statistic.
 
 ### Public Dataset Stats
 

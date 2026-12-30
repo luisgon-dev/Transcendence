@@ -60,10 +60,10 @@ public class LiveGamePollingJob(
             }
 
             var requiredMatches = Math.Max(1, analyticsIngestionOptions.Value.MinimumSuccessfulMatchesForCurrentPatch);
-            var successfulMatchesForPatch = await db.Matches
+            var successfulMatches = db.Matches
                 .AsNoTracking()
-                .Where(m => m.Status == FetchStatus.Success && m.Patch == currentPatch)
-                .CountAsync(ct);
+                .Where(m => m.Status == FetchStatus.Success && m.Patch == currentPatch);
+            var successfulMatchesForPatch = await successfulMatches.Take(requiredMatches).CountAsync(ct);
 
             if (successfulMatchesForPatch < requiredMatches)
             {
@@ -75,12 +75,10 @@ public class LiveGamePollingJob(
                 return;
             }
 
-            var hasRoleDataForAnalytics = await db.MatchParticipants
-                .AsNoTracking()
-                .AnyAsync(mp => mp.Match.Status == FetchStatus.Success
-                                && mp.Match.Patch == currentPatch
-                                && mp.TeamPosition != null
-                                && !string.IsNullOrWhiteSpace(mp.TeamPosition), ct);
+            // Keep the lookup correlated so PostgreSQL probes participants by match instead of scanning old patches.
+            var hasRoleDataForAnalytics = await successfulMatches.AnyAsync(m => m.Participants
+                .Where(mp => !string.IsNullOrWhiteSpace(mp.TeamPosition))
+                .Select(_ => true).FirstOrDefault(), ct);
 
             if (!hasRoleDataForAnalytics)
             {

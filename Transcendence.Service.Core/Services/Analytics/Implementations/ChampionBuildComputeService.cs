@@ -125,15 +125,16 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
     }
 
     internal async Task<ChampionBuildsResponse> AggregateCheckpointAsync(int championId, string role, string patch, string rank,
-        IReadOnlyList<ChampionBuildInput> inputs, CancellationToken ct)
+        IReadOnlyList<ChampionBuildInput> inputs, CancellationToken ct, bool sample = false)
     {
         var minimum = await AnalyticsSampleThreshold.ResolveAsync(_context, _options, patch, ct);
         var tiers = RankTierCatalog.ResolveScopeTiers(rank);
         var selected = inputs.Where(p => tiers == null || p.RankTiers.Any(tiers.Contains)).OrderBy(p => p.Participant.Id).ToList();
-        var published = _partition == null ? null : await _partition.ReadAsync(championId, role, patch, QueueCatalog.QueueFamilyRankedSoloDuo, null, tiers, ct);
-        return await AggregateAsync(championId, role, patch, AnalyticsScopeMath.ParseRankTierScope(rank).CacheToken,
+        var published = sample || _partition == null ? null : await _partition.ReadAsync(championId, role, patch, QueueCatalog.QueueFamilyRankedSoloDuo, null, tiers, ct);
+        var result = await AggregateAsync(championId, role, patch, AnalyticsScopeMath.ParseRankTierScope(rank).CacheToken,
             AnalyticsRegionCatalog.GlobalRegionCode, QueueCatalog.QueueFamilyRankedSoloDuo, minimum,
             published ?? selected.Select(p => p.Participant).ToList(), selected.Select(p => p.Timeline).ToList(), ct);
+        return sample ? result with { SampledGames = selected.Count } : result;
     }
 
     private async Task<ChampionBuildsResponse> AggregateAsync(int championId, string effectiveRole, string patch, string rankToken,
@@ -300,10 +301,13 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         )).ToList();
 
         var sections = timelines == null
-            ? await new ChampionBuildPathBuilder(_context).ComputeBuildPathSectionsAsync(matchData, _readBudget, ct)
+            ? await new ChampionBuildPathBuilder(_context).ComputeBuildPathSectionsAsync(championId, matchData, _readBudget, ct)
             : timelines.Any(t => t.Purchases.Count > 0 || t.SkillFirstThree != null || t.SkillMaxOrder != null)
                 ? ChampionBuildPathBuilder.BuildBuildPathSections(timelines) : ChampionBuildPathBuilder.BuildPathSections.Empty;
 
+        var (openings, openingGames) = normalizedQueue == QueueCatalog.QueueFamilyRankedSoloDuo
+            ? await new ChampionBuildPathBuilder(_context).ReadOpeningsAsync(matchData, patch, metadataBudget, ct)
+            : (null, 0);
         return new ChampionBuildsResponse(
             championId,
             effectiveRole,
@@ -314,11 +318,12 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             builds,
             SummonerSpells: sections.SummonerSpells,
             SkillOrder: sections.SkillOrder,
-            StartingItems: sections.StartingItems,
+            StartingItems: openings ?? sections.StartingItems,
             Boots: sections.Boots,
             CoreBuildPath: sections.CoreBuildPath,
             SituationalSlots: sections.SituationalSlots,
-            QueueFamily: normalizedQueue
+            QueueFamily: normalizedQueue,
+            OpeningGames: openingGames
         );
     }
 
@@ -346,14 +351,18 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         return snapshot?.Data ?? await ComputeBuildsAsync(championId, role, rankTier, region, scope.QueueFamily, patch, ct);
     }
 
+    internal static string? SnapshotRank(ChampionSectionScope scope)
+    {
+        var scopeToken = AnalyticsScopeMath.ScopeTokenOf(AnalyticsScopeMath.ParseRankTierScope(scope.RankTier));
+        return scope.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo &&
+               AnalyticsRegionCatalog.NormalizeToFilter(scope.Region) == null &&
+               scopeToken is RankTierCatalog.EmeraldPlusScope or RankTierCatalog.AllScope ? scopeToken : null;
+    }
+
     public async Task<ChampionScopedSection<ChampionBuildsResponse>?> ReadBuildsSnapshotAsync(
         ChampionSectionScope scope, CancellationToken ct)
     {
-        var scopeToken = AnalyticsScopeMath.ScopeTokenOf(AnalyticsScopeMath.ParseRankTierScope(scope.RankTier));
-        if (scope.QueueFamily != QueueCatalog.QueueFamilyRankedSoloDuo ||
-            AnalyticsRegionCatalog.NormalizeToFilter(scope.Region) != null ||
-            scopeToken is not (RankTierCatalog.EmeraldPlusScope or RankTierCatalog.AllScope))
-            return null;
+        if (SnapshotRank(scope) is not { } scopeToken) return null;
 
         var snapshot = await _context.ChampionBuildSnapshots.AsNoTracking()
             .Where(x => x.Patch == scope.Patch && x.ChampionId == scope.ChampionId &&

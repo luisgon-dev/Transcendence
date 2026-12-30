@@ -183,13 +183,46 @@ public sealed class LoadoutRevisionPostgresTests(PostgresIntegrationFixture fixt
     }
 
     [Fact]
+    public async Task RepeatedInserts_DoNotSkipRevisionAfterSavepointRollbackOrNextTransaction()
+    {
+        var id = (await SeedAsync(1))[0].Id;
+        await using var db = Db();
+        await db.MatchParticipantItems.Where(i => i.MatchParticipantId == id).ExecuteDeleteAsync();
+        var original = await Revision(id);
+        await db.Database.OpenConnectionAsync();
+
+        Task Insert(int slot) => db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "MatchParticipantItems" ("MatchParticipantId", "SlotIndex", "ItemId", "PatchVersion")
+            VALUES ({id}, {slot}, 101, '88.1')
+            """);
+
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            await tx.CreateSavepointAsync("before_insert");
+            await Insert(0);
+            await tx.RollbackToSavepointAsync("before_insert");
+            await Insert(0);
+            await Insert(1);
+            await tx.CommitAsync();
+        }
+        var first = await Revision(id);
+        Assert.NotEqual(original, first);
+        await Insert(2);
+        Assert.NotEqual(first, await Revision(id));
+    }
+
+    [Fact]
     public async Task NewIngestion_AddsNoParentUpdates_AndRepairsTouchOncePerTransaction()
     {
-        foreach (var mode in new[] { "baseline-old-model-no-triggers", "old-model-with-triggers", "new-model-with-triggers" })
+        // Rotate which writer runs first to avoid attributing warmup or host load to one mode.
+        string[] modes = ["baseline-old-model-no-triggers", "old-model-with-triggers", "new-model-with-triggers"];
+        const int measured = 9;
+        var samples = modes.ToDictionary(mode => mode, _ => new List<(double Milliseconds, long Wal)>());
+        for (var iteration = 0; iteration <= measured; iteration++)
         {
-            var samples = new List<double>(); var wal = new List<long>();
-            for (var iteration = 0; iteration < 4; iteration++)
+            for (var i = 0; i < modes.Length; i++)
             {
+                var mode = modes[(iteration + i) % modes.Length];
                 var recorder = new WriteRecorder();
                 await using var db = mode.StartsWith("new") ? Db(recorder) : Old(recorder);
                 await using var tx = await db.Database.BeginTransactionAsync();
@@ -207,7 +240,7 @@ public sealed class LoadoutRevisionPostgresTests(PostgresIntegrationFixture fixt
                 output.WriteLine($"{mode} iteration={iteration}: updates_before={updatesBefore}, update_delta={parentDelta}");
                 parentDelta.Should().Be(0, "the insert trigger stamps parents before children, without redundant UPDATEs");
                 var bytes = await db.Database.SqlQuery<long>($"SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),CAST({startLsn} AS pg_lsn))::bigint AS \"Value\"").SingleAsync();
-                if (iteration > 0) { samples.Add(clock.Elapsed.TotalMilliseconds); wal.Add(bytes); }
+                if (iteration > 0) samples[mode].Add((clock.Elapsed.TotalMilliseconds, bytes));
                 if (iteration == 1)
                 {
                     var sql = string.Join("\n", recorder.Commands);
@@ -216,7 +249,12 @@ public sealed class LoadoutRevisionPostgresTests(PostgresIntegrationFixture fixt
                 }
                 await tx.RollbackAsync();
             }
-            output.WriteLine($"{mode}: SaveChanges median_ms={samples.Order().ElementAt(1):F2}; WAL median_bytes={wal.Order().ElementAt(1)}; 3 measured batches after warmup; PostgreSQL buffers not flushed.");
+        }
+        foreach (var (mode, timings) in samples)
+        {
+            var medianTime = timings.Select(t => t.Milliseconds).Order().ElementAt(measured / 2);
+            var medianWal = timings.Select(t => t.Wal).Order().ElementAt(measured / 2);
+            output.WriteLine($"{mode}: SaveChanges median_ms={medianTime:F2}; WAL median_bytes={medianWal}; {measured} measured batches after warmup; PostgreSQL buffers not flushed.");
         }
     }
 
@@ -247,7 +285,7 @@ public sealed class LoadoutRevisionPostgresTests(PostgresIntegrationFixture fixt
         await container.StartAsync();
         var options = new DbContextOptionsBuilder<TranscendenceContext>().UseNpgsql(container.GetConnectionString(), pg => pg.MigrationsAssembly("Transcendence.Service")).Options;
         await using (var db = new TranscendenceContext(options))
-            await db.GetService<IMigrator>().MigrateAsync("20261207215032_RevisionedBuildLabFacts");
+            await db.GetService<IMigrator>().MigrateAsync("20261228050308_CoverSummonerSearchCandidates");
         Guid id;
         await using (var old = new LegacyLoadoutWriterContext(options))
         {

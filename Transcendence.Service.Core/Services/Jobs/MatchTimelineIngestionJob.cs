@@ -98,7 +98,7 @@ public class MatchTimelineIngestionJob(
             return null;
         }
 
-        if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
+        if (match.Status != FetchStatus.Success || await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
             return null;
 
         // Race-safe get-or-create. The ingestion and backfill paths can target the same match
@@ -488,7 +488,8 @@ public class MatchTimelineIngestionJob(
 
         var skillSequences = events.Count == 0
             ? []
-            : TimelineBuildParser.BuildSkillSequences(events);
+            : TimelineBuildParser.BuildSkillSequences(events, match.Participants.Where(p => p.ParticipantId > 0)
+                .ToDictionary(p => p.ParticipantId, p => p.ChampionId));
         var lifecycleEvents = events.Count == 0 || !buildLabEnabled
             ? []
             : TimelineBuildParser.BuildItemLifecycle(

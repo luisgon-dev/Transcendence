@@ -71,6 +71,22 @@ public class SummonersController(
         return Ok(response);
     }
 
+    /// <summary>Resolve a stored Riot ID without assembling the summoner profile or starting a refresh.</summary>
+    [HttpGet("{region}/{name}/{tag}/identity")]
+    [EnableRateLimiting("expensive-read")]
+    [ProducesResponseType(typeof(Guid), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetIdentity([FromRoute] string region, [FromRoute] string name,
+        [FromRoute] string tag, CancellationToken ct)
+    {
+        if (!PlatformRouteParser.TryParse(region, out var platform))
+            return BadRequest($"Unsupported region '{region}'. Use a platform like NA1, EUW1, EUN1, KR, etc.");
+
+        var id = await summonerProfileService.ResolveIdAsync(platform.ToString(), name, tag, ct);
+        return id.HasValue ? Ok(id.Value) : NotFound();
+    }
+
     /// <summary>
     ///     Get summoner information by Riot ID (gameName and tagLine) and platform region (e.g., NA1, EUW1).
     ///     This endpoint reads from the database only and always returns a typed lookup state. A missing state requires an

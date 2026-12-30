@@ -35,16 +35,21 @@ public sealed class RefreshChampionMatchupsJob(
         }
 
         var stopwatch = Stopwatch.StartNew();
+        var active = db.ChampionMatchupSnapshots.AsNoTracking()
+            .Where(row => row.Patch == patch && row.IsActive).Select(row => (Guid?)row.Id);
+        var previous = await active.SingleOrDefaultAsync(ct);
+        var invalidate = true;
         int rows;
         try
         {
             rows = await refresher.RefreshMatchupsAsync(patch, ct);
+            invalidate = previous != await active.SingleOrDefaultAsync(ct);
         }
         finally
         {
-            await analyticsService.InvalidateAnalyticsCacheForPatchAsync(
-                patch,
-                CancellationToken.None);
+            // A deferred page changes no public data. A failure may have occurred after promotion.
+            if (invalidate)
+                await analyticsService.InvalidateAnalyticsCacheForPatchAsync(patch, CancellationToken.None);
         }
 
         logger.LogInformation(

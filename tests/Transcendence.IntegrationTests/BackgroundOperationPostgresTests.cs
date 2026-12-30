@@ -1,4 +1,5 @@
 using System.Net;
+using Npgsql;
 using System.Net.Http.Headers;
 using FluentAssertions;
 using Hangfire;
@@ -24,6 +25,119 @@ namespace Transcendence.IntegrationTests;
 public sealed class BackgroundOperationPostgresTests(PostgresIntegrationFixture fixture)
 {
     private static readonly OperationResource Resource = new("NA1", "Operation Player", "NA1");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Obsolete_live_checks_end_before_dispatch_or_Riot_but_history_is_preserved(bool dispatched)
+    {
+        var tracked = await CreateAsync();
+        var storage = Storage();
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = Db(scope);
+        var dispatcher = new BackgroundOperationDispatcher(db, new BackgroundJobClient(storage));
+        var tracker = scope.ServiceProvider.GetRequiredService<IBackgroundOperationTracker>();
+        if (dispatched) await dispatcher.DispatchAsync(tracked.ExecutionId);
+        var history = await tracker.CreateAsync(OperationKinds.FullHistory, Guid.NewGuid().ToString(), Resource,
+            Guid.NewGuid(), owner, new(null, null, null, Guid.NewGuid()));
+        await db.BackgroundOperations.Where(x => x.Id == tracked.ExecutionId || x.Id == history.ExecutionId)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.QueuedAtUtc, DateTime.UtcNow.AddDays(-2)));
+        if (!dispatched) await dispatcher.DispatchAsync(tracked.ExecutionId);
+        (await tracker.StartAsync(tracked.ExecutionId)).Should().BeFalse();
+        (await StatusAsync(tracked)).ErrorCode.Should().Be("probe_expired");
+        (await tracker.StartAsync(history.ExecutionId)).Should().BeTrue();
+        storage.GetMonitoringApi().Queues().Sum(x => x.Length).Should().Be(dispatched ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task Live_queue_cleanup_closes_only_owned_unclaimed_stale_probes_and_is_idempotent()
+    {
+        var schema = $"operations_{Guid.NewGuid():N}"[..28];
+        var storage = Storage(schema);
+        var client = new BackgroundJobClient(storage);
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = Db(scope);
+        var dispatcher = new BackgroundOperationDispatcher(db, client);
+        var tracker = scope.ServiceProvider.GetRequiredService<IBackgroundOperationTracker>();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        async Task Execute(string statement)
+        {
+            await using var command = new NpgsqlCommand(statement, connection);
+            await command.ExecuteNonQueryAsync();
+        }
+        var jobs = new List<(TrackedOperation Op, long Id)>();
+        foreach (var scenario in new[] { "old", "claimed", "fresh", "running", "replaced", "retried", "profile", "locked" })
+        {
+            var op = scenario == "profile"
+                ? await tracker.CreateAsync(OperationKinds.SummonerRefresh, Guid.NewGuid().ToString(), Resource,
+                    Guid.NewGuid(), owner, new("owned", null, null))
+                : await CreateAsync();
+            await dispatcher.DispatchAsync(op.ExecutionId);
+            var id = long.Parse((await db.BackgroundOperations.AsNoTracking().SingleAsync(x => x.Id == op.ExecutionId)).HangfireJobId!);
+            jobs.Add((op, id));
+            if (scenario == "fresh") continue;
+            await Execute($"UPDATE {schema}.job SET createdat=now()-interval '1 day' WHERE id={id}");
+            await db.BackgroundOperations.Where(x => x.Id == op.ExecutionId)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.QueuedAtUtc, DateTime.UtcNow.AddDays(-1)));
+            if (scenario == "claimed") await Execute($"UPDATE {schema}.jobqueue SET fetchedat=now() WHERE jobid={id}");
+            if (scenario == "running") await db.BackgroundOperations.Where(x => x.Id == op.ExecutionId)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, OperationStatuses.Running));
+            if (scenario == "replaced") await db.BackgroundOperations.Where(x => x.Id == op.ExecutionId)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.HangfireJobId, "other"));
+            if (scenario == "retried") await Execute($"INSERT INTO {schema}.state(jobid,name,createdat) VALUES ({id},'Processing',now())");
+        }
+        using var store = storage.GetConnection();
+        var duplicate = client.Create(store.GetJobData(jobs[0].Id.ToString()).Job, new EnqueuedState(HangfireQueues.RefreshHigh));
+        await Execute($"UPDATE {schema}.job SET createdat=now()-interval '1 day' WHERE id={long.Parse(duplicate)}");
+        await using var guard = new NpgsqlConnection(fixture.ConnectionString);
+        await guard.OpenAsync();
+        await using var guardTx = await guard.BeginTransactionAsync();
+        await using var guardCommand = new NpgsqlCommand($"SELECT id FROM {schema}.jobqueue WHERE jobid={jobs[^1].Id} FOR UPDATE", guard);
+        await guardCommand.ExecuteScalarAsync();
+        var sql = File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "../../../../../scripts/ops/retire-stale-probes.sql"))
+            .Replace("hangfire.", schema + ".").Replace(":after_id", "0").Replace(":through_id", "999999999")
+            .Replace(":page_size", "100");
+        foreach (var expected in new[] { 1, 1, 0 })
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            await using var reader = await command.ExecuteReaderAsync();
+            (await reader.ReadAsync()).Should().BeTrue();
+            for (var field = 2; field < 6; field++) reader.GetInt64(field).Should().Be(expected);
+        }
+        store.GetJobData(duplicate).State.Should().Be("Deleted");
+        store.GetJobData(jobs[0].Id.ToString()).State.Should().Be("Deleted");
+        (await StatusAsync(jobs[0].Op)).ErrorCode.Should().Be("probe_expired");
+        foreach (var job in jobs.Skip(1))
+        {
+            store.GetJobData(job.Id.ToString()).State.Should().Be("Enqueued");
+            (await StatusAsync(job.Op)).CompletedAtUtc.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task Live_queue_cleanup_outbox_respects_the_dispatch_lock_and_ignores_fresh_work()
+    {
+        var stale = await CreateAsync();
+        var busy = await CreateAsync();
+        var fresh = await CreateAsync();
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = Db(scope);
+        await db.BackgroundOperations.Where(x => x.Id == stale.ExecutionId || x.Id == busy.ExecutionId)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.QueuedAtUtc, DateTime.UtcNow.AddHours(-1)));
+        await using var guard = new NpgsqlConnection(fixture.ConnectionString);
+        await guard.OpenAsync();
+        await using var tx = await guard.BeginTransactionAsync();
+        await using var command = new NpgsqlCommand(
+            $"SELECT pg_advisory_xact_lock(hashtextextended('operation-dispatch:{busy.ExecutionId:N}', 0))", guard);
+        await command.ExecuteScalarAsync();
+        var sql = File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "../../../../../scripts/ops/expire-pending-probes.sql"))
+            .Replace(":page_size", "100");
+        await db.Database.ExecuteSqlRawAsync(sql);
+        (await StatusAsync(stale)).ErrorCode.Should().Be("probe_expired");
+        (await StatusAsync(busy)).Status.Should().Be("queued");
+        (await StatusAsync(fresh)).Status.Should().Be("queued");
+    }
 
     [Fact]
     public async Task Durable_dispatch_is_idempotent_across_concurrent_new_contexts()
@@ -285,9 +399,9 @@ public sealed class BackgroundOperationPostgresTests(PostgresIntegrationFixture 
         .AddDbContext<TranscendenceContext>(x => x.UseNpgsql(fixture.ConnectionString))
         .AddScoped<IBackgroundOperationTracker, BackgroundOperationTracker>()
         .AddBackgroundOperationWorker().BuildServiceProvider();
-    private PostgreSqlStorage Storage()
+    private PostgreSqlStorage Storage(string? schema = null)
     {
-        var options = new PostgreSqlStorageOptions { SchemaName = $"operations_{Guid.NewGuid():N}"[..28],
+        var options = new PostgreSqlStorageOptions { SchemaName = schema ?? $"operations_{Guid.NewGuid():N}"[..28],
             PrepareSchemaIfNecessary = true, QueuePollInterval = TimeSpan.FromMilliseconds(100) };
         return new(new NpgsqlConnectionFactory(fixture.ConnectionString, options), options);
     }

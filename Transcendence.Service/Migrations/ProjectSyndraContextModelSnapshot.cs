@@ -17,14 +17,15 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261207215032_RevisionedBuildLabFacts";
+    public override string LastMigrationId => "20261230212246_DatabaseOwnedLoadoutRevision";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
 #pragma warning disable 612, 618
         modelBuilder
-            .HasAnnotation("ProductVersion", "11.0.0")
-            .HasAnnotation("Relational:MaxIdentifierLength", 63);
+            .HasAnnotation("ProductVersion", "11.0.1")
+            .HasAnnotation("Relational:MaxIdentifierLength", 63)
+            .HasAnnotation("Transcendence:LoadoutRevisionProtocol", 1);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
@@ -817,6 +818,14 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.HasIndex("PlatformRegion", "GameName", "TagLine")
                     .HasDatabaseName("IX_Summoners_LegacyRiotId")
                     .HasFilter("\"GameNameNormalized\" IS NULL");
+
+                var index = b.HasIndex("PlatformRegion", "GameNameNormalized", "Id")
+                    .HasDatabaseName("IX_Summoners_SearchCandidates")
+                    .HasFilter("\"GameNameNormalized\" IS NOT NULL AND \"TagLineNormalized\" IS NOT NULL AND \"GameName\" IS NOT NULL AND \"TagLine\" IS NOT NULL")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "GameName", "TagLine", "TagLineNormalized", "ProfileIconId" });
+                NpgsqlIndexBuilderExtensions.HasOperators(index, new[] { null, "text_pattern_ops", null });
 
                 b.HasIndex("PlatformRegion", "GameNameNormalized", "TagLineNormalized")
                     .HasDatabaseName("IX_Summoners_SearchPrefix")
@@ -2320,7 +2329,19 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("Patch", "ChampionId", "UpdatedAtUtc");
 
+                var index = b.HasIndex("Patch", "ChampionId", "UpdatedAtUtc", "Id")
+                    .HasDatabaseName("IX_ChampionMatchupFacts_Aggregation")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "SummonerId", "Role", "OpponentChampionId", "Win", "HasTimeline", "GoldDiffAt15", "XpDiffAt15", "TimelineDerivedAtUtc" });
+
                 b.ToTable("ChampionMatchupFacts");
+
+                b
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_analyze_scale_factor", 0.01)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_scale_factor", 0)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_threshold", 25000)
+                    .HasAnnotation("Npgsql:StorageParameter:vacuum_max_eager_freeze_failure_rate", 0);
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionMatchupPendingStat", b =>
@@ -2789,6 +2810,12 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "SummonerId", "Win", "PartnerParticipantId", "PartnerChampionId", "PartnerRole" });
 
                 b.ToTable("ChampionSynergyFacts");
+
+                b
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_analyze_scale_factor", 0.01)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_scale_factor", 0)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_threshold", 25000)
+                    .HasAnnotation("Npgsql:StorageParameter:vacuum_max_eager_freeze_failure_rate", 0);
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionSynergySourceMatch", b =>
@@ -3455,6 +3482,12 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("SchemaVersion", "Patch", "PlatformRegion", "RankTier", "Role");
 
+                var index = b.HasIndex("SchemaVersion", "ChampionId", "Role", "Patch", "PlatformRegion", "RankTier", "RankProvenance")
+                    .HasDatabaseName("IX_ParticipantFacts_RollupVerification")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "Win", "GoldDiffAt15", "XpDiffAt15", "CsDiffAt15" });
+
                 b.ToTable("ParticipantFacts", "historical");
             });
 
@@ -3891,6 +3924,10 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.Property<int>("Kills")
                     .HasColumnType("integer");
 
+                b.Property<Guid?>("LoadoutRevision")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("uuid");
+
                 b.Property<int>("MagicDamageDealtToChampions")
                     .HasColumnType("integer");
 
@@ -3955,13 +3992,22 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.HasIndex("MatchId", "SummonerId")
                     .IsUnique();
 
+                var index = b.HasIndex("ChampionId", "TeamPosition", "MatchId")
+                    .HasDatabaseName("IX_MatchParticipants_BuildMembership")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "Id" });
+
                 b.HasIndex(new[] { "ChampionId" }, "IX_MatchParticipants_ChampionId_Covering");
 
                 b.HasIndex(new[] { "ChampionId", "TeamPosition" }, "IX_MatchParticipants_ChampionId_TeamPosition_Covering");
 
                 b.HasIndex(new[] { "MatchId" }, "IX_MatchParticipants_MatchId_Covering");
 
-                b.ToTable("MatchParticipants");
+                b.ToTable("MatchParticipants", t =>
+                    {
+                        t.HasTrigger("TR_MatchParticipants_LoadoutRevision_Insert");
+                    });
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Match.MatchParticipantItem", b =>

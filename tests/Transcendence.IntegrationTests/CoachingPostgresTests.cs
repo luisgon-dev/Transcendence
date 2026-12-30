@@ -279,7 +279,7 @@ public sealed class CoachingPostgresTests(PostgresIntegrationFixture fixture)
     }
 
     [Fact]
-    public async Task IncrementalAndBackfillRevalidateAfterSharedArchiveProjectionLock()
+    public async Task IncrementalAndBackfillDeferThenRevalidateAfterSharedArchiveProjectionLock()
     {
         var name = "coaching_concurrent_" + Guid.NewGuid().ToString("N")[..20];
         await using var admin = new NpgsqlConnection(fixture.ConnectionString);
@@ -323,35 +323,24 @@ public sealed class CoachingPostgresTests(PostgresIntegrationFixture fixture)
                 MaxMatchesPerRun = 100, IncrementalMaxMatchesPerRun = 100, IncrementalVisibilityLagSeconds = 0,
                 IncrementalMaxRunSeconds = 90, MaxRunSeconds = 90, BatchDelayMilliseconds = 0, MaxWalMegabytesPerRun = 1024 });
             CoachingFactMaterializer Worker(TranscendenceContext context) => new(context, settings, NullLogger<CoachingFactMaterializer>.Instance);
-            Task<CoachingRefreshResult> incrementalRun;
-            Task<CoachingRefreshResult> backfillRun;
-            var waitersObserved = false;
+            Task<CoachingRefreshResult[]> RunBothAsync() => Task.WhenAll(
+                Worker(incremental).RefreshAsync(AnalyticsProjectionMode.Incremental, ct),
+                Worker(backfill).RefreshAsync(AnalyticsProjectionMode.Backfill, ct));
             await using (await HistoricalProjectionLock.AcquireAsync(archive, HistoricalProjectionLock.Coaching, ct))
             {
                 await using var tx = await archive.Database.BeginTransactionAsync(ct);
                 await CoachingArchiveProjection.AccumulateAsync(archive, [source], roster, [], [],
                     new Dictionary<Guid, ResolvedRankObservation>(), ct);
                 await archive.SaveChangesAsync(ct);
-                incrementalRun = Worker(incremental).RefreshAsync(AnalyticsProjectionMode.Incremental, ct);
-                backfillRun = Worker(backfill).RefreshAsync(AnalyticsProjectionMode.Backfill, ct);
-                for (var attempt = 0; attempt < 150; attempt++)
+                var deferred = await RunBothAsync().WaitAsync(TimeSpan.FromSeconds(5), ct);
+                deferred.Should().AllSatisfy(result =>
                 {
-                    await using var waiters = new NpgsqlCommand("""
-                        SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-                            AND database = (SELECT oid FROM pg_database WHERE datname = @name)
-                        """, admin);
-                    waiters.Parameters.AddWithValue("name", name);
-                    if (Convert.ToInt64(await waiters.ExecuteScalarAsync(ct)) >= 2)
-                    {
-                        waitersObserved = true;
-                        break;
-                    }
-                    await Task.Delay(25, ct);
-                }
+                    result.StorageDeferred.Should().BeTrue();
+                    result.CommittedMatches.Should().Be(0);
+                });
                 await tx.CommitAsync(ct);
             }
-            var results = await Task.WhenAll(incrementalRun, backfillRun);
-            waitersObserved.Should().BeTrue();
+            var results = await RunBothAsync();
             results.Sum(result => result.CommittedMatches).Should().Be(11);
             results.Sum(result => result.FactRows).Should().Be(22);
             (await seed.Set<CoachingMatchMaterialization>().CountAsync(ct)).Should().Be(12);

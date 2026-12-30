@@ -83,6 +83,24 @@ public static class LoadoutRevisionSql
             BEFORE INSERT ON public."MatchParticipants"
             FOR EACH ROW EXECUTE FUNCTION public.trn_loadout_parent_insert();
 
+        -- EF inserts one item or rune per statement. Avoid materializing and sorting a
+        -- transition table for each one. The indexed predicate also handles COPY and
+        -- late inserts from legacy writers without rewriting a newly stamped parent.
+        CREATE FUNCTION public.trn_loadout_child_insert() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = pg_catalog AS $loadout$
+        DECLARE
+            token uuid := public.trn_loadout_transaction_revision();
+        BEGIN
+            UPDATE public."MatchParticipants" SET "LoadoutRevision" = token
+            WHERE "Id" = NEW."MatchParticipantId" AND "LoadoutRevision" IS DISTINCT FROM token;
+            -- EF groups consecutive slot inserts by participant. Remember only the last
+            -- checked parent, scoped to this transaction and rolled back with savepoints.
+            PERFORM set_config('trn.last_loadout_insert',
+                pg_current_xact_id()::text || ':' || NEW."MatchParticipantId"::text, true);
+            RETURN NULL;
+        END;
+        $loadout$;
+
         CREATE FUNCTION public.trn_loadout_reject_truncate() RETURNS trigger
         LANGUAGE plpgsql SET search_path = pg_catalog AS $loadout$
         BEGIN
@@ -103,10 +121,7 @@ public static class LoadoutRevisionSql
             token uuid;
             parent_id uuid;
         BEGIN
-            IF TG_OP = 'INSERT' THEN
-                SELECT array_agg(id ORDER BY id) INTO ids
-                FROM (SELECT DISTINCT "MatchParticipantId" AS id FROM new_loadout_rows) changed;
-            ELSIF TG_OP = 'DELETE' THEN
+            IF TG_OP = 'DELETE' THEN
                 SELECT array_agg(id ORDER BY id) INTO ids
                 FROM (SELECT DISTINCT "MatchParticipantId" AS id FROM old_loadout_rows) changed;
             ELSE
@@ -136,8 +151,11 @@ public static class LoadoutRevisionSql
         END;
         $loadout$;
         CREATE TRIGGER "TR_{{table}}_Loadout_Insert"
-            AFTER INSERT ON public."{{table}}" REFERENCING NEW TABLE AS new_loadout_rows
-            FOR EACH STATEMENT EXECUTE FUNCTION public."trn_{{table}}_loadout_changed"();
+            AFTER INSERT ON public."{{table}}"
+            FOR EACH ROW
+            WHEN (current_setting('trn.last_loadout_insert', true) IS DISTINCT FROM
+                (pg_current_xact_id()::text || ':' || NEW."MatchParticipantId"::text))
+            EXECUTE FUNCTION public.trn_loadout_child_insert();
         CREATE TRIGGER "TR_{{table}}_Loadout_Update"
             AFTER UPDATE ON public."{{table}}" REFERENCING OLD TABLE AS old_loadout_rows NEW TABLE AS new_loadout_rows
             FOR EACH STATEMENT EXECUTE FUNCTION public."trn_{{table}}_loadout_changed"();
@@ -159,6 +177,7 @@ public static class LoadoutRevisionSql
         """)) + """
         DROP TRIGGER "TR_MatchParticipants_LoadoutRevision_Insert" ON public."MatchParticipants";
         DROP FUNCTION public.trn_loadout_parent_insert();
+        DROP FUNCTION public.trn_loadout_child_insert();
         DROP FUNCTION public.trn_loadout_reject_truncate();
         DROP FUNCTION public.trn_loadout_transaction_revision();
         """;

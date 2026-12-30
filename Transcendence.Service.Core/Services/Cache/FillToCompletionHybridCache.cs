@@ -4,8 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Transcendence.Service.Core.Services.Cache;
 
 /// <summary>
-/// A <see cref="HybridCache"/> whose cache fills always run to completion, whatever the caller's
-/// cancellation token says.
+/// Waits for a cache fill to finish using its caller's scoped DbContext, even on cancellation.
 ///
 /// Every service here fills its entries with queries on the caller's scoped DbContext. HybridCache
 /// returns to a cancelled caller at once while the fill is still running on that context, so a client
@@ -16,7 +15,7 @@ namespace Transcendence.Service.Core.Services.Cache;
 /// Letting the fill finish means the context is never shared or disposed mid-query, and the work is
 /// not wasted: the result is cached, so the retry is instant. Removals keep their tokens.
 /// </summary>
-public sealed class FillToCompletionHybridCache(HybridCache inner) : HybridCache
+public sealed class FillToCompletionHybridCache(HybridCache inner, bool cancelFactories = false) : HybridCache
 {
     public override ValueTask<T> GetOrCreateAsync<TState, T>(
         string key,
@@ -24,8 +23,18 @@ public sealed class FillToCompletionHybridCache(HybridCache inner) : HybridCache
         Func<TState, CancellationToken, ValueTask<T>> factory,
         HybridCacheEntryOptions? options = null,
         IEnumerable<string>? tags = null,
-        CancellationToken cancellationToken = default) =>
-        inner.GetOrCreateAsync(key, state, factory, options, tags, CancellationToken.None);
+        CancellationToken cancellationToken = default)
+    {
+        // A worker deadline may cancel the database command, never the wait for its cleanup.
+        if (cancelFactories && cancellationToken.CanBeCanceled)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return inner.GetOrCreateAsync(key, state, (value, _) => factory(value, cancellationToken),
+                options, tags, CancellationToken.None);
+        }
+
+        return inner.GetOrCreateAsync(key, state, factory, options, tags, CancellationToken.None);
+    }
 
     public override ValueTask SetAsync<T>(
         string key,
@@ -54,7 +63,7 @@ public static class FillToCompletionHybridCacheRegistration
     /// Wraps the registered <see cref="HybridCache"/> (call after <c>AddHybridCache</c>) so every
     /// cache fill in the process runs to completion; see <see cref="FillToCompletionHybridCache"/>.
     /// </summary>
-    public static IServiceCollection FillCacheEntriesToCompletion(this IServiceCollection services)
+    public static IServiceCollection FillCacheEntriesToCompletion(this IServiceCollection services, bool cancelFactories = false)
     {
         var registered = services.LastOrDefault(descriptor => descriptor.ServiceType == typeof(HybridCache))
             ?? throw new InvalidOperationException("Register HybridCache (AddHybridCache) before wrapping it.");
@@ -65,7 +74,7 @@ public static class FillToCompletionHybridCacheRegistration
             { ImplementationFactory: { } create } => (HybridCache)create(provider),
             { ImplementationType: { } type } => (HybridCache)ActivatorUtilities.CreateInstance(provider, type),
             _ => throw new InvalidOperationException("Unsupported HybridCache registration.")
-        }));
+        }, cancelFactories));
         return services;
     }
 }

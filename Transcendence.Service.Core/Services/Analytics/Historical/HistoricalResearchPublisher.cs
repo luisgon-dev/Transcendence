@@ -39,9 +39,17 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
         }
     }
 
+    // Match the fact writer's lock only for ledger mutations. A busy writer retries publication next tick.
+    private Task<bool> TryLockLedgerAsync(CancellationToken ct) =>
+        db.Database.SqlQuery<bool>($"""
+            SELECT pg_try_advisory_xact_lock(hashtextextended({HistoricalProjectionLock.Facts}, 0)) AS "Value"
+            """).SingleAsync(ct);
+
     private async Task SeedExistingChampionsAsync(CancellationToken ct)
     {
         if (await db.Set<HistoricalResearchPublication>().AnyAsync(p => p.SchemaVersion == Version && p.ChampionId == 0, ct)) return;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await TryLockLedgerAsync(ct)) return;
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO historical."ResearchPublications" ("SchemaVersion","ChampionId","Revision","PublishedRows")
             SELECT {Version}, champion, uuidv7(), 0 FROM (
@@ -49,6 +57,7 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
                 UNION SELECT 0) AS existing ORDER BY champion
             ON CONFLICT ("SchemaVersion","ChampionId") DO NOTHING
             """, ct);
+        await transaction.CommitAsync(ct);
     }
 
     private sealed record PartitionSize(int Champion, long Rows);
@@ -65,8 +74,11 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
             .Select(p => new { p.ChampionId, p.PublishedRows, p.Revision }).ToListAsync(ct);
         foreach (var shard in expected.Where(p => inventory.GetValueOrDefault(p.ChampionId) != p.PublishedRows).Take(store.ShardsPerRun))
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            if (!await TryLockLedgerAsync(ct)) return;
             await publications.Where(p => p.SchemaVersion == Version && p.ChampionId == shard.ChampionId && p.PublishedRevision == shard.Revision)
                 .ExecuteUpdateAsync(s => s.SetProperty(p => p.PublishedRevision, (Guid?)null).SetProperty(p => p.CheckedAtUtc, (DateTime?)null), ct);
+            await transaction.CommitAsync(ct);
         }
     }
 
@@ -94,6 +106,7 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
         var checkedAt = DateTime.UtcNow;
         if (rows.Count > store.MaxShardRows)
         {
+            if (!await TryLockLedgerAsync(ct)) return false;
             await target.ExecuteUpdateAsync(s => s.SetProperty(p => p.CheckedAtUtc, checkedAt)
                 .SetProperty(p => p.PublishedRevision, shard.Revision).SetProperty(p => p.PublishedRows, -1), ct);
             await transaction.CommitAsync(ct);
@@ -110,6 +123,7 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
                 "SELECT * FROM research.slices_v1 WHERE ChampionId=" + partition + " LIMIT {limit:UInt32} FORMAT JSONEachRow", ct, parameters));
             if (published.Count == rows.Count && published.ToHashSet().SetEquals(rows))
             {
+                if (!await TryLockLedgerAsync(ct)) return false;
                 await target.ExecuteUpdateAsync(s => s.SetProperty(p => p.CheckedAtUtc, checkedAt), ct);
                 await transaction.CommitAsync(ct);
                 return true;
@@ -130,6 +144,7 @@ public sealed class HistoricalResearchPublisher(TranscendenceContext db, Researc
         else
             await store.ExecuteAsync("ALTER TABLE research.slices_v1 DROP PARTITION " + partition, ct, parameters);
 
+        if (!await TryLockLedgerAsync(ct)) return false;
         var advanced = await target.ExecuteUpdateAsync(s => s.SetProperty(p => p.PublishedRevision, shard.Revision)
             .SetProperty(p => p.PublishedRows, rows.Count).SetProperty(p => p.CheckedAtUtc, checkedAt), ct);
         await transaction.CommitAsync(ct);

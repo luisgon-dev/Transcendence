@@ -506,6 +506,19 @@ Do not collapse them.
 | **Gate** | `performance` CI job | seeded, hermetic stack | a change in the number means a change in the code, so it is attributable to a commit |
 | **Trend** | `transcendence-web-perf.timer` on prod | the live deployment | what users actually get; moves with data growth as well as code |
 
+### Live champion coverage
+
+Run `pnpm verify:champions --patch 16.24` with the current patch number, or omit `--patch` to
+discover it. The Champion coverage workflow also runs Tuesdays at 16:17 UTC and on manual dispatch.
+It reads the public homepage, LoL landing page and tier list, follows each distinct champion URL,
+and checks the role-free default profile for every tier entry. It checks the active patch, Solo/Duo
+global Emerald+ scope, grade, win rates, trend, items, skill orders, matchups and rendered setup.
+It also checks for starting items and verifies that observed Health Potions and their quantities render.
+The check spaces requests and reports affected URLs together. Use `--web` for another web origin
+and `--api` for its corresponding analytics base ending in `/api/lol/analytics`.
+Fixture tests run in CI without production access. The live check waits until after the early
+patch window and runs independently of PR and deployment checks.
+
 ### The gate
 
 One CI job (`performance`) stands up Postgres, Redis, migrations, `seed-leaderboard.sql` and the
@@ -1484,7 +1497,7 @@ The data-platform integration test replays anonymized patch 16.23 production rec
 
 The pro projection admits one indexed player rebuild per pass under soft pressure and defers rebuilding under hard pressure. It rebuilds up to 16 players per pass when the backfill gate admits normal work. All admissions share the storage maintenance lease.
 
-The build worker admits up to eight scopes per invocation (`Analytics:Precompute:BuildPairsPerRun`). It accepts new scopes for 45 seconds and aims to refresh published pairs every 360 minutes. Above 2,500 games, `BuildLargePairMaxSeconds` allows up to 600 seconds for the current pair. `BuildCheckpointPagesPerRun` allows up to 16 new pages per scope under normal pressure. Soft pressure admits one scope and one new page. New pages hold up to 128 participants. The worker reads older 256-member pages in two queries and verifies the original page hash. Durable inputs survive interruption. To replay the largest measured cohort size, set `BUILD_VOLUME_REPLAY_ROWS=68172` and run the `CapturedRankedCohortMatchesBothStoresAcrossCorrections` integration test. The test expands anonymized production templates to that size.
+The build worker admits up to eight scopes per invocation (`Analytics:Precompute:BuildPairsPerRun`). It accepts new scopes for 45 seconds and aims to refresh published pairs every 360 minutes. Above 2,500 games, `BuildLargePairMaxSeconds` allows up to 600 seconds for the current pair. `BuildCheckpointPagesPerRun` allows up to 16 new pages per scope under normal pressure. Soft pressure admits one scope and one new page. After capturing a page for a small pair, the worker yields when 30 seconds or the configured run budget has elapsed. New pages hold up to 128 participants. The worker reads older 256-member pages in two queries and verifies the original page hash. Durable inputs survive interruption. To replay the largest measured cohort size, set `BUILD_VOLUME_REPLAY_ROWS=68172` and run the `CapturedRankedCohortMatchesBothStoresAcrossCorrections` integration test. The test expands anonymized production templates to that size.
 
 
 With Build Lab enabled, the signed Compose stack uses `BUILD_LAB_CAPTURE_MATCH_FACTS` and `BUILD_LAB_SERVE_MATCH_FACTS` (both default to true).

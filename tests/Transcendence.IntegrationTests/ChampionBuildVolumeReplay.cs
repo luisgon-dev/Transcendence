@@ -90,14 +90,18 @@ internal static class ChampionBuildVolumeReplay
         var connections = new DbContextOptionsBuilder<TranscendenceContext>()
             .UseNpgsql(db.Database.GetConnectionString()).AddInterceptors(reads).Options;
         using var logs = LoggerFactory.Create(builder => builder.AddConsole());
-        async Task<int> RunWorkerAsync(int pages, bool retain = false)
+        async Task<int> RunWorkerAsync(int pages, bool retain = false, bool shortRun = false)
         {
             await using var worker = new TranscendenceContext(connections);
             var budget = new ChampionBuildReadBudget(gate);
             var builds = new ChampionBuildComputeService(worker, compute, NullLogger<ChampionBuildComputeService>.Instance, readBudget: budget);
             var refresher = new PrecomputedAnalyticsRefresher(worker, builds, new ChampionProComputeService(worker, compute),
                 Options.Create(new TieringOptions()), logs.CreateLogger<PrecomputedAnalyticsRefresher>(),
-                Options.Create(new PrecomputedAnalyticsOptions { BuildLargePairGames = 100, BuildCheckpointPagesPerRun = pages, RetainPublishedBuildInputs = retain }),
+                Options.Create(new PrecomputedAnalyticsOptions
+                {
+                    BuildLargePairGames = shortRun ? count : 100, BuildMaxRunSeconds = shortRun ? 1 : 45,
+                    BuildCheckpointPagesPerRun = pages, RetainPublishedBuildInputs = retain
+                }),
                 storageGate: gate, buildPressure: pressure, buildReadBudget: budget);
             return await refresher.RefreshBuildsAsync(patch, default);
         }
@@ -127,11 +131,16 @@ internal static class ChampionBuildVolumeReplay
         var inCapture = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         reads.BeforeCapture = async () => { inCapture.SetResult(); await release.Task.WaitAsync(TimeSpan.FromSeconds(10)); };
-        var firstWorker = RunWorkerAsync(1);
+        var firstWorker = RunWorkerAsync(64, shortRun: true);
         await inCapture.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        try { (await RunWorkerAsync(1)).Should().Be(0); }
+        try
+        {
+            (await RunWorkerAsync(1)).Should().Be(0);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+        }
         finally { release.SetResult(); }
         (await firstWorker).Should().Be(0);
+        reads.Captures.Should().Be(3, "a slow legacy page must commit both halves and yield before starting another page");
         var second = await pages.SingleAsync(p => p.Revision != null && (p.Bucket != first.Bucket || p.Number != first.Number));
         second.Members.Should().Equal(combined);
         for (var i = 0; i < totalPages && await pages.AnyAsync(p => p.Bucket == first.Bucket && p.Number == first.Number && p.Revision != null); i++)

@@ -19,6 +19,12 @@ export default function CoachingPage({ params, searchParams }: { params: RoutePa
 
 async function DashboardData({ params, searchParams }: { params: RouteParams; searchParams: RouteSearch }) {
   const [{ region, riotId }, filters] = await Promise.all([params, searchParams]);
+  // Static names and icons are independent of the player lookup. Only send the
+  // fields the filters, goals and game rows use across the client boundary.
+  const championMap = fetchChampionMap().then(({ version, champions }) => ({
+    version,
+    champions: Object.fromEntries(Object.entries(champions).map(([key, { id, name }]) => [key, { id, name }]))
+  })).catch(() => null);
   const identity = await resolveCoachingIdentity(region, riotId);
   if (!identity.ok) return <CoachingUnavailable profileHref={identity.profileHref} message={identity.message} />;
   const query = new URLSearchParams();
@@ -28,7 +34,7 @@ async function DashboardData({ params, searchParams }: { params: RouteParams; se
   if (typeof filters.window === "string") query.set("window", filters.window);
   const [report, champions] = await Promise.all([
     fetchBackendJson<CoachingDashboard>(`${identity.apiBase}?${query}`, { cache: "no-store" }),
-    fetchChampionMap().catch(() => null)
+    championMap
   ]);
   if (!report.ok || !report.body || !Array.isArray(report.body.metrics)) return <CoachingUnavailable
     profileHref={identity.profileHref} message={report.status === 400 ? "These filters aren’t valid. Open performance review from the profile to reset them."

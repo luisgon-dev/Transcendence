@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -19,6 +20,78 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
     private static readonly CancellationToken Ct = CancellationToken.None;
     private const string Flex = "RANKED_FLEX";
     private const string Solo = "RANKED_SOLO_DUO";
+
+    [Fact]
+    public async Task MidPatch_default_build_uses_scoped_timeline_samples_until_the_full_build_is_published()
+    {
+        var scope = new ChampionSectionScope("997.6", Solo, "ALL", "EMERALD_PLUS", "BOTTOM", 221).Normalize()!;
+        await using var host = fixture.Factory.Services.CreateAsyncScope();
+        var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        var regional = scope with { Region = "NA1", RankTier = "EMERALD" };
+        var stat = RoleStat(regional);
+        stat.Games = 13_885;
+        db.AnalyticsResponseSnapshots.Add(Demand(scope, ChampionScopedSectionService.BuildDemand, DateTime.UtcNow.AddMinutes(-1)));
+        db.Patches.Add(new Patch { Version = scope.Patch, ReleaseDate = DateTime.UtcNow.AddDays(-7), IsActive = true });
+        db.ChampionRoleTierStats.Add(stat);
+        db.Add(new ChampionBuildRefreshScope { Patch = scope.Patch, ChampionId = 221, Role = "BOTTOM",
+            EligibleGames = stat.Games, AttemptedAtUtc = DateTime.UtcNow });
+        for (var i = 0; i < 5; i++) AddGame(db, regional, opponent: 101, item: 3078);
+        db.ItemVersions.AddRange(
+            new ItemVersion { PatchVersion = scope.Patch, ItemId = 1086, PriceTotal = 400 },
+            new ItemVersion { PatchVersion = scope.Patch, ItemId = 2003, PriceTotal = 50 });
+        foreach (var match in db.Matches.Local.ToList())
+        {
+            db.Add(new MatchParticipantSkillOrder { Match = match, ParticipantId = 1,
+                Sequence = "E,W,Q,Q,R,Q,E,Q,E,R,E,E,W,W,R,W,W", FirstThree = "EWQ", MaxOrder = "E>W>Q" });
+            var ids = new[] { 1086, 2003, 2003, 2003, 2003, 2003 };
+            for (var index = 0; index < ids.Length; index++)
+                db.Add(new MatchParticipantItemEvent { Match = match, ParticipantId = 1,
+                    EventIndex = index, TimestampMs = index < 3 ? 5_000 : 120_000 * index,
+                    ItemId = ids[index], EventType = index is 3 or 4 ? MatchItemEventType.Destroyed : MatchItemEventType.Purchased });
+        }
+        AddGame(db, regional with { RankTier = "SILVER" }, opponent: 101, item: 3145);
+        await db.SaveChangesAsync();
+        try
+        {
+            var publisher = ActivatorUtilities.CreateInstance<PrecomputedAnalyticsRefresher>(host.ServiceProvider);
+            await publisher.RefreshBuildsAsync(scope.Patch, Ct);
+            (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == scope.Patch)).Should().BeFalse();
+            var sample = (await ReadAsync(scope)).Builds;
+            sample.State.Should().Be(ChampionSectionState.Ready);
+            sample.Data!.SampledGames.Should().Be(5);
+            sample.Data.Builds.Should().NotBeEmpty();
+            sample.Data.SkillOrder!.FirstThree.Should().Be("QEW");
+            sample.Data.SkillOrder.MaxOrder.Should().Be("Q>E>W");
+            sample.Data.OpeningGames.Should().Be(5);
+            sample.Data.StartingItems!.Single().Items.Should().Equal(1086, 2003, 2003);
+            sample.Data.StartingItems!.Single().PickRate.Should().Be(1);
+            (await db.AnalyticsResponseSnapshots.AnyAsync(row => row.Patch == scope.Patch &&
+                row.Feature == ChampionScopedSectionService.BuildDemand && row.ScopeKey == scope.Key)).Should().BeFalse();
+            (await ReadAsync(regional)).Builds.Data.Should().BeNull();
+
+            db.ChampionBuildSnapshots.Add(new ChampionBuildSnapshot
+            {
+                Patch = scope.Patch, ChampionId = 221, Role = "BOTTOM", RankScope = "EMERALD_PLUS",
+                ComputedAtUtc = DateTime.UtcNow.AddMinutes(-1), Payload = BuildSnapshotSerialization.Serialize(
+                    new ChampionBuildsResponse(221, "BOTTOM", "EMERALD_PLUS", "ALL", scope.Patch, [3095], []))
+            });
+            await db.SaveChangesAsync();
+            var full = (await ReadAsync(scope)).Builds.Data!;
+            full.GlobalCoreItems.Should().Equal(3095);
+            full.SampledGames.Should().BeNull();
+            full.StartingItems!.Single().Items.Should().Equal(1086, 2003, 2003);
+        }
+        finally
+        {
+            await db.AnalyticsResponseSnapshots.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.ChampionBuildSnapshots.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Set<ChampionBuildRefreshScope>().Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Matches.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.ItemVersions.Where(row => row.PatchVersion == scope.Patch).ExecuteDeleteAsync();
+            await db.ChampionRoleTierStats.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Patches.Where(row => row.Version == scope.Patch).ExecuteDeleteAsync();
+        }
+    }
 
     [Fact]
     public async Task Published_solo_sections_supersede_pending_raw_reads_even_when_the_source_cutoff_is_old()
@@ -78,15 +151,17 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
         }
     }
 
-    [Fact]
-    public async Task Narrow_rank_request_prioritizes_the_large_scheduled_role_without_a_duplicate_raw_scan()
+    [Theory]
+    [InlineData(3_325)]
+    [InlineData(137)]
+    public async Task Narrow_rank_request_prioritizes_the_scheduled_role_without_a_duplicate_raw_scan(int lowerRankGames)
     {
         var scope = new ChampionSectionScope("997.5", Solo, "ALL", "EMERALD_PLUS", "MIDDLE", 103).Normalize()!;
         await using var host = fixture.Factory.Services.CreateAsyncScope();
         var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
         var regional = scope with { Region = "NA1", RankTier = "EMERALD" };
         var lowerRank = RoleStat(regional with { RankTier = "SILVER" });
-        lowerRank.Games = 3_325;
+        lowerRank.Games = lowerRankGames;
         var earlier = RoleStat(regional with { ChampionId = 98 });
         earlier.Games = lowerRank.Games + 3;
         db.Patches.Add(new Patch { Version = scope.Patch, ReleaseDate = DateTime.UtcNow, IsActive = true });
@@ -106,7 +181,8 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             state.Attempts.Should().Be(0);
             state.NextAttemptAtUtc.Should().BeAfter(before);
 
-            var publisher = ActivatorUtilities.CreateInstance<PrecomputedAnalyticsRefresher>(host.ServiceProvider);
+            var publisher = ActivatorUtilities.CreateInstance<PrecomputedAnalyticsRefresher>(host.ServiceProvider,
+                Options.Create(new PrecomputedAnalyticsOptions { BuildPairsPerRun = 1 }));
             (await publisher.RefreshBuildsAsync(scope.Patch, Ct)).Should().Be(2);
             (await db.ChampionBuildSnapshots.Where(row => row.Patch == scope.Patch)
                 .Select(row => row.ChampionId).Distinct().SingleAsync()).Should().Be(scope.ChampionId);

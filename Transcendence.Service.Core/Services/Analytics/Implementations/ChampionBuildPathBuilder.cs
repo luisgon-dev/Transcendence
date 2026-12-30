@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.StaticData.Models;
@@ -109,13 +110,45 @@ internal sealed class ChampionBuildPathBuilder
         public static BuildPathSections Empty { get; } = new([], null, [], [], [], []);
     }
 
+    private static List<StarterItemSetDto> GroupStarters(IEnumerable<(bool Win, List<int> Set)> openings, int games) =>
+        openings.Where(x => x.Set.Count > 0)
+            .GroupBy(x => string.Join(",", x.Set))
+            .Select(g => new StarterItemSetDto(g.First().Set, g.Count(), (double)g.Count(x => x.Win) / g.Count(), (double)g.Count() / games))
+            .Where(x => x.Games >= Math.Max(2, (int)Math.Ceiling(games * 0.03)))
+            .OrderByDescending(x => x.Games)
+            .ThenByDescending(x => x.WinRate)
+            .Take(3)
+            .ToList();
+
+    // Older purchase paths lost consumed items. Replay only the opening minute of one scoped page.
+    internal async Task<(List<StarterItemSetDto>? Items, int Games)> ReadOpeningsAsync(
+        List<ChampionBuildParticipant> players, string patch, ChampionBuildReadBudget? budget, CancellationToken ct)
+    {
+        var ids = players.OrderByDescending(p => p.MatchGuid).Take(ChampionBuildInputSource.PageSize).Select(p => p.Id).ToArray();
+        var events = await ChampionBuildReadBudget.ReadAsync(budget, token => _context.MatchParticipants.AsNoTracking()
+            .Where(p => ids.Contains(p.Id))
+            .Join(_context.MatchParticipantItemEvents.Where(e => e.TimestampMs < BuildLabDecisions.OpeningWindowMs),
+                p => new { p.MatchId, p.ParticipantId }, e => new { e.MatchId, e.ParticipantId },
+                (p, e) => new { p.Id, p.Win, Event = new BuildLabItemEvent(e.EventIndex, e.EventType,
+                    e.TimestampMs, e.ItemId, e.BeforeId, e.AfterId, e.BuildCategory) })
+            .ToListAsync(token), ct);
+        if (events.Count == 0) return (null, 0);
+        var prices = await ChampionBuildReadBudget.ReadAsync(budget, token => _context.ItemVersions.AsNoTracking()
+            .Where(i => i.PatchVersion == patch).Select(i => new { i.ItemId, i.PriceTotal })
+            .ToDictionaryAsync(i => i.ItemId, i => i.PriceTotal, token), ct);
+        var openings = events.GroupBy(x => new { x.Id, x.Win })
+            .Select(g => (g.Key.Win, Set: BuildLabDecisions.OpeningBuy(g.Select(x => x.Event), prices).Decision?.ActionIds))
+            .Where(x => x.Set != null).Select(x => (x.Win, x.Set!.ToList())).ToList();
+        return (GroupStarters(openings, openings.Count), openings.Count);
+    }
+
     /// <summary>
     /// Loads the ordered timeline purchases + skill orders for the scoped participants and folds them
     /// into the sectioned, timing-aware build path. Returns empty sections when no timeline data exists.
     /// The fetches join against <paramref name="scopedParticipants"/> on (MatchId, ParticipantId) so
     /// only the queried champion's rows are read — not all 10 participants' rows per match.
     /// </summary>
-    internal async Task<BuildPathSections> ComputeBuildPathSectionsAsync(IReadOnlyList<ChampionBuildParticipant> participants,
+    internal async Task<BuildPathSections> ComputeBuildPathSectionsAsync(int championId, IReadOnlyList<ChampionBuildParticipant> participants,
         ChampionBuildReadBudget? budget, CancellationToken ct)
     {
         var samples = new List<BuildPathSample>(participants.Count);
@@ -132,12 +165,13 @@ internal sealed class ChampionBuildPathBuilder
             var skills = await ChampionBuildReadBudget.ReadAsync(budget, token => keys.Join(
                 _context.MatchParticipantSkillOrders.IgnoreQueryFilters().AsNoTracking(),
                 p => new { p.MatchId, p.ParticipantId }, t => new { t.MatchId, t.ParticipantId },
-                (p, t) => new { p.Id, t.FirstThree, t.MaxOrder }).ToDictionaryAsync(x => x.Id, token), ct);
+                (p, t) => new { p.Id, t.Sequence, t.FirstThree, t.MaxOrder }).ToDictionaryAsync(x => x.Id, token), ct);
             hasTimeline |= purchases.Count > 0 || skills.Count > 0;
             var ordered = purchases.ToLookup(p => p.Id, p => p.Purchase);
             foreach (var player in page)
             {
-                var skill = skills.GetValueOrDefault(player.Id);
+                var skill = skills.TryGetValue(player.Id, out var row)
+                    ? TimelineBuildParser.ReadSkillOrder(championId, row.Sequence, row.FirstThree, row.MaxOrder) : null;
                 samples.Add(new BuildPathSample(player.Win, player.SummonerSpell1Id, player.SummonerSpell2Id,
                     ordered[player.Id].OrderBy(p => p.PurchaseIndex).ToList(), skill?.FirstThree, skill?.MaxOrder));
             }
@@ -184,7 +218,7 @@ internal sealed class ChampionBuildPathBuilder
                 .OrderByDescending(g => g.Count())
                 .First();
             var dominantFirstThree = samples
-                .Where(s => !string.IsNullOrEmpty(s.SkillFirstThree))
+                .Where(s => s.SkillFirstThree?.Length == 3)
                 .GroupBy(s => s.SkillFirstThree!)
                 .OrderByDescending(g => g.Count())
                 .Select(g => g.Key)
@@ -197,27 +231,9 @@ internal sealed class ChampionBuildPathBuilder
                 (double)dominantMax.Count() / skillSamples.Count);
         }
 
-        var startingItems = samples
-            .Select(s => new
-            {
-                s.Win,
-                // Distinct item ids so opening potion-count variation ("Doran's + 1 HP" vs "+ 2 HP")
-                // does not fragment the starter set aggregation.
-                Set = s.Purchases
-                    .Where(p => p.Category == BuildItemCategory.Starter)
-                    .Select(p => p.ItemId)
-                    .Distinct()
-                    .OrderBy(i => i)
-                    .ToList()
-            })
-            .Where(x => x.Set.Count > 0)
-            .GroupBy(x => string.Join(",", x.Set))
-            .Select(g => new StarterItemSetDto(g.First().Set, g.Count(), (double)g.Count(x => x.Win) / g.Count(), coveredCount > 0 ? (double)g.Count() / coveredCount : 0))
-            .Where(x => x.Games >= purchaseMinGames)
-            .OrderByDescending(x => x.Games)
-            .ThenByDescending(x => x.WinRate)
-            .Take(3)
-            .ToList();
+        var startingItems = GroupStarters(samples.Select(s => (s.Win, s.Purchases
+            .Where(p => p.Category == BuildItemCategory.Starter)
+            .Select(p => p.ItemId).Order().ToList())), coveredCount);
 
         var boots = samples
             .Select(s => new

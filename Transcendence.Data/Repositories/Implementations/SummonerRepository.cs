@@ -37,10 +37,12 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
         if (normalizedTagLinePrefix != null)
             query = query.Where(s => s.TagLineNormalized!.StartsWith(normalizedTagLinePrefix));
 
-        return await query
-            .OrderBy(s => s.GameNameNormalized == normalizedGameNamePrefix ? 0 : 1)
-            .ThenBy(s =>
-                normalizedTagLinePrefix != null && s.TagLineNormalized == normalizedTagLinePrefix ? 0 : 1)
+        var ordered = query.OrderBy(s => s.GameNameNormalized == normalizedGameNamePrefix ? 0 : 1);
+        // A constant tag sort key makes PostgreSQL probe every matching name before LIMIT.
+        if (normalizedTagLinePrefix != null)
+            ordered = ordered.ThenBy(s => s.TagLineNormalized == normalizedTagLinePrefix ? 0 : 1);
+
+        return await ordered
             .ThenBy(s => s.GameName)
             .ThenBy(s => s.TagLine)
             // OFFSET 0 keeps the sort ahead of the match probe so PostgreSQL can stop at the first eligible results.

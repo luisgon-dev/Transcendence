@@ -1,4 +1,7 @@
+using System.Data;
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Operations;
@@ -99,17 +102,22 @@ public partial class PrecomputedAnalyticsRefresher
         var large = due.Where(s => s.EligibleGames > largeLimit && s != canary)
             .OrderByDescending(s => (s.PublishedRevision == Guid.Empty) == preferFirstPublication)
             .ThenByDescending(s => prioritizeRequest && Requested(s)).FirstOrDefault();
-        var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary).ToList();
+        var lastSmall = scopes.Where(s => s.EligibleGames <= largeLimit).MaxBy(s => s.AttemptedAtUtc);
+        var prioritizeSmall = lastSmall == null || lastSmall.AttemptedAtUtc == DateTime.UnixEpoch ||
+            !requested.Contains((lastSmall.ChampionId, lastSmall.Role));
+        var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary)
+            .OrderByDescending(s => prioritizeSmall && s.EligibleGames >= MinBuildGames && Requested(s)).ToList();
         var largeOverdue = large != null && lastLarge?.AttemptedAtUtc <= now.AddMinutes(-10);
         if (mode == AnalyticsProjectionMode.Incremental && large != null && small.Count > 0)
         {
-            var lastSmall = scopes.Where(s => s.EligibleGames <= largeLimit).Max(s => s.AttemptedAtUtc);
-            largeOverdue = lastSmall >= lastLarge?.AttemptedAtUtc;
+            largeOverdue = lastSmall?.AttemptedAtUtc >= lastLarge?.AttemptedAtUtc;
         }
         var order = new[] { canary, largeOverdue ? large : small.FirstOrDefault(), largeOverdue ? small.FirstOrDefault() : large }
             .OfType<ChampionBuildRefreshScope>().Concat(small).Distinct()
             .Take(mode == AnalyticsProjectionMode.Incremental ? 1 : Math.Clamp(_precomputedOptions.BuildPairsPerRun, 1, 32));
-        var started = System.Diagnostics.Stopwatch.StartNew();
+        var started = Stopwatch.StartNew();
+        if (resumable && _buildService is ChampionBuildComputeService calculator)
+            await RefreshDefaultSamplesAsync(patch, calculator, started, ct);
         var written = 0;
         foreach (var scope in order)
         {
@@ -160,6 +168,69 @@ public partial class PrecomputedAnalyticsRefresher
         return written;
     }
 
+    private async Task RefreshDefaultSamplesAsync(string patch, ChampionBuildComputeService calculator, Stopwatch started, CancellationToken ct)
+    {
+        const string feature = ChampionScopedSectionService.DefaultBuildSample;
+        const string queue = QueueCatalog.QueueFamilyRankedSoloDuo;
+        const string rank = RankTierCatalog.EmeraldPlusScope;
+        var tiers = RankTierCatalog.ResolveScopeTiers(rank)!;
+        var totals = await _context.ChampionRoleTierStats.AsNoTracking()
+            .Where(r => r.Patch == patch && r.QueueFamily == queue && tiers.Contains(r.RankTier) &&
+                        _context.Patches.Any(p => p.Version == patch && p.IsActive))
+            .GroupBy(r => new { r.ChampionId, r.Role })
+            .Select(g => new { g.Key.ChampionId, g.Key.Role, Games = g.Sum(x => x.Games) })
+            .ToListAsync(ct);
+        // Keep older responses readable while the worker fills in replayed opening buys.
+        const string openingField = "\"openingGames\":";
+        var samples = await _context.AnalyticsResponseSnapshots.AsNoTracking()
+            .Where(r => r.Feature == feature && r.Patch == patch && r.Payload.Contains(openingField))
+            .ToDictionaryAsync(r => r.ScopeKey, r => r.ComputedAtUtc, ct);
+        var published = (await _context.ChampionBuildSnapshots.AsNoTracking()
+            .Where(r => r.Patch == patch && r.RankScope == rank && r.Payload.Contains(openingField))
+            .Select(r => new { r.ChampionId, r.Role }).ToListAsync(ct)).Select(r => (r.ChampionId, r.Role)).ToHashSet();
+        var refreshBefore = DateTime.UtcNow.AddMinutes(-Math.Clamp(_precomputedOptions.BuildRefreshMinutes, 1, 1440));
+        var defaults = totals.OrderByDescending(t => t.Games).ThenBy(t => t.Role, StringComparer.Ordinal)
+            .DistinctBy(t => t.ChampionId)
+            .Where(t => t.Games >= MinBuildGames && !published.Contains((t.ChampionId, t.Role)))
+            .Select(t => new ChampionSectionScope(patch, queue, AllRegion, rank, t.Role, t.ChampionId))
+            .Where(s => samples.GetValueOrDefault(s.Key) < refreshBefore)
+            .OrderBy(s => samples.GetValueOrDefault(s.Key))
+            .ThenBy(_ => Random.Shared.Next()) // Empty or cold pairs must not monopolize the first batch.
+            .Take(Math.Clamp(_precomputedOptions.BuildPairsPerRun, 1, 32));
+        foreach (var scope in defaults)
+        {
+            if (started.Elapsed.TotalSeconds >= Math.Clamp(_precomputedOptions.BuildMaxRunSeconds / 2, 1, 20) ||
+                !await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct)) break;
+            try
+            {
+                await StorageMaintenanceSlices.RunAsync(_storageGate, "champion-build-sample", async token =>
+                {
+                    await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+                    var source = new ChampionBuildInputSource(_context, patch, scope.ChampionId, scope.Role!);
+                    var inputs = await source.SampleAsync(token);
+                    var data = await calculator.AggregateCheckpointAsync(scope.ChampionId, scope.Role!, patch, rank, inputs, token, sample: true);
+                    if (data.Builds.Count == 0) return;
+                    var payload = AnalyticsSnapshotSerialization.Serialize(data);
+                    await _context.Database.ExecuteSqlAsync($"""
+                        INSERT INTO "AnalyticsResponseSnapshots" ("Id","Feature","ScopeKey","Patch","Payload","ComputedAtUtc")
+                        VALUES ({Guid.NewGuid()},{feature},{scope.Key},{patch},{payload},{DateTime.UtcNow})
+                        ON CONFLICT ("Feature","ScopeKey","Patch") DO UPDATE SET
+                            "Payload"=excluded."Payload", "ComputedAtUtc"=excluded."ComputedAtUtc"
+                        """, token);
+                    // The scheduled generation still owns full publication for this exact key.
+                    await _context.AnalyticsResponseSnapshots.Where(r =>
+                        r.Feature == ChampionScopedSectionService.BuildDemand && r.Patch == patch && r.ScopeKey == scope.Key)
+                        .ExecuteDeleteAsync(token);
+                    await tx.CommitAsync(token);
+                }, ct);
+            }
+            catch (System.Data.Common.DbException error) when (!ct.IsCancellationRequested)
+            {
+                _logger.LogWarning(error, "Default build sample deferred for {Scope}", scope.Key);
+            }
+        }
+    }
+
     private int PairDeadlineSeconds(bool large) => large ? Math.Clamp(_precomputedOptions.BuildLargePairMaxSeconds, 60, 1800) : 60;
 
     private async Task ReleaseBuildClaimAsync(ChampionBuildRefreshScope scope, CancellationToken ct)
@@ -199,7 +270,10 @@ public partial class PrecomputedAnalyticsRefresher
         {
             var checkpoint = new ChampionBuildCheckpoint(_context, scope, claim, _storageGate, _buildPressure, mode, _buildReadBudget, _telemetry, _precomputedOptions.RetainPublishedBuildInputs);
             var pageLimit = mode == AnalyticsProjectionMode.Incremental ? 1 : Math.Clamp(_precomputedOptions.BuildCheckpointPagesPerRun, 1, 128);
-            var result = await checkpoint.AdvanceAsync(pageLimit, async (inputs, token) =>
+            var captureBudget = scope.EligibleGames > _precomputedOptions.LargePairLimit
+                ? TimeSpan.MaxValue
+                : TimeSpan.FromSeconds(Math.Clamp(_precomputedOptions.BuildMaxRunSeconds, 1, PairDeadlineSeconds(false) / 2));
+            var result = await checkpoint.AdvanceAsync(pageLimit, captureBudget, async (inputs, token) =>
             {
                 async Task AggregateAsync()
                 {

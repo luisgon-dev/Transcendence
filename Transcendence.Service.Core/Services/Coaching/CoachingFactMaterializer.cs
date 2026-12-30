@@ -508,7 +508,8 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
     {
         var matchIds = matches.Select(m => m.Id).Distinct().ToArray();
         if (matchIds.Length == 0) return (0, 0);
-        await using var projection = await HistoricalProjectionLock.AcquireAsync(db, HistoricalProjectionLock.Coaching, ct);
+        await using var projection = await HistoricalProjectionLock.AcquireAsync(db, HistoricalProjectionLock.Coaching, ct, wait: false)
+            ?? throw new StorageMaintenanceDeferredException("coaching-facts");
         var now = DateTime.UtcNow;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         matches = await db.Matches.IgnoreQueryFilters().AsNoTracking().Where(m => matchIds.Contains(m.Id) &&
@@ -685,7 +686,8 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
 
     internal async Task<bool> PublishBenchmarkAsync(CoachingBenchmarkWork work, int maxFacts, CancellationToken ct)
     {
-        await using var projection = await HistoricalProjectionLock.AcquireAsync(db, HistoricalProjectionLock.Coaching, ct);
+        await using var projection = await HistoricalProjectionLock.AcquireAsync(db, HistoricalProjectionLock.Coaching, ct, wait: false)
+            ?? throw new StorageMaintenanceDeferredException("coaching-benchmark");
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var pending = await db.Set<CoachingBenchmarkWork>().AsNoTracking().SingleOrDefaultAsync(x => x.Patch == work.Patch &&
             x.ChampionId == work.ChampionId && x.Role == work.Role, ct);

@@ -75,6 +75,7 @@ public sealed class EndpointAuthorizationPolicyTests
         // Public summoner profile reads.
         "GET api/lol/summoners/search",
         "GET api/lol/summoners/{region}/{name}/{tag}",
+        "GET api/lol/summoners/{region}/{name}/{tag}/identity", // Same public ID as the full profile.
         "GET api/lol/summoners/{summonerId:guid}/stats/overview",
         "GET api/lol/summoners/{summonerId:guid}/stats/champions",
         "GET api/lol/summoners/{summonerId:guid}/stats/roles",

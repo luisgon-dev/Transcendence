@@ -746,7 +746,7 @@ public class ChampionAnalyticsComputeServiceTests
             MatchId = match.Id,
             Match = match,
             ParticipantId = 1,
-            Sequence = firstThree,
+            Sequence = "Q,W,E,Q,Q,R,Q,E,Q,E,R,E,E,W,W,R,W,W",
             FirstThree = firstThree,
             MaxOrder = maxOrder
         });

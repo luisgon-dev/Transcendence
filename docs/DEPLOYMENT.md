@@ -102,6 +102,10 @@ Backend diagnostics must return HTTP 200 and `ok: true` in the response body.
 
 Application failures preserve bounded private diagnostics before rolling back the
 whole application to its captured configuration. Database changes are retained.
+Interrupted replacement releases recover the previous application directly. Only blue-green
+releases restore the saved traffic file. Older replacement recovery records may still contain
+a traffic path, which the recovery handler ignores.
+
 **Migrations must support both the previous and new application versions**:
 expand first, migrate data separately, remove obsolete schema in a later release
 after rollback support expires. Destructive/hot-table migrations require a
@@ -116,6 +120,16 @@ until completion. If construction is interrupted, inspect `pg_index.indisvalid` 
 before retrying the release; an application rollback does not remove the index.
 
 `AnalyticsThroughputCheckpoints` expands cursor, source-watermark and priority state and generates concurrent indexes `IX_Matches_AnalyticsScan`, `IX_Matches_AnalyticsFetched`, `IX_Matches_BuildLabDiscovery` and `IX_MatchTimelineFetchStates_AnalyticsSuccess`. Confirm disk headroom for all four before promotion. Monitor `pg_stat_progress_create_index` and `pg_index.indisvalid` for each; interrupted concurrent index creation can leave an invalid index that requires reviewed recovery before retry. Existing facts and aggregates remain readable. Older coaching source-watermark records are repaired conservatively before the new archive gate accepts them. Neither release rollback nor a queue pause resets or deletes prior counts.
+
+`CoverChampionAnalyticsFacts` sets insert-driven vacuum thresholds on the synergy and matchup
+fact tables and builds `IX_ChampionMatchupFacts_Aggregation` concurrently. Allow space for the
+covering index and temporary sort files. Monitor `pg_stat_progress_create_index` during migration,
+then verify `pg_index.indisvalid` and `indisready` before promotion. If interrupted, inspect the
+index state before retrying. Application rollback keeps the index and table settings.
+
+`CoverSummonerSearchCandidates` adds the concurrent partial index `IX_Summoners_SearchCandidates`
+with `text_pattern_ops` for literal name prefixes. Verify the index is valid and ready, then exercise
+the public search probe with `region=NA1&q=Kr&limit=1`. The previous name index remains available.
 
 ### Adopting the analytical store
 
@@ -307,17 +321,31 @@ not expose a database port, create another always-on service, or need new creden
 installation must permit that local backup connection. Only default tablespaces are currently
 supported; another layout fails preflight rather than producing an incomplete backup.
 
-`backup-native-full` explicitly enables `summarize_wal` and retains fourteen days of WAL summaries
-with a PostgreSQL reload. An incremental never silently falls back to a full scan if a parent,
+`backup-native-full` enables `summarize_wal` and sets a minimum of fourteen days of WAL summary
+retention on reload. Longer and unlimited retention settings are preserved.
+An incremental never silently falls back to a full scan if a parent,
 summary range, compatible image or checksum setting is unavailable. Take an explicit new full
 baseline after a PostgreSQL image/checksum change or a gap longer than summary retention.
 
 Defaults limit the temporary client to one CPU/512 MiB, full reads to 16 MiB/s and changed-block
-reads to 4 MiB/s. Replication backends belonging to that run receive idle I/O priority; their
-unique application name scopes cancellation and priority changes. Native units also use nice 19,
-idle I/O, a one-CPU quota and 1 GiB memory for the controller/restic work. Backup deadlines and disk
-headroom guards remain enforced. These are ceilings, not promised completion times; foreground
-activity can make low-priority backups take longer.
+reads to 4 MiB/s. The backup client, its run-specific replication backends and the
+native backup and PostgreSQL report units use best-effort I/O priority 7 to make
+progress on busy disks. The controller and restic retain nice 19, a one-CPU quota
+and 1 GiB memory. The backup deadlines and free-space checks still apply.
+
+Check `pg_stat_progress_basebackup` against the configured rate and deadline.
+For example, 144 GB takes at least 9.5 hours at 4 MiB/s. Set
+`TRN_BACKUP_INCREMENTAL_RATE_KIB` and `TRN_BACKUP_INCREMENTAL_TIMEOUT_SECONDS`
+for the expected changed blocks. Allow extra time in the service timeout for
+verification and encrypted upload. A WAL retention buffer needs separate free
+space on the database volume. Check both WAL segment availability and continuous
+summary coverage from the parent manifest before retrying a failed incremental.
+After promotion, update the installed backup and performance report units from the
+signed bundle and reload systemd. Preserve host-specific overrides.
+For an existing web performance installation, update `transcendence-web-perf.service`
+and `transcendence-web-perf.timer` from the verified bundle's `scripts/ops` directory.
+Restart only the timer after reloading systemd. Check its next local run falls between
+01:40 and 02:00, ahead of the incremental backup.
 
 Each backup validates data-file checksums with `pg_verifybackup`, validates the included WAL with
 `pg_waldump`, uploads encrypted artifacts, checks restic, and reads back the manifest. Only then is
@@ -589,3 +617,43 @@ The signed stack reapplies its idempotent ClickHouse schema to existing volumes 
 `BUILD_LAB_CAPTURE_MATCH_FACTS` enables revisioned capture. `BUILD_LAB_SERVE_MATCH_FACTS` permits verified patches to switch readers.
 The worker and API must share the serving setting. With serving disabled, the journal remains the read and write path.
 Use the existing signed rollback mechanism to return to the journal-aware release. Retain the PostgreSQL fact payloads and both ClickHouse and journal volumes across rollback.
+
+## One-time retirement of stale live checks and superseded runs
+
+Use this only for an existing backlog on the PostgreSQL Hangfire store. The updated worker
+expires stale live checks before polling Riot. No periodic cleanup command is required.
+Keep the three SQL files and Python runner together. On the Docker host, set `MAINTENANCE` to the
+worker's actual maintenance volume path containing both `run.lock` and `exclusive.lock`.
+Preview one page first. The default container is `transcendence-postgres`.
+
+```sh
+python3 scripts/ops/retire-stale-jobs.py --maintenance "$MAINTENANCE" --size 25
+```
+
+With approval for live queue changes, add `--apply`. Each transaction scans at most
+`--size` unfetched queue rows (maximum 5,000). It locks the queue row, job and owning
+operation, skips contention, and verifies the affected counts before commit. Only unstarted,
+unambiguously owned live checks older than 15 minutes qualify. The operation ends with
+`probe_expired`. Its Hangfire deletion record expires after one day. This leaves player
+refreshes, active and previously attempted checks, recurring IDs, snapshots and archives intact.
+
+Use `--pending` to preview one page of undispatched live checks. With `--pending --apply`
+the runner takes both dispatch and execution locks and works from the oldest pending
+requests on every page. Recheck the Hangfire queue from zero afterward. Duplicate
+deliveries are eligible only after the owning operation has expired and the stored
+lock handle matches the job. A second pass can therefore retire duplicates skipped
+while the owning job was still queued.
+
+With separate approval, `--superseded` targets repeated runs of the eight stateless
+maintenance and analytics schedules marked `SkipSuperseded`. Preview before adding
+`--apply`. The runner checks the schedule ID, method, arguments, queue, and newer
+unfetched replacement identified by `LastJobId`. It leaves the replacement in place
+and skips manual jobs, previously started runs, regional work and all other schedules.
+The schedule definitions stay active. Deleted jobs retain a one-day audit record.
+
+Use `--batches` for a bounded run, `--delay` for pacing in seconds and `--after` with a
+reported committed queue ID to resume. If the storage gate is closed, wait for it to reopen.
+A timeout rolls back the current batch. Reduce the size and repeat from the last printed
+cursor. Rechecking from zero is safe and catches skipped locks. A dry run shows candidates
+before lock checks. Verify the remaining candidates, worker heartbeat and storage pressure.
+Never install this script as a timer or purge a whole queue.

@@ -22,7 +22,8 @@ public interface IChampionProComputeService
         string? role,
         string scope,
         string patch,
-        CancellationToken ct);
+        CancellationToken ct,
+        Guid[]? participantIdsForPair = null);
 
     /// <summary>
     /// Computes champions ranked by pick/play frequency among tracked pro / high-elo players.
@@ -33,6 +34,9 @@ public interface IChampionProComputeService
         string scope,
         string patch,
         CancellationToken ct);
+
+    Task<ChampionProBuildsResponse?> ReadProBuildsSnapshotAsync(
+        int championId, string role, string scope, string patch, CancellationToken ct);
 
     /// <summary>
     /// Pro builds served from the durable <c>AnalyticsResponseSnapshot</c> (the persisted live response),

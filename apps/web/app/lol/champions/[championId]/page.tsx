@@ -609,9 +609,12 @@ async function ChampionSections({
             ? await loadBuildAssets() : [itemStatic, runeStatic, spellStatic];
           return (
             <>
-              {extra?.recommendation ? (
+              {flags.championRecommendations && (extra?.recommendation || (queueOption.hasRoles && buildRows.length > 0)) ? (
                 <ChampionRecommendation
-                  recommendation={extra.recommendation}
+                  recommendation={extra?.recommendation}
+                  observedItems={builds?.coreBuildPath?.length ? builds.coreBuildPath.map(step => step.itemId) : buildRows[0]?.items}
+                  sampledGames={builds?.sampledGames}
+                  skillOrder={builds?.skillOrder}
                   championId={championId}
                   role={effectiveRole}
                   patch={selectedPatch}
@@ -702,11 +705,17 @@ async function ChampionSections({
             <p className="mt-2 text-sm text-fg/75">Too few games match these filters. Try changing the patch, rank, or region.</p>
           ) : (
             <div className="mt-4 grid gap-4">
+              {builds?.sampledGames != null ? (
+                <p className="text-sm text-muted">
+                  Based on a sample of {formatGames(builds.sampledGames)} games while the full patch builds are calculated.
+                </p>
+              ) : null}
               {/* Sectioned, timing-aware build path (spells, skills, starters, boots, core, situational) */}
               <BuildBreakdown
                 summonerSpells={builds?.summonerSpells}
                 skillOrder={builds?.skillOrder}
                 startingItems={builds?.startingItems}
+                openingGames={builds?.openingGames}
                 boots={builds?.boots}
                 coreBuildPath={builds?.coreBuildPath}
                 situationalSlots={builds?.situationalSlots}

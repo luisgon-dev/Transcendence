@@ -39,7 +39,7 @@ public sealed class SchemaMigrationTests(PostgresIntegrationFixture fixture)
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT relname, array_to_string(reloptions, ',') FROM pg_class
-            WHERE relname IN ('MatchParticipants', 'Matches') ORDER BY relname
+            WHERE relname IN ('MatchParticipants', 'Matches', 'ChampionMatchupFacts', 'ChampionSynergyFacts')
             """;
         var options = new Dictionary<string, string>();
         await using (var reader = await command.ExecuteReaderAsync())
@@ -50,6 +50,20 @@ public sealed class SchemaMigrationTests(PostgresIntegrationFixture fixture)
             .And.Contain("autovacuum_vacuum_insert_threshold=10000");
         options["Matches"].Should().Contain("autovacuum_vacuum_insert_scale_factor=0.01")
             .And.Contain("autovacuum_vacuum_scale_factor=0.01");
+        foreach (var table in new[] { "ChampionMatchupFacts", "ChampionSynergyFacts" })
+            options[table].Split(',').Should().Contain(new[]
+            {
+                "autovacuum_vacuum_insert_threshold=25000", "autovacuum_vacuum_insert_scale_factor=0",
+                "vacuum_max_eager_freeze_failure_rate=0", "autovacuum_analyze_scale_factor=0.01"
+            });
+
+        command.CommandText = """
+            SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indisvalid AND indisready
+              AND indexrelid = '"IX_ChampionMatchupFacts_Aggregation"'::regclass
+            """;
+        ((string?)await command.ExecuteScalarAsync()).Should()
+            .Contain("""("Patch", "ChampionId", "UpdatedAtUtc", "Id")""")
+            .And.Contain("""INCLUDE ("SummonerId", "Role", "OpponentChampionId", "Win", "HasTimeline", "GoldDiffAt15", "XpDiffAt15", "TimelineDerivedAtUtc")""");
     }
 
     [Fact]

@@ -21,7 +21,7 @@ internal static class ChampionBuildVolumeReplay
     internal static async Task RunAsync(TranscendenceContext db, string sourcePatch, ITestOutputHelper output)
     {
         var count = int.TryParse(Environment.GetEnvironmentVariable("BUILD_VOLUME_REPLAY_ROWS"), out var requested)
-            ? Math.Clamp(requested, 768, 100_000) : 768;
+            ? Math.Clamp(requested, 768, 100_000) : 1280;
         const string patch = "build-volume-16.23";
         var timelinePath = Path.Combine(AppContext.BaseDirectory, "../../../../..", "tests",
             "Transcendence.IntegrationTests", "Fixtures", "shen-middle-timelines.json");
@@ -90,14 +90,18 @@ internal static class ChampionBuildVolumeReplay
         var connections = new DbContextOptionsBuilder<TranscendenceContext>()
             .UseNpgsql(db.Database.GetConnectionString()).AddInterceptors(reads).Options;
         using var logs = LoggerFactory.Create(builder => builder.AddConsole());
-        async Task<int> RunWorkerAsync(int pages, bool retain = false)
+        async Task<int> RunWorkerAsync(int pages, bool retain = false, bool shortRun = false)
         {
             await using var worker = new TranscendenceContext(connections);
             var budget = new ChampionBuildReadBudget(gate);
             var builds = new ChampionBuildComputeService(worker, compute, NullLogger<ChampionBuildComputeService>.Instance, readBudget: budget);
             var refresher = new PrecomputedAnalyticsRefresher(worker, builds, new ChampionProComputeService(worker, compute),
                 Options.Create(new TieringOptions()), logs.CreateLogger<PrecomputedAnalyticsRefresher>(),
-                Options.Create(new PrecomputedAnalyticsOptions { BuildLargePairGames = 100, BuildCheckpointPagesPerRun = pages, RetainPublishedBuildInputs = retain }),
+                Options.Create(new PrecomputedAnalyticsOptions
+                {
+                    BuildLargePairGames = shortRun ? count : 100, BuildMaxRunSeconds = shortRun ? 1 : 45,
+                    BuildCheckpointPagesPerRun = pages, RetainPublishedBuildInputs = retain
+                }),
                 storageGate: gate, buildPressure: pressure, buildReadBudget: budget);
             return await refresher.RefreshBuildsAsync(patch, default);
         }
@@ -107,7 +111,15 @@ internal static class ChampionBuildVolumeReplay
         var workId = await db.Set<ChampionBuildWork>().Where(w => w.Patch == patch).Select(w => w.Id).SingleAsync();
         var pages = db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == workId);
         var first = await pages.SingleAsync(p => p.Revision != null);
-        var totalPages = await pages.CountAsync();
+        var sourceBatches = await pages.CountAsync();
+        sourceBatches.Should().Be((count + 127) / 128, "new pages should be filled in order without scattered partial buckets");
+        (await pages.AnyAsync(page => page.Bucket != 0)).Should().BeFalse();
+        // Resume an older 256-member page alongside new pages without changing its persisted membership.
+        var legacy = await pages.Where(p => p.Revision == null).OrderBy(p => p.Number).Take(2).ToListAsync();
+        var combined = legacy[0].Members.Concat(legacy[1].Members).ToArray();
+        await pages.Where(p => p.Number == legacy[0].Number).ExecuteUpdateAsync(s => s.SetProperty(p => p.Members, combined));
+        await pages.Where(p => p.Number == legacy[1].Number).ExecuteDeleteAsync();
+        var totalPages = sourceBatches - 1;
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
         var corrected = new Guid(first.Members.AsSpan(0,16));
         await db.MatchParticipants.Where(p => p.Id == corrected).ExecuteUpdateAsync(s => s.SetProperty(p => p.Win,p => !p.Win));
@@ -119,12 +131,18 @@ internal static class ChampionBuildVolumeReplay
         var inCapture = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         reads.BeforeCapture = async () => { inCapture.SetResult(); await release.Task.WaitAsync(TimeSpan.FromSeconds(10)); };
-        var firstWorker = RunWorkerAsync(1);
+        var firstWorker = RunWorkerAsync(64, shortRun: true);
         await inCapture.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        try { (await RunWorkerAsync(1)).Should().Be(0); }
+        try
+        {
+            (await RunWorkerAsync(1)).Should().Be(0);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+        }
         finally { release.SetResult(); }
         (await firstWorker).Should().Be(0);
+        reads.Captures.Should().Be(3, "a slow legacy page must commit both halves and yield before starting another page");
         var second = await pages.SingleAsync(p => p.Revision != null && (p.Bucket != first.Bucket || p.Number != first.Number));
+        second.Members.Should().Equal(combined);
         for (var i = 0; i < totalPages && await pages.AnyAsync(p => p.Bucket == first.Bucket && p.Number == first.Number && p.Revision != null); i++)
             (await RunWorkerAsync(Math.Min(64, await pages.CountAsync(p => p.Revision == null)))).Should().Be(0);
         var invalid = await pages.SingleAsync(p => p.Revision == null);
@@ -132,23 +150,23 @@ internal static class ChampionBuildVolumeReplay
         var retained = await pages.SingleAsync(p => p.Bucket == second.Bucket && p.Number == second.Number);
         retained.Inputs.Should().Equal(second.Inputs!);
         retained.Revision.Should().Be(second.Revision);
-        reads.Captures.Should().Be(totalPages);
-        var proofQueries = (totalPages + 3) / 4;
-        reads.Verifications.Should().Be(proofQueries);
+        reads.Captures.Should().Be(sourceBatches);
+        totalPages.Should().BeGreaterThan(2);
+        reads.Verifications.Should().Be(1, "the first changed page exhausted the repair budget");
         var stageBytes = await db.Database.SqlQuery<long>($"""
             SELECT COALESCE(sum(octet_length("Inputs")),0)::bigint AS "Value" FROM "ChampionBuildWorkPage" WHERE "WorkId"={workId}
             """).SingleAsync();
         pressure.HardAfterProofs = reads.Verifications + 1;
         (await RunWorkerAsync(1)).Should().Be(0);
-        reads.Verifications.Should().Be(proofQueries + 1);
-        reads.Captures.Should().Be(totalPages + 1);
+        reads.Verifications.Should().Be(2, "hard pressure must interrupt verification after one read");
+        reads.Captures.Should().Be(sourceBatches + 1);
         (await pages.CountAsync(p => p.Revision != null)).Should().Be(totalPages);
         (await db.ChampionBuildSnapshots.AnyAsync(s => s.Patch == patch)).Should().BeFalse();
         pressure.HardAfterProofs = int.MaxValue;
         pressure.Soft = true;
         gate.BlockWork = true;
         (await RunWorkerAsync(64)).Should().Be(0);
-        reads.Verifications.Should().Be(proofQueries + 1);
+        reads.Verifications.Should().Be(2);
         gate.BlockWork = false;
         var last = await pages.OrderByDescending(p => p.Bucket).ThenByDescending(p => p.Number).FirstAsync();
         var removed = new Guid(last.Members.AsSpan(last.Members.Length - 16,16));
@@ -157,8 +175,9 @@ internal static class ChampionBuildVolumeReplay
         (await RunWorkerAsync(64)).Should().Be(2);
         var publishedAt = elapsed.Elapsed;
         var repaired = last.Members.Length > 16 ? 1 : 0;
-        reads.Captures.Should().Be(totalPages + 1 + repaired);
-        reads.Verifications.Should().Be(proofQueries + 1 + (totalPages - 1 + 3) / 4);
+        reads.Captures.Should().Be(sourceBatches + 1 + repaired);
+        reads.Verifications.Should().Be(2 + (sourceBatches - 1),
+            "the successful attempt must recheck every unchanged page in full");
         (await pages.AnyAsync()).Should().BeFalse();
         (await db.Set<ChampionBuildWork>().AnyAsync(w => w.Id == workId)).Should().BeFalse();
 
@@ -177,7 +196,7 @@ internal static class ChampionBuildVolumeReplay
         allRanks.CoreBuildPath.Should().NotBeNullOrEmpty();
         allRanks.Boots.Should().NotBeNullOrEmpty();
         gate.Pages.Should().BeGreaterThan(3);
-        output.WriteLine($"Source pages {totalPages}, captures {reads.Captures}, grouped proof queries {reads.Verifications}, repeated proof queries after hard pressure 1, retained compressed inputs {stageBytes} bytes, final publication tick {(publishedAt-finalStart).TotalSeconds:F2}s, worker time {publishedAt.TotalSeconds:F2}s.");
+        output.WriteLine($"Checkpoint pages {totalPages}, captures {reads.Captures}, verification queries {reads.Verifications}, repeated proof queries after hard pressure 1, retained compressed inputs {stageBytes} bytes, final publication tick {(publishedAt-finalStart).TotalSeconds:F2}s, worker time {publishedAt.TotalSeconds:F2}s.");
         using var process = Process.GetCurrentProcess();
         output.WriteLine($"Large-pair replay published {count} skill orders and {purchases} ordered purchases in {elapsed.Elapsed.TotalSeconds:F2}s across {gate.Pages} leased reads. The longest read took {gate.MaximumSeconds:F3}s. The test host's peak working set was {process.PeakWorkingSet64 / 1048576d:F0} MiB.");
         if (count == 768)
@@ -190,6 +209,20 @@ internal static class ChampionBuildVolumeReplay
                 (await db.ChampionBuildSnapshots.CountAsync(s => s.Patch == patch)).Should().Be(2);
             }
             await BeginNextGenerationAsync();
+            // The retained refresh must share large-scope slots with first publications, even on a busy disk.
+            foreach (var id in new[] { 99, 100 })
+                db.Add(new ChampionBuildRefreshScope { Patch = patch, ChampionId = id, Role = "MIDDLE",
+                    EligibleGames = count, AttemptedAtUtc = DateTime.UnixEpoch });
+            await db.SaveChangesAsync();
+            var waiting = db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == patch && s.ChampionId >= 99);
+            var previousAttempt = await scope.Select(s => s.AttemptedAtUtc).SingleAsync();
+            gate.BlockWork = true;
+            await RunWorkerAsync(1);
+            (await waiting.CountAsync(s => s.AttemptedAtUtc > previousAttempt)).Should().Be(1);
+            await RunWorkerAsync(1);
+            (await scope.Select(s => s.AttemptedAtUtc).SingleAsync()).Should().BeAfter(previousAttempt);
+            gate.BlockWork = false;
+            await waiting.ExecuteDeleteAsync();
             await db.MatchParticipants.Where(p => p.Id == removed).ExecuteUpdateAsync(s => s.SetProperty(p => p.TeamPosition,"MIDDLE"));
             var changedScope = await db.Set<ChampionBuildWork>().SingleAsync(w => w.Patch == patch);
             var captured = await db.Set<ChampionBuildWorkPage>().AsNoTracking().SingleAsync(p => p.WorkId == changedScope.Id && p.Revision != null);
@@ -207,6 +240,13 @@ internal static class ChampionBuildVolumeReplay
                 snapshot.Payload.Should().Be(BuildSnapshotSerialization.Serialize(expected));
             }
             var previousCaptures = reads.Captures;
+            var previousVerifications = reads.Verifications;
+            var published = DateTime.UtcNow.AddMinutes(-11);
+            await scope.ExecuteUpdateAsync(s => s.SetProperty(p => p.AttemptedAtUtc, published)
+                .SetProperty(p => p.CompletedAtUtc, published));
+            (await RunWorkerAsync(1, retain: true)).Should().Be(0,
+                "retained inputs outlive the attempt deadline but a published build is still fresh");
+            reads.Verifications.Should().Be(previousVerifications);
             await scope.ExecuteUpdateAsync(s => s.SetProperty(p => p.AttemptedAtUtc, DateTime.UnixEpoch));
             (await RunWorkerAsync(1, retain: true)).Should().Be(2);
             reads.Captures.Should().Be(previousCaptures);
@@ -218,7 +258,7 @@ internal static class ChampionBuildVolumeReplay
         }
     }
 
-    private sealed class SourceReads : DbCommandInterceptor
+    internal sealed class SourceReads : DbCommandInterceptor
     {
         internal Func<Task>? BeforeCapture;
         internal int Captures;
@@ -229,6 +269,7 @@ internal static class ChampionBuildVolumeReplay
         {
             if (command.CommandText.Contains("AS \"Revision\"", StringComparison.Ordinal))
             {
+                ((Guid[])command.Parameters["ids"].Value!).Length.Should().BeInRange(1, 128);
                 if (command.CommandText.Contains("AS \"Items\"", StringComparison.Ordinal))
                 {
                     Interlocked.Increment(ref Captures);

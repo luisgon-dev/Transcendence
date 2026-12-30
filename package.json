@@ -18,10 +18,11 @@
       "unrs-resolver"
     ],
     "patchedDependencies": {
-      "next@16.4.6": "apps/web/patches/next@16.4.6.patch"
+      "next@16.5.3": "apps/web/patches/next@16.5.3.patch"
     }
   },
   "scripts": {
+    "verify:champions": "python3 -I scripts/ops/check_champion_coverage.py",
     "backend:test": "dotnet test tests/Transcendence.Service.Core.Tests/Transcendence.Service.Core.Tests.csproj -v minimal && dotnet test tests/Transcendence.WebAPI.Tests/Transcendence.WebAPI.Tests.csproj -v minimal && dotnet test tests/Transcendence.IntegrationTests/Transcendence.IntegrationTests.csproj -v minimal",
     "dev:stack:up": "docker compose up --build -d",
     "dev:stack:down": "docker compose down",

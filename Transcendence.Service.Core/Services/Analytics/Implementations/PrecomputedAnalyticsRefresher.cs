@@ -38,7 +38,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     private const string RankedSoloQueueType = "RANKED_SOLO_5x5";
 
     /// <summary>Minimum (champion, role) games on a patch before a build snapshot is computed (mirrors the build sample floor).</summary>
-    private const int MinBuildGames = 30;
+    internal const int MinBuildGames = 30;
 
     /// <summary>The rank scopes precomputed for builds: the page default + all-ranks. Specific tiers fall back to raw.</summary>
     private static readonly (string Scope, string? RankTier)[] BuildScopes =
@@ -171,6 +171,21 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
 
     public async Task<PrecomputedAnalyticsRefreshResult> RefreshTabularCoreAsync(string patch, CancellationToken ct)
     {
+        // The full patch scan competes with ingestion. Keep the longer budget local to this refresh.
+        var previousTimeout = _context.Database.GetCommandTimeout();
+        _context.Database.SetCommandTimeout(Math.Clamp(_precomputedOptions.CommandTimeoutSeconds * 3, 60, 180));
+        try
+        {
+            return await RefreshTabularPatchAsync(patch, ct);
+        }
+        finally
+        {
+            _context.Database.SetCommandTimeout(previousTimeout);
+        }
+    }
+
+    private async Task<PrecomputedAnalyticsRefreshResult> RefreshTabularPatchAsync(string patch, CancellationToken ct)
+    {
         var database = _context.Database;
         var patchLock = "analytics-tabular:" + patch;
         if (database.CurrentTransaction != null)
@@ -209,8 +224,8 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         var gradeRows = new List<ChampionScopeGradeStat>();
         foreach (var queueFamily in AnalyticsQueueCatalog.SupportedQueueFamilies)
         {
-            var queueRoleTierRows = await BuildRoleTierStatsAsync(patch, queueFamily, computedAt, ct);
-            var (queueScopeMatchRows, queueBanRows) = await BuildScopeStatsAsync(patch, queueFamily, computedAt, ct);
+            var (queueRoleTierRows, queueScopeMatchRows, queueBanRows) =
+                await BuildScopeStatsAsync(patch, queueFamily, computedAt, ct);
             roleTierRows.AddRange(queueRoleTierRows);
             scopeMatchRows.AddRange(queueScopeMatchRows);
             banRows.AddRange(queueBanRows);
@@ -246,11 +261,13 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         var rows = new List<AnalyticsResponseSnapshot>();
 
         // Pro-playrate: one response per roster scope, all-region.
-        var projected = _proProjection == null ? null : await _proProjection.ReadAsync(patch, ct);
+        var projected = _proProjection == null ? null : await StorageMaintenanceSlices.RunAsync(
+            _storageGate, "pro-roster", token => _proProjection.ReadAsync(patch, token), ct);
         foreach (var scope in AnalyticsSnapshotSerialization.ProScopes)
         {
             var response = projected == null
-                ? await _proService.ComputeProChampionPlayrateAsync(region: null, scope, patch, ct)
+                ? await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-playrate",
+                    token => _proService.ComputeProChampionPlayrateAsync(region: null, scope, patch, token), ct)
                 : ProPlayrateProjection.Aggregate(projected, null, scope, patch);
             rows.Add(new AnalyticsResponseSnapshot
             {
@@ -262,34 +279,33 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
             });
         }
 
-        // Pro-builds: per pro-played (champion, role) x roster scope, all-region. Enumerate the (champion,
-        // role) pairs the active roster (pro OR high-elo) actually plays — much smaller than the general
-        // population — and precompute each scope's response (pro/highelo subsets may be empty; that's fine).
-        var rosterPuuids = projected != null ? [] : await _context.TrackedProSummoners
-            .AsNoTracking()
-            .Where(x => x.IsActive && (x.IsPro || x.IsHighEloOtp))
-            .Select(x => x.Puuid)
-            .Where(p => p != null && p != "")
-            .Distinct()
-            .ToListAsync(ct);
-
-        var pairs = projected != null
-            ? projected.SelectMany(p => p.Counts).Where(c => !string.IsNullOrEmpty(c.Role))
-                .Select(c => new { c.ChampionId, Role = c.Role! }).Distinct().ToList()
-            : rosterPuuids.Count == 0
-            ? []
-            : await BaseParticipants(patch)
-                .Where(mp => mp.Puuid != null && rosterPuuids.Contains(mp.Puuid))
-                .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition! })
-                .Distinct()
-                .ToListAsync(ct);
+        // Resolve the roster's patch once instead of scanning a champion's full history for every scope.
+        var pairs = await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-build-pairs", async token =>
+        {
+            var roster = projected?.Select(p => p.Puuid).Distinct().ToArray() ??
+                await _context.TrackedProSummoners.Where(x => x.IsActive && (x.IsPro || x.IsHighEloOtp) &&
+                    x.Puuid != null && x.Puuid != "").Select(x => x.Puuid).Distinct().ToArrayAsync(token);
+            // Pair discovery follows the recorded PUUID. Build membership follows the current summoner link.
+            var played = projected != null
+                ? projected.SelectMany(p => p.Counts).Where(c => !string.IsNullOrEmpty(c.Role))
+                    .Select(c => new { c.ChampionId, Role = c.Role! }).Distinct().ToList()
+                : await BaseParticipants(patch).Where(mp => mp.Puuid != null && roster.Contains(mp.Puuid))
+                    .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition! }).Distinct().ToListAsync(token);
+            var players = await _context.Summoners.Where(s => roster.Contains(s.Puuid)).Select(s => s.Id).ToArrayAsync(token);
+            const int limit = 50_000;
+            var keys = await BaseParticipants(patch).Where(mp => players.Contains(mp.SummonerId))
+                .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition!, mp.Id }).Take(limit + 1).ToListAsync(token);
+            // Oversized rosters use the full per-pair query, never a truncated sample.
+            var index = keys.Count > limit ? null : keys.ToLookup(k => (k.ChampionId, k.Role), k => k.Id);
+            return played.Select(p => (p.ChampionId, p.Role, Ids: index?[(p.ChampionId, p.Role)].ToArray())).ToList();
+        }, ct);
 
         foreach (var pair in pairs)
         {
             foreach (var scope in AnalyticsSnapshotSerialization.ProScopes)
             {
-                var response = await _proService.ComputeProBuildsAsync(
-                    pair.ChampionId, region: null, pair.Role, scope, patch, ct);
+                var response = await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-build",
+                    token => _proService.ComputeProBuildsAsync(pair.ChampionId, null, pair.Role, scope, patch, token, pair.Ids), ct);
                 rows.Add(new AnalyticsResponseSnapshot
                 {
                     Feature = AnalyticsSnapshotSerialization.ProBuildsFeature,
@@ -301,16 +317,17 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
             }
         }
 
-        await ExecuteInTransactionIfNeededAsync(async () =>
-        {
-            await _context.AnalyticsResponseSnapshots
-                .Where(x => x.Patch == patch &&
-                            (x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature ||
-                             x.Feature == AnalyticsSnapshotSerialization.ProPlayrateFeature))
-                .ExecuteDeleteAsync(ct);
-            _context.AnalyticsResponseSnapshots.AddRange(rows);
-            await _context.SaveChangesAsync(ct);
-        }, ct);
+        await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-publish", token =>
+            ExecuteInTransactionIfNeededAsync(async () =>
+            {
+                await _context.AnalyticsResponseSnapshots
+                    .Where(x => x.Patch == patch &&
+                                (x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature ||
+                                 x.Feature == AnalyticsSnapshotSerialization.ProPlayrateFeature))
+                    .ExecuteDeleteAsync(token);
+                _context.AnalyticsResponseSnapshots.AddRange(rows);
+                await _context.SaveChangesAsync(token);
+            }, token), ct);
 
         _telemetry?.RecordProPlayratePublication(projected != null);
         _logger.LogInformation("Precompute refresh (pro surfaces) patch {Patch}: {Rows} snapshots ({Pairs} pro champion-roles)",
@@ -331,73 +348,40 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         await transaction.CommitAsync(ct);
     }
 
-    // ---- ChampionRoleTierStat: per (region, current-tier, champion, role) Games/Wins (additive) ----
-
-    private async Task<List<ChampionRoleTierStat>> BuildRoleTierStatsAsync(
-        string patch, string queueFamily, DateTime computedAt, CancellationToken ct)
-    {
-        var participants = BaseParticipants(patch, queueFamily);
-        var ranks = _context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily);
-        var hasRoles = AnalyticsQueueCatalog.HasRoles(queueFamily);
-
-        var grouped = await (
-            from mp in participants
-            join rank in ranks
-                on mp.SummonerId equals rank.SummonerId into rankGroup
-            from soloRank in rankGroup.DefaultIfEmpty()
-            select new
-            {
-                Region = mp.Match.PlatformRegion,
-                Tier = soloRank != null ? soloRank.Tier : RankTierCatalog.Unranked,
-                mp.ChampionId,
-                Role = hasRoles ? mp.TeamPosition! : AnalyticsQueueCatalog.AllRoles,
-                mp.Win
-            })
-            .GroupBy(x => new { x.Region, x.Tier, x.ChampionId, x.Role })
-            .Select(g => new
-            {
-                g.Key.Region,
-                g.Key.Tier,
-                g.Key.ChampionId,
-                g.Key.Role,
-                Games = g.Count(),
-                Wins = g.Sum(x => x.Win ? 1 : 0)
-            })
-            .ToListAsync(ct);
-
-        return grouped
-            .Select(g => new ChampionRoleTierStat
-            {
-                Patch = patch,
-                QueueFamily = queueFamily,
-                PlatformRegion = g.Region ?? "",
-                RankTier = g.Tier,
-                ChampionId = g.ChampionId,
-                Role = g.Role,
-                Games = g.Games,
-                Wins = g.Wins,
-                ComputedAtUtc = computedAt
-            })
-            .ToList();
-    }
-
-    // ---- ScopeMatchCountStat + ChampionBanScopeStat: distinct-match denominators/numerators per scope ----
-
-    private async Task<(List<ScopeMatchCountStat> ScopeMatches, List<ChampionBanScopeStat> Bans)> BuildScopeStatsAsync(
+    // Stream the participant/rank join once. Games count participants, but tier membership and bans count matches.
+    private async Task<(List<ChampionRoleTierStat> Roles, List<ScopeMatchCountStat> ScopeMatches,
+        List<ChampionBanScopeStat> Bans)> BuildScopeStatsAsync(
         string patch, string queueFamily, DateTime computedAt, CancellationToken ct)
     {
         const int matchIdsPerBanPage = 2048;
         var participants = BaseParticipants(patch, queueFamily);
         var ranks = _context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily);
+        var hasRoles = AnalyticsQueueCatalog.HasRoles(queueFamily);
         var matchTiers =
             from participant in participants
             join rank in ranks on participant.SummonerId equals rank.SummonerId into playerRanks
             from rank in playerRanks.DefaultIfEmpty()
-            select new { participant.MatchId, Region = participant.Match.PlatformRegion ?? "", Tier = rank.Tier };
+            select new
+            {
+                participant.MatchId, Region = participant.Match.PlatformRegion ?? "", Tier = rank.Tier,
+                participant.ChampionId, Role = hasRoles ? participant.TeamPosition! : AnalyticsQueueCatalog.AllRoles,
+                participant.Win
+            };
 
+        var roles = new Dictionary<(string Region, string Tier, int Champion, string Role), ChampionRoleTierStat>();
         var memberships = new Dictionary<Guid, MatchCohort>();
         await foreach (var row in matchTiers.AsAsyncEnumerable().WithCancellation(ct))
         {
+            var key = (row.Region, Tier: row.Tier ?? RankTierCatalog.Unranked, row.ChampionId, row.Role);
+            if (!roles.TryGetValue(key, out var stats))
+                roles.Add(key, stats = new ChampionRoleTierStat
+                {
+                    Patch = patch, QueueFamily = queueFamily, PlatformRegion = row.Region, RankTier = key.Tier,
+                    ChampionId = row.ChampionId, Role = row.Role, ComputedAtUtc = computedAt
+                });
+            stats.Games++;
+            if (row.Win) stats.Wins++;
+
             memberships.TryGetValue(row.MatchId, out var prior);
             var tier = row.Tier == null ? 0 : TierBits.GetValueOrDefault(row.Tier);
             memberships[row.MatchId] = new MatchCohort(row.Region, prior.Tiers | tier);
@@ -453,7 +437,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
                     ChampionId = champion, BannedMatches = count, ComputedAtUtc = computedAt
                 });
         }
-        return (scopeMatches, banRows);
+        return (roles.Values.ToList(), scopeMatches, banRows);
 
         void Combine(string region, string scope, CohortTotals source)
         {

@@ -19,6 +19,41 @@ namespace Transcendence.IntegrationTests;
 public sealed class CacheFillContextLifetimeTests(PostgresIntegrationFixture fixture)
 {
     [Fact]
+    public async Task WorkerDeadlineCancelsTheQueryButWaitsForCleanupAndAllowsARefill()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHybridCache();
+        services.FillCacheEntriesToCompletion(cancelFactories: true);
+        await using var provider = services.BuildServiceProvider();
+        var cache = provider.GetRequiredService<HybridCache>();
+        await using var db = new TranscendenceContext(
+            new DbContextOptionsBuilder<TranscendenceContext>().UseNpgsql(fixture.ConnectionString).Options);
+        await db.Database.OpenConnectionAsync();
+        using var deadline = new CancellationTokenSource();
+        var cleaned = false;
+        var key = $"worker-{Guid.NewGuid():N}";
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cache.GetOrCreateAsync(key, async token =>
+        {
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(200));
+            try
+            {
+                await db.Database.ExecuteSqlRawAsync("SELECT pg_sleep(5)", token);
+                return 1;
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlRawAsync("SELECT 1", CancellationToken.None);
+                cleaned = true;
+            }
+        }, cancellationToken: deadline.Token).AsTask());
+
+        cleaned.Should().BeTrue();
+        (await cache.GetOrCreateAsync(key, _ => ValueTask.FromResult(2))).Should().Be(2);
+    }
+
+    [Fact]
     public async Task PlainHybridCache_ReturnsToACancelledCallerWhileTheFillStillUsesItsContext()
     {
         var services = new ServiceCollection();

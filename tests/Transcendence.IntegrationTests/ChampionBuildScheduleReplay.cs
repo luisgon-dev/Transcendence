@@ -21,8 +21,9 @@ internal static class ChampionBuildScheduleReplay
         IOptions<ResearchClickHouseOptions> settings, IServiceProvider services)
     {
         var failure = new FailSecondRank();
+        var reads = new ChampionBuildVolumeReplay.SourceReads();
         await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
-            .UseNpgsql(connection).AddInterceptors(failure).Options);
+            .UseNpgsql(connection).AddInterceptors(failure, reads).Options);
         foreach (var (id, role, games) in new[] { (98, "MIDDLE", 48), (126, "TOP", 32), (157, "TOP", 35) })
             db.Add(new ChampionRoleTierStat { Patch = patch, ChampionId = id, Role = role, Games = games,
                 PlatformRegion = "NA1", RankTier = "ALL", ComputedAtUtc = DateTime.UtcNow });
@@ -55,6 +56,8 @@ internal static class ChampionBuildScheduleReplay
         var refresher = new PrecomputedAnalyticsRefresher(db, builds, new ChampionProComputeService(db, options),
             Options.Create(new TieringOptions()), NullLogger<PrecomputedAnalyticsRefresher>.Instance, buildPartition: partition);
         (await refresher.RefreshBuildsAsync(patch, default)).Should().Be(4);
+        reads.Captures.Should().Be(2, "only Shen and Jayce have participants in the captured fixture");
+        reads.Verifications.Should().Be(0, "single-page builds capture directly in the repeatable-read snapshot");
         failure.Champions.First().Should().Be(98);
         (await store.ExecuteAsync("SELECT count() FROM research.build_participants_v1 WHERE ChampionId=98 AND Role='MIDDLE'", default))
             .Trim().Should().Be("48");

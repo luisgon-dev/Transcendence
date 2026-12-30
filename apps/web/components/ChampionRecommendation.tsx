@@ -8,12 +8,13 @@ import {
   formatLift,
   formatPercent,
   liftToneClass,
-  abilityLetter,
   type BuildLabCoverage,
   type BuildLabOption,
   type BuildLabSummary
 } from "@/lib/buildLab";
-import { AbilityPill } from "@/components/ui/AbilityPill";
+import type { components } from "@transcendence/api-client";
+import { SkillOrderRows } from "@/components/BuildBreakdown";
+import { ItemBuildDisplay } from "@/components/ItemBuildDisplay";
 import { rankTierDisplayLabel } from "@/lib/ranks";
 import { itemIconUrl, runeIconUrl, summonerSpellIconUrl } from "@/lib/staticData";
 
@@ -36,15 +37,12 @@ function RecommendationChoice({
   label,
   option,
   name,
-  icons,
-  media
+  icons
 }: {
   label: string;
   option?: BuildLabOption | null;
   name: string;
   icons?: string[];
-  /** Used instead of icons when the choice is not an image (a skill order). */
-  media?: ReactNode;
 }) {
   return (
     <div className="min-w-0 border-t border-border/45 py-3 first:border-t-0 sm:border-l sm:border-t-0 sm:px-4 sm:first:border-l-0 sm:first:pl-0">
@@ -53,7 +51,6 @@ function RecommendationChoice({
         <>
           <div className="mt-2 flex min-w-0 items-center gap-2">
             <span className="flex shrink-0 -space-x-1">
-              {media}
               {(icons ?? []).map((icon, index) => (
                 <Image
                   key={`${icon}-${index}`}
@@ -87,6 +84,9 @@ function RecommendationChoice({
 
 export function ChampionRecommendation({
   recommendation,
+  skillOrder,
+  observedItems,
+  sampledGames,
   championId,
   role,
   patch,
@@ -98,7 +98,10 @@ export function ChampionRecommendation({
   spellVersion,
   spells
 }: {
-  recommendation: ChampionRecommendationSummary;
+  recommendation?: ChampionRecommendationSummary | null;
+  skillOrder?: components["schemas"]["SkillOrderDto"] | null;
+  observedItems?: number[];
+  sampledGames?: number | null;
   championId: number;
   role: string;
   patch?: string | null;
@@ -111,11 +114,25 @@ export function ChampionRecommendation({
   spellVersion: string;
   spells: Record<string, { id: string; name: string }>;
 }) {
+  const sample = sampledGames ? ` · Sample of ${sampledGames} games` : "";
+  if ((!recommendation?.available || !recommendation.summary?.items?.length) && observedItems?.length) {
+    return (
+      <section className="rounded-card border border-border/65 bg-surface p-4">
+        <p className="type-kicker text-primary">Recommended setup</p>
+        <h2 className="type-section mt-1">Observed in ranked games</h2>
+        <p className="my-2 text-sm text-muted">{rankTierDisplayLabel(pageRankTier ?? "ALL")}{sample}</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <ItemBuildDisplay allItems={[]} coreItems={observedItems} situationalItems={[]} version={itemVersion} items={items} />
+          {skillOrder ? <SkillOrderRows order={skillOrder} /> : null}
+        </div>
+      </section>
+    );
+  }
+  if (!recommendation) return null;
   const summary = recommendation.summary;
   const core = summary?.items ?? [];
   const runePage = summary?.runePage;
   const spell = summary?.spellPair;
-  const skills = summary?.skillPriority;
   const patches = recommendation.coverage.includedPatches;
   // Build Lab counts every tracked ranked game; a rank filter on the page above does not narrow it,
   // so the difference is stated instead of left to be misread.
@@ -135,9 +152,9 @@ export function ChampionRecommendation({
             <Chip>Any lane opponent</Chip>
           </div>
           <p className="mt-2 text-xs text-muted">
-            Win rates account for the gold lead when each choice was made.
+            Item, rune and spell win rates account for the gold lead when each choice was made.
             {rankFiltered
-              ? ` This setup uses games across all tracked ranks. The ${rankTierDisplayLabel(pageRankTier)} filter applies to the champion stats above.`
+              ? ` The ${rankTierDisplayLabel(pageRankTier)} filter applies to the champion stats and skills. Items, runes and spells use all tracked ranks.`
               : ""}
           </p>
         </div>
@@ -149,7 +166,7 @@ export function ChampionRecommendation({
         </Link>
       </div>
       {recommendation.available ? (
-        <div className="grid px-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className={skillOrder ? "grid px-4 sm:grid-cols-2 lg:grid-cols-4" : "grid px-4 sm:grid-cols-3"}>
           <RecommendationChoice
             label={core.length > 1 ? "Core build" : "First item"}
             option={core[0]}
@@ -180,18 +197,12 @@ export function ChampionRecommendation({
               ) ?? []
             }
           />
-          <RecommendationChoice
-            label="Skill priority"
-            option={skills}
-            name={skills?.actionIds.map(abilityLetter).join(" › ") ?? ""}
-            media={
-              <span className="flex gap-1">
-                {skills?.actionIds.map((id, index) => (
-                  <AbilityPill key={index} letter={abilityLetter(id)} emphasis={index === 0} />
-                ))}
-              </span>
-            }
-          />
+          {skillOrder ? (
+            <div className="min-w-0 border-t border-border/45 py-3 sm:border-l sm:border-t-0 sm:px-4">
+              <p className="type-kicker mb-2 text-muted">Skills · {rankTierDisplayLabel(pageRankTier ?? "ALL")}{sample}</p>
+              <SkillOrderRows order={skillOrder} />
+            </div>
+          ) : null}
         </div>
       ) : (
         <p className="px-4 py-4 text-sm text-muted">

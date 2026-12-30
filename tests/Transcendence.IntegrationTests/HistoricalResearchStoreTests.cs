@@ -72,6 +72,14 @@ public sealed class HistoricalResearchStoreTests(PostgresIntegrationFixture fixt
         beforeAudit.Should().NotBeNullOrWhiteSpace();
         await db.Set<HistoricalResearchPublication>().Where(p => p.ChampionId == champion)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.CheckedAtUtc, DateTime.UtcNow.AddDays(-2)));
+        await using (var competing = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString).Options))
+        await using (await HistoricalProjectionLock.AcquireAsync(competing, HistoricalProjectionLock.Facts, default))
+        {
+            await publisher.RunAsync(default);
+            (await db.Set<HistoricalResearchPublication>().AsNoTracking().SingleAsync(p => p.ChampionId == champion))
+                .CheckedAtUtc.Should().BeBefore(DateTime.UtcNow.AddDays(-1));
+        }
         await publisher.RunAsync(default);
         (await writer.ExecuteAsync(activeParts, default)).Should().Be(beforeAudit);
         (await db.Set<HistoricalResearchPublication>().AsNoTracking().SingleAsync(p => p.ChampionId == champion))

@@ -110,6 +110,8 @@ public sealed class FullHistoryBackfillJob(
         }
     }
 
+    private const string StalledPage = "No older timestamp on a full history page.";
+
     private async Task RunBackfillAsync(
         Guid operationId,
         Guid summonerId,
@@ -147,7 +149,7 @@ public sealed class FullHistoryBackfillJob(
         var activeSeason = await RankedSeasonResolver.GetActiveSeasonAsync(db, now, ct);
 
         var backfill = await GetOrStartBackfillAsync(operationId, summonerId, requestedByUserAccountId, now, ct);
-        if (IsTerminalStatus(backfill.Status) && requestedByUserAccountId == null)
+        if (IsTerminalStatus(backfill.Status))
         {
             await RecomputeSeasonAggregatesAsync(summonerId, activeSeason.SeasonKey, backfill.Status, now, ct);
             await cache.RemoveByTagAsync($"summoner-stats:{summonerId}", ct);
@@ -163,7 +165,7 @@ public sealed class FullHistoryBackfillJob(
         }
 
         await RetryOutstandingFailuresAsync(
-            summoner,
+            backfill, summoner,
             regionalRoute,
             configuredSeasons,
             touchedSeasons,
@@ -237,6 +239,9 @@ public sealed class FullHistoryBackfillJob(
 
             backfill.SkippedExistingFacts += pageIds.Count - pendingIds.Count;
 
+            var failures = await db.SummonerMatchFactFetchFailures
+                .Where(x => x.SummonerId == summonerId && pendingIds.Contains(x.MatchId))
+                .ToDictionaryAsync(x => x.MatchId, ct);
             var detailFetchDeferred = false;
             foreach (var matchId in pendingIds)
             {
@@ -264,21 +269,20 @@ public sealed class FullHistoryBackfillJob(
                     if (result.Fact == null)
                     {
                         backfill.DetailFetchFailures++;
-                        await RecordFetchFailureAsync(
+                        RecordFetchFailure(failures,
                             summonerId,
                             matchId,
                             platformRoute.ToString(),
                             regionalRoute.ToString(),
                             result.FailureMessage ?? "Match detail unavailable.",
-                            now,
-                            ct);
+                            now);
                         continue;
                     }
 
                     db.SummonerMatchFacts.Add(result.Fact);
                     touchedSeasons.Add(result.Fact.SeasonKey);
                     backfill.FactsPersisted++;
-                    await MarkFetchFailureResolvedAsync(summonerId, matchId, now, ct);
+                    if (failures.TryGetValue(matchId, out var prior)) prior.ResolvedAtUtc = now;
                 }
                 catch (OperationCanceledException)
                 {
@@ -292,14 +296,13 @@ public sealed class FullHistoryBackfillJob(
                     // detail and continue; the outstanding-failure retry sweep re-attempts it later.
                     backfill.DetailFetchFailures++;
                     var message = ex.Message.Length > 512 ? ex.Message[..512] : ex.Message;
-                    await RecordFetchFailureAsync(
+                    RecordFetchFailure(failures,
                         summonerId,
                         matchId,
                         platformRoute.ToString(),
                         regionalRoute.ToString(),
                         message,
-                        now,
-                        ct);
+                        now);
                     logger.LogWarning(
                         ex,
                         "[FullHistory] Match {MatchId} for summoner {SummonerId} threw; recorded as a failure and continuing.",
@@ -323,6 +326,7 @@ public sealed class FullHistoryBackfillJob(
                 break;
             }
 
+            var previousCursor = backfill.CursorEndEpochSeconds;
             if (oldestSeenEpochSeconds != long.MaxValue)
             {
                 var nextCursor = Math.Max(0, oldestSeenEpochSeconds - 1);
@@ -332,11 +336,19 @@ public sealed class FullHistoryBackfillJob(
                     : backfill.CursorEndEpochSeconds;
             }
 
+            var stalled = pageIds.Count == pageSize && previousCursor == backfill.CursorEndEpochSeconds;
+            var repeatedStall = stalled && backfill.LastErrorMessage == StalledPage;
+            backfill.LastErrorMessage = stalled ? StalledPage : null;
             backfill.Status = SummonerFullHistoryBackfillStatuses.Running;
             backfill.UpdatedAtUtc = now;
             await db.SaveChangesAsync(ct);
+            if (stalled && !repeatedStall)
+            {
+                shouldContinue = true;
+                break;
+            }
 
-            if (pageIds.Count < pageSize ||
+            if (repeatedStall || pageIds.Count < pageSize ||
                 (backfill.CursorEndEpochSeconds.HasValue &&
                  backfill.CursorEndEpochSeconds.Value <= lowerBoundEpochSeconds))
             {
@@ -387,14 +399,11 @@ public sealed class FullHistoryBackfillJob(
             };
             db.SummonerFullHistoryBackfills.Add(backfill);
         }
-        else if (IsTerminalStatus(backfill.Status) &&
-                 requestedByUserAccountId == null)
+        else if (IsTerminalStatus(backfill.Status) && backfill.OperationId == operationId)
         {
-            backfill.OperationId = operationId;
-            await db.SaveChangesAsync(ct);
             return backfill;
         }
-        else if (requestedByUserAccountId.HasValue && backfill.OperationId != operationId)
+        else if (backfill.OperationId != operationId)
         {
             backfill.RequestedByUserAccountId = requestedByUserAccountId;
             backfill.RequestedAtUtc = now;
@@ -403,7 +412,9 @@ public sealed class FullHistoryBackfillJob(
             backfill.CompletedAtUtc = null;
             backfill.LastErrorMessage = null;
             backfill.UpdatedAtUtc = now;
-            backfill.StartedAtUtc ??= now;
+            backfill.StartedAtUtc = now;
+            backfill.PagesScanned = backfill.MatchIdsDiscovered = backfill.FactsPersisted = 0;
+            backfill.SkippedExistingFacts = backfill.DetailFetchFailures = 0;
         }
 
         backfill.OperationId = operationId;
@@ -509,7 +520,7 @@ public sealed class FullHistoryBackfillJob(
     }
 
     private async Task RetryOutstandingFailuresAsync(
-        Summoner summoner,
+        SummonerFullHistoryBackfill backfill, Summoner summoner,
         RegionalRoute regionalRoute,
         IReadOnlyList<RankedSeasonWindow> configuredSeasons,
         ISet<string> touchedSeasons,
@@ -533,12 +544,14 @@ public sealed class FullHistoryBackfillJob(
         if (!PlatformRouteParser.TryParse(summoner.PlatformRegion ?? string.Empty, out var platformRoute))
             return;
 
+        var retryIds = failures.Select(x => x.MatchId).ToArray();
+        var existingIds = await db.SummonerMatchFacts.AsNoTracking()
+            .Where(x => x.SummonerId == summoner.Id && retryIds.Contains(x.MatchId))
+            .Select(x => x.MatchId).ToHashSetAsync(ct);
         foreach (var failure in failures)
         {
             ct.ThrowIfCancellationRequested();
-            var existing = await db.SummonerMatchFacts
-                .AnyAsync(x => x.SummonerId == summoner.Id && x.MatchId == failure.MatchId, ct);
-            if (existing)
+            if (existingIds.Contains(failure.MatchId))
             {
                 failure.ResolvedAtUtc = now;
                 continue;
@@ -566,6 +579,7 @@ public sealed class FullHistoryBackfillJob(
             }
 
             db.SummonerMatchFacts.Add(result.Fact);
+            backfill.FactsPersisted++;
             touchedSeasons.Add(result.Fact.SeasonKey);
             failure.ResolvedAtUtc = now;
         }
@@ -585,7 +599,7 @@ public sealed class FullHistoryBackfillJob(
         var unresolvedFailures = await db.SummonerMatchFactFetchFailures
             .CountAsync(x => x.SummonerId == summonerId && x.ResolvedAtUtc == null, ct);
 
-        backfill.Status = unresolvedFailures > 0
+        backfill.Status = unresolvedFailures > 0 || backfill.LastErrorMessage == StalledPage
             ? SummonerFullHistoryBackfillStatuses.CompletedWithGaps
             : SummonerFullHistoryBackfillStatuses.Completed;
         backfill.CompletedAtUtc = now;
@@ -603,26 +617,19 @@ public sealed class FullHistoryBackfillJob(
     {
         var failedCount = await db.SummonerMatchFactFetchFailures
             .CountAsync(x => x.SummonerId == backfill.SummonerId && x.ResolvedAtUtc == null, ct);
-        var status = failedCount > 0 ? OperationStatuses.Partial : OperationStatuses.Succeeded;
+        var stalled = backfill.LastErrorMessage == StalledPage;
+        var status = failedCount > 0 || stalled ? OperationStatuses.Partial : OperationStatuses.Succeeded;
         await operations.SetPhaseAsync(operationId, "fullHistory", status, ct);
         await operations.CompleteAsync(operationId, status, new OperationResult(
             SummonerId: backfill.SummonerId, PersistedMatchCount: backfill.FactsPersisted,
-            FailedMatchCount: failedCount, DeferredMatchCount: 0), ct);
+            FailedMatchCount: failedCount, DeferredMatchCount: stalled ? null : 0,
+            WarningCodes: stalled ? ["history_cursor_stalled"] : null), ct);
     }
 
-    private async Task RecordFetchFailureAsync(
-        Guid summonerId,
-        string matchId,
-        string platformRegion,
-        string regionalRoute,
-        string errorMessage,
-        DateTime now,
-        CancellationToken ct)
+    private void RecordFetchFailure(IReadOnlyDictionary<string, SummonerMatchFactFetchFailure> failures,
+        Guid summonerId, string matchId, string platformRegion, string regionalRoute, string errorMessage, DateTime now)
     {
-        var failure = await db.SummonerMatchFactFetchFailures
-            .FirstOrDefaultAsync(x => x.SummonerId == summonerId && x.MatchId == matchId, ct);
-
-        if (failure == null)
+        if (!failures.TryGetValue(matchId, out var failure))
         {
             db.SummonerMatchFactFetchFailures.Add(new SummonerMatchFactFetchFailure
             {
@@ -645,14 +652,6 @@ public sealed class FullHistoryBackfillJob(
         failure.LastErrorMessage = Truncate(errorMessage, 1024);
         failure.LastAttemptAtUtc = now;
         failure.ResolvedAtUtc = null;
-    }
-
-    private async Task MarkFetchFailureResolvedAsync(Guid summonerId, string matchId, DateTime now, CancellationToken ct)
-    {
-        var failure = await db.SummonerMatchFactFetchFailures
-            .FirstOrDefaultAsync(x => x.SummonerId == summonerId && x.MatchId == matchId, ct);
-        if (failure != null)
-            failure.ResolvedAtUtc = now;
     }
 
     private async Task RecomputeSeasonAggregatesAsync(

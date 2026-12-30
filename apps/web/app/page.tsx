@@ -28,7 +28,7 @@ import { platformRegionToSlug } from "@/lib/lolRegions";
 import { DEFAULT_TIERLIST_RANK_TIER } from "@/lib/ranks";
 import { encodeRiotIdPath } from "@/lib/riotid";
 import { LANE_ROLES, roleDisplayLabel } from "@/lib/roles";
-import { getAccessTokenOrRefresh } from "@/lib/sessionToken";
+import { getRenderAccessToken } from "@/lib/sessionToken";
 import { championIconUrl, fetchChampionMap } from "@/lib/staticData";
 import { tierListBoardRows, type TierListBoardResponse } from "@/lib/tierlist";
 import { getTrnClient } from "@/lib/trnClient";
@@ -124,7 +124,7 @@ async function loadHomeLiveData(): Promise<HomeLiveData> {
 
 const loadVerifiedMain = cache(async (): Promise<RiotAccountLink | null> => {
   try {
-    const token = await getAccessTokenOrRefresh();
+    const token = await getRenderAccessToken();
     if (!token.ok) return null;
     const { data } = await getTrnClient().GET("/api/users/me/riot-account", {
       headers: { authorization: `Bearer ${token.accessToken}` }

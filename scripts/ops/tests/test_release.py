@@ -135,6 +135,15 @@ class ContractTests(ReleaseFixture):
         unit = 'scripts/ops/transcendence-release.service'
         self.assertIn(unit, manifest['files'])
         self.assertIn('TimeoutStartSec=3h', (self.bundle / unit).read_text().splitlines())
+        self.assertIn('scripts/ops/postgres-performance-report.sh', manifest['files'])
+        self.assertIn('scripts/ops/web-perf-sweep.sh', manifest['files'])
+        self.assertIn('scripts/ops/transcendence-web-perf.timer', manifest['files'])
+        for name in ('backup', 'backup-full', 'postgres-performance-report', 'web-perf'):
+            unit = f'scripts/ops/transcendence-{name}.service'
+            self.assertIn(unit, manifest['files'])
+            lines = (self.bundle / unit).read_text().splitlines()
+            self.assertIn('IOSchedulingClass=best-effort', lines)
+            self.assertIn('IOSchedulingPriority=7', lines)
         (self.bundle / 'compose.yml').write_text('changed configuration')
         with self.assertRaisesRegex(ValueError, 'checksum'):
             deploy.load_manifest(self.bundle)
@@ -257,6 +266,22 @@ class FakeEngine(deploy.Engine):
 
 
 class DeploymentTests(ReleaseFixture):
+    def test_interrupted_replace_ignores_traffic_even_for_legacy_records(self):
+        engine = FakeEngine(self)
+        traffic = self.root / 'active.yml'
+        traffic.write_text('existing-route')
+        with patch.object(engine, 'wait', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply(engine, mode='replace', traffic_file=traffic)
+        transaction = engine.attempt / 'transaction.json'
+        record = json.loads(transaction.read_text())
+        self.assertIsNone(record['traffic_file'])
+        deploy.write_json(transaction, dict(record, traffic_file=str(traffic)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            engine.recover()
+        self.assertIn('rollback:service,webapi,web', engine.events)
+        self.assertEqual(traffic.read_text(), 'existing-route')
+        self.assertFalse(transaction.exists())
+
     def test_interrupted_rollout_can_recover_without_overwriting_its_baseline(self):
         engine = FakeEngine(self)
         prior = self.root / 'previous.json'

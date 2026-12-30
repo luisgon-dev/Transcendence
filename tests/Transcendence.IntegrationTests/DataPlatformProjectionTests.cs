@@ -196,6 +196,18 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
     }
 
     [Fact]
+    public async Task BuildMembershipIndexCoversTheMatchJoinAndParticipantIdentity()
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        var definition = await db.Database.SqlQueryRaw<string>("""
+            SELECT pg_get_indexdef(indexrelid) AS "Value" FROM pg_index
+            WHERE indexrelid = '"IX_MatchParticipants_BuildMembership"'::regclass AND indisvalid AND indisready
+            """).SingleAsync();
+        definition.Should().Contain("(\"ChampionId\", \"TeamPosition\", \"MatchId\") INCLUDE (\"Id\")");
+    }
+
+    [Fact]
     public async Task MigratorRecoversAnUnrecordedConcurrentParticipantIndex()
     {
         using var scope = fixture.Factory.Services.CreateScope();

@@ -190,8 +190,7 @@ builder.Services.AddHybridCache(options =>
     // instead of being silently dropped, which re-runs DB-bound compute on every cold read.
     options.MaximumPayloadBytes = 8 * 1024 * 1024; // 8 MiB
 });
-// Cache fills run on the caller's DbContext, so they must not be abandoned by a cancelled caller.
-builder.Services.FillCacheEntriesToCompletion();
+builder.Services.FillCacheEntriesToCompletion(cancelFactories: true);
 
 builder.Services.Configure<WorkerJobScheduleOptions>(builder.Configuration.GetSection("Jobs:Schedule"));
 builder.Services.Configure<AnalyticsPressureOptions>(builder.Configuration.GetSection("Analytics:Pressure"));

@@ -37,7 +37,7 @@ public sealed class BackgroundOperationTracker(TranscendenceContext db, IOptions
                 x => x.ResourceKey == resourceKey && x.LeaseToken == leaseToken, ct);
             if (execution is null) await Task.Delay(50, ct);
         }
-        if (execution is null) throw new InvalidOperationException("The pending execution is not yet available.");
+        if (execution is null) throw new OperationBusyException();
         var request = await GrantAsync(execution.Id, owner, ct);
         var children = await db.BackgroundOperations.AsNoTracking()
             .Where(x => x.ParentId == execution.Id).Select(x => x.Id).ToListAsync(ct);
@@ -74,8 +74,23 @@ public sealed class BackgroundOperationTracker(TranscendenceContext db, IOptions
             phaseDtos, result, execution.CompletedAtUtc?.AddDays(Math.Clamp(retention?.Value.CompletedDays ?? 7, 1, 365)));
     }
 
-    public async Task<bool> StartAsync(Guid id, CancellationToken ct = default) =>
-        await MutateAsync(id, row => { row.Status = OperationStatuses.Running; row.RetryAtUtc = null; row.ErrorCode = null; }, ct);
+    public async Task<bool> StartAsync(Guid id, CancellationToken ct = default)
+    {
+        var expired = false;
+        var claimed = await MutateAsync(id, row =>
+        {
+            expired = IsExpiredProbe(row);
+            row.Status = expired ? OperationStatuses.Failed : OperationStatuses.Running;
+            row.RetryAtUtc = null;
+            row.ErrorCode = expired ? "probe_expired" : null;
+            if (expired) row.CompletedAtUtc = DateTime.UtcNow;
+        }, ct);
+        return claimed && !expired;
+    }
+
+    internal static bool IsExpiredProbe(BackgroundOperation row) =>
+        row.Kind == OperationKinds.LiveGameProbe && row.Status is OperationStatuses.Queued or OperationStatuses.Retrying &&
+        row.QueuedAtUtc <= DateTime.UtcNow.AddMinutes(-15);
 
     public async Task SetPhaseAsync(Guid id, string phase, string status, CancellationToken ct = default)
     {

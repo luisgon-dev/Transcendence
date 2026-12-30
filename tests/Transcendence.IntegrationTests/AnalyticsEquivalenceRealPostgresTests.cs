@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,6 +11,7 @@ using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
@@ -30,6 +32,36 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
     private static readonly string?[] Roles = [null, "TOP", "MIDDLE"];
 
     [Fact]
+    public async Task TabularRefreshReadsParticipantsOncePerQueueAndCountsMixedMatchesOnce()
+    {
+        var commands = new List<string>();
+        await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString)
+            .LogTo(commands.Add, [RelationalEventId.CommandExecuted])
+            .Options);
+        var patch = UniquePatch();
+        var match = AddGames(db, patch, "NA1", "MASTER", 103, "MIDDLE", 1, 0).Single();
+        AddParticipant(db, match, null, 104, "JUNGLE", false, 2);
+        AddParticipant(db, match, "MASTER", 105, "TOP", false, 3);
+        SeedBan(db, match, 99);
+        await db.SaveChangesAsync();
+        commands.Clear();
+
+        await RefreshAsync(db, patch);
+
+        commands.Count(sql => sql.Contains("FROM \"MatchParticipants\"")).Should().Be(AnalyticsQueueCatalog.SupportedQueueFamilies.Count);
+        var roles = await db.ChampionRoleTierStats.Where(row => row.Patch == patch).ToListAsync();
+        roles.Sum(row => row.Games).Should().Be(3);
+        roles.Sum(row => row.Wins).Should().Be(1);
+        roles.Single(row => row.ChampionId == 104).RankTier.Should().Be("UNRANKED");
+        var counts = await db.ScopeMatchCountStats.Where(row => row.Patch == patch && row.PlatformRegion == "NA1").ToListAsync();
+        counts.Single(row => row.RankScope == "MASTER").TotalMatches.Should().Be(1);
+        counts.Single(row => row.RankScope == "ALL").TotalMatches.Should().Be(1);
+        (await db.ChampionBanScopeStats.SingleAsync(row => row.Patch == patch && row.PlatformRegion == "NA1" &&
+            row.RankScope == "MASTER")).BannedMatches.Should().Be(1);
+    }
+
+    [Fact]
     public async Task BansAcrossPagesCountEachMatchOnceInEveryApplicableScope()
     {
         await using var db = NewDb();
@@ -48,6 +80,20 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
         bans.Should().HaveCount(8).And.OnlyContain(row => row.BannedMatches == 2049 && row.ChampionId == 99);
         bans.Select(row => row.RankScope).Distinct().Should().BeEquivalentTo("ALL", "EMERALD_PLUS", "MASTER_PLUS", "GRANDMASTER");
         bans.Select(row => row.PlatformRegion).Distinct().Should().BeEquivalentTo("NA1", "ALL");
+    }
+
+    [Fact]
+    public async Task CancelledTabularRefreshRestoresTheCallersTimeout()
+    {
+        await using var db = NewDb();
+        db.Database.SetCommandTimeout(7);
+        var pro = new ChampionProComputeService(db, Options.Create(ComputeOptions()));
+        var builds = new ChampionBuildComputeService(db, Options.Create(ComputeOptions()), NullLogger<ChampionBuildComputeService>.Instance);
+        var refresher = new PrecomputedAnalyticsRefresher(db, builds, pro, Options.Create(new TieringOptions()),
+            NullLogger<PrecomputedAnalyticsRefresher>.Instance);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            refresher.RefreshTabularCoreAsync(UniquePatch(), new CancellationToken(canceled: true)));
+        db.Database.GetCommandTimeout().Should().Be(7);
     }
 
     [Fact]
@@ -381,9 +427,11 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
         var buildService = new ChampionBuildComputeService(db, Options.Create(ComputeOptions()),
             NullLogger<ChampionBuildComputeService>.Instance);
         var proService = new ChampionProComputeService(db, Options.Create(ComputeOptions()));
+        var previousTimeout = db.Database.GetCommandTimeout();
         await new PrecomputedAnalyticsRefresher(db, buildService, proService,
                 Options.Create(new TieringOptions()), NullLogger<PrecomputedAnalyticsRefresher>.Instance)
             .RefreshTabularCoreAsync(patch, CancellationToken.None);
+        db.Database.GetCommandTimeout().Should().Be(previousTimeout);
     }
 
     private static async Task SeedAsync(TranscendenceContext db, string patch)

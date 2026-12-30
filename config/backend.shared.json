@@ -54,6 +54,7 @@
       "HostIoPressureHardPercent": 60
     },
     "Compute": {
+      "UseProPlayrateProjection": false,
       "MinimumGamesRequired": 100,
       "MaturingPatchMinimumGamesRequired": 70,
       "EarlyPatchMinimumGamesRequired": 40,
@@ -98,6 +99,7 @@
     },
     "BuildLab": {
       "Enabled": false,
+      "RetryBackfillOnPressure": true,
       "IncrementalLookbackHours": 1,
       "MatchBatchSize": 25,
       "MaxMatchesPerRun": 500,

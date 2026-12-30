@@ -60,3 +60,12 @@ SELECT gen_random_uuid(), '99.1', 'RANKED_SOLO_DUO', 'ALL', scope, role, champio
        1.0, 0.0, 1.0, 0.5, 20.0, false, now()
 FROM grade_rows
 ON CONFLICT DO NOTHING;
+
+INSERT INTO "TrackedProSummoners" (
+  "Id", "Puuid", "PlatformRegion", "IsActive", "IsPro", "IsHighEloOtp", "Source", "CreatedAtUtc", "UpdatedAtUtc"
+)
+SELECT gen_random_uuid(), "Puuid", "PlatformRegion", true,
+       "Puuid" IN ('perf-puuid-1','perf-puuid-2'), "Puuid" IN ('perf-puuid-2','perf-puuid-3'),
+       'release-stage', now(), now()
+FROM "Summoners" WHERE "Puuid" IN ('perf-puuid-1','perf-puuid-2','perf-puuid-3')
+ON CONFLICT DO NOTHING;

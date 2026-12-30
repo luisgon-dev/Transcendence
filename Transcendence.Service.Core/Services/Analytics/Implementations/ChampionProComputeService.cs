@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
@@ -20,13 +21,16 @@ public sealed class ChampionProComputeService : IChampionProComputeService
 {
     private readonly TranscendenceContext _context;
     private readonly ChampionAnalyticsComputeOptions _options;
+    private readonly ProPlayrateProjection? _projection;
 
     public ChampionProComputeService(
         TranscendenceContext context,
-        IOptions<ChampionAnalyticsComputeOptions> options)
+        IOptions<ChampionAnalyticsComputeOptions> options,
+        ProPlayrateProjection? projection = null)
     {
         _context = context;
         _options = options.Value;
+        _projection = projection;
     }
 
     public async Task<ChampionProBuildsResponse> ComputeProBuildsAsync(
@@ -35,7 +39,8 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         string? role,
         string scope,
         string patch,
-        CancellationToken ct)
+        CancellationToken ct,
+        Guid[]? participantIdsForPair = null)
     {
         var normalizedRegion = string.IsNullOrWhiteSpace(region) ? "ALL" : region.Trim().ToUpperInvariant();
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? "ALL" : role.Trim().ToUpperInvariant();
@@ -79,9 +84,6 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         if (trackedPuuids.Count == 0)
             return new ChampionProBuildsResponse(championId, patch, normalizedRole, normalizedRegion, normalizedScope, [], [], []);
 
-        // Filter participants by summoner id, not the denormalized Puuid: MatchParticipants indexes
-        // SummonerId but not Puuid, so the Puuid test heap-fetched every row the champion ever had
-        // in this role (43K buffers for Ahri mid on prod, against 1.4K this way).
         var trackedSummonerIds = await _context.Summoners
             .AsNoTracking()
             .Where(summoner => trackedPuuids.Contains(summoner.Puuid))
@@ -97,6 +99,9 @@ public sealed class ChampionProComputeService : IChampionProComputeService
             .FromSuccessfulMatches()
             .InRankedSoloQueue()
             .Where(mp => trackedSummonerIds.Contains(mp.SummonerId));
+
+        if (participantIdsForPair != null)
+            participantQuery = participantQuery.Where(mp => participantIdsForPair.Contains(mp.Id));
 
         if (!string.Equals(normalizedRole, "ALL", StringComparison.Ordinal))
             participantQuery = participantQuery.Where(mp => mp.TeamPosition == normalizedRole);
@@ -212,7 +217,7 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         var proSkillByParticipant = (await _context.MatchParticipantSkillOrders
                 .AsNoTracking()
                 .Where(s => proMatchGuids.Contains(s.MatchId))
-                .Select(s => new { s.MatchId, s.ParticipantId, s.FirstThree, s.MaxOrder })
+                .Select(s => new { s.MatchId, s.ParticipantId, s.Sequence, s.FirstThree, s.MaxOrder })
                 .ToListAsync(ct))
             .GroupBy(s => (s.MatchId, s.ParticipantId))
             .ToDictionary(g => g.Key, g => g.First());
@@ -247,7 +252,7 @@ public sealed class ChampionProComputeService : IChampionProComputeService
                     Items = orderedItems,
                     Spell1Id = r.SummonerSpell1Id,
                     Spell2Id = r.SummonerSpell2Id,
-                    SkillOrder = skill is not null ? new SkillOrderDto(skill.FirstThree, skill.MaxOrder) : null,
+                    SkillOrder = skill is not null ? TimelineBuildParser.ReadSkillOrder(championId, skill.Sequence, skill.FirstThree, skill.MaxOrder) : null,
                     RuneInfo = runeInfo
                 };
             })
@@ -377,6 +382,7 @@ public sealed class ChampionProComputeService : IChampionProComputeService
                 row.UniquePlayers))
             .OrderByDescending(c => c.Games)
             .ThenByDescending(c => c.WinRate)
+            .ThenBy(c => c.ChampionId)
             .ToList();
 
         return new ProChampionPlayrateResponse(patch, normalizedRegion, normalizedScope, champions);
@@ -432,21 +438,22 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         // Precomputed only at the all-region scope for a specific role; everything else falls back to live.
         if (normalizedRegion == "ALL" && normalizedRole != "ALL")
         {
-            var key = $"{championId}:{normalizedRole}:{normalizedScope}";
-            var payload = await _context.AnalyticsResponseSnapshots.AsNoTracking()
-                .Where(x => x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature && x.ScopeKey == key && x.Patch == patch)
-                .Select(x => x.Payload)
-                .FirstOrDefaultAsync(ct);
-
-            if (payload != null)
-            {
-                var cached = AnalyticsSnapshotSerialization.Deserialize<ChampionProBuildsResponse>(payload);
-                if (cached != null)
-                    return cached;
-            }
+            var cached = await ReadProBuildsSnapshotAsync(championId, normalizedRole, normalizedScope, patch, ct);
+            if (cached != null) return cached;
         }
 
         return await ComputeProBuildsAsync(championId, region, role, scope, patch, ct);
+    }
+
+    public async Task<ChampionProBuildsResponse?> ReadProBuildsSnapshotAsync(
+        int championId, string role, string scope, string patch, CancellationToken ct)
+    {
+        var key = $"{championId}:{role}:{scope}";
+        var payload = await _context.AnalyticsResponseSnapshots.AsNoTracking()
+            .Where(x => x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature && x.ScopeKey == key && x.Patch == patch)
+            .Select(x => x.Payload)
+            .FirstOrDefaultAsync(ct);
+        return payload == null ? null : AnalyticsSnapshotSerialization.Deserialize<ChampionProBuildsResponse>(payload);
     }
 
     public async Task<ProChampionPlayrateResponse> ComputeProChampionPlayrateFromStatsAsync(
@@ -473,6 +480,8 @@ public sealed class ChampionProComputeService : IChampionProComputeService
             }
         }
 
+        if (_projection != null && await _projection.ReadAsync(patch, ct) is { } players)
+            return ProPlayrateProjection.Aggregate(players, region, scope, patch);
         return await ComputeProChampionPlayrateAsync(region, scope, patch, ct);
     }
 }

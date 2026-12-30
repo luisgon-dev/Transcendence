@@ -2324,6 +2324,7 @@ export interface paths {
                     region?: string;
                     queue?: string;
                     patch?: string;
+                    includeOptionalSections?: boolean;
                 };
                 header?: never;
                 path: {
@@ -2354,6 +2355,67 @@ export interface paths {
                     };
                 };
                 /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/analytics/champions/{championId}/profile/sections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    role?: string;
+                    patch?: string;
+                    rankTier?: string;
+                    region?: string;
+                    queue?: string;
+                    includeRecommendation?: boolean;
+                };
+                header?: never;
+                path: {
+                    championId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ChampionProfileOptionalSections"];
+                        "application/json": components["schemas"]["ChampionProfileOptionalSections"];
+                        "text/json": components["schemas"]["ChampionProfileOptionalSections"];
+                    };
+                };
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
                 429: {
                     headers: {
                         [name: string]: unknown;
@@ -3827,6 +3889,15 @@ export interface paths {
                         "application/problem+json": components["schemas"]["ProblemDetails"];
                     };
                 };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -4203,7 +4274,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/lol/summoners/{region}/{name}/{tag}": {
+    "/api/lol/summoners/{region}/{name}/{tag}/identity": {
         parameters: {
             query?: never;
             header?: never;
@@ -4213,6 +4284,76 @@ export interface paths {
         get: {
             parameters: {
                 query?: never;
+                header?: never;
+                path: {
+                    region: string;
+                    name: string;
+                    tag: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": string;
+                        "application/json": string;
+                        "text/json": string;
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/summoners/{region}/{name}/{tag}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    includePlayedWith?: boolean;
+                };
                 header?: never;
                 path: {
                     region: string;
@@ -4254,6 +4395,52 @@ export interface paths {
                 };
                 /** @description Internal Server Error */
                 500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lol/summoners/{summonerId}/stats/played-with": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    summonerId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["FrequentlyPlayedWithStat"][];
+                        "application/json": components["schemas"]["FrequentlyPlayedWithStat"][];
+                        "text/json": components["schemas"]["FrequentlyPlayedWithStat"][];
+                    };
+                };
+                429: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -5909,6 +6096,10 @@ export interface components {
             coreBuildPath?: components["schemas"]["CoreItemStepDto"][] | null;
             situationalSlots?: components["schemas"]["SituationalSlotDto"][] | null;
             queueFamily: string;
+            /** Format: int32 */
+            sampledGames?: number | null;
+            /** Format: int32 */
+            openingGames?: number | null;
         };
         ChampionBuildsResponseChampionScopedSection: {
             state: components["schemas"]["ChampionSectionState"];
@@ -6001,6 +6192,10 @@ export interface components {
             matchupsState: components["schemas"]["ChampionSectionState"];
             /** Format: date-time */
             matchupsComputedAtUtc?: string | null;
+        };
+        ChampionProfileOptionalSections: {
+            synergies?: components["schemas"]["ChampionSynergiesResponse"] | null;
+            recommendation?: components["schemas"]["ChampionRecommendationSummary"] | null;
         };
         ChampionRecommendationSummary: {
             available: boolean;

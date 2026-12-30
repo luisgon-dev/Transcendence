@@ -135,15 +135,14 @@ counting.
 
 ### Full-response checks and durable snapshot ages
 
-Install `scripts/ops/transcendence-data-health.{service,timer}` and `data-health-sweep.sh` on the
-Docker host. Every five minutes it publishes full streamed response time and fallback failures for
+Install `scripts/ops/transcendence-data-health.{service,timer}` and install `build-lab-capacity.sql` beside `data-health-sweep.sh` on the Docker host. Every five minutes it publishes full streamed response time and fallback failures for
 leaderboards, Ahri and Kronic, plus snapshot ages and full I/O pressure, to the existing node-exporter
 textfile mount. This complements browser Web Vitals and the nightly bounded Lighthouse runner.
 HTTP reads have an outer 14-second timeout in addition to curl's 12-second deadline. The database
 read has a five-second statement budget and an outer eight-second timeout. A database probe failure
 publishes `transcendence_snapshot_probe_failure=1` and retains current page results; it does not
 publish partial snapshot ages or freeze the complete metrics file. The page-data alert covers this
-gauge too. The systemd unit allows 75 seconds for the bounded checks and shutdown margin.
+gauge too. The capacity query has its own five-second statement budget and eight-second outer deadline. A failure sets `transcendence_capacity_probe_failure` and preserves successful page and snapshot checks. The systemd unit allows 75 seconds for the bounded checks and shutdown margin.
 The provisioned rules warn on missing probes, repeated backend fallbacks, leaderboard age above
 thirty minutes (or absent snapshots), and default synergy age above eight hours (or absent snapshots).
 Two rules watch ingestion from outside the worker, because the in-worker ingestion-health alert runs on
@@ -167,3 +166,10 @@ The optional `alerting/desktop.yml` provisioning rule warns only after more than
 20 client-reported update failures in 15 minutes persists for 10 minutes. It uses
 the existing Grafana notification policy, not a new recipient. Review that policy
 before provisioning; client reports can be spoofed, so verify updater health.
+
+
+## Independent collector heartbeat
+
+Install `scripts/ops/prometheus-heartbeat.py` as `/usr/local/lib/transcendence/prometheus-heartbeat.py` on the independent monitoring host. Install the companion systemd service and timer, set `PROMETHEUS_URL` in `/etc/transcendence-collector.conf`, and provision the private Healthchecks ping URL in a root-owned mode 0600 file at `/etc/transcendence-collector-ping.url`. Enable `transcendence-prometheus-heartbeat.timer`. It pings only after observing a successful self-scrape within 90 seconds. Production uses a two-minute check and two-minute grace with the verified homelab email channel. Exercise the alert by isolating the observer's connection to the collector and checking both notification transitions.
+
+The data-health sweep exposes current and pending research champion counts and the age of the oldest pending time-ordered revision. Older UUIDs count toward pending coverage until they change. A lag of -1 means every pending revision predates timestamped UUIDs. Use `increase(historical_research_dimension_reads_total[24h])` by source and catalogued champion for traffic share and the count and sum of `historical_research_canonical_dimension_duration_seconds` for fallback query cost. Cache reuse includes requests sharing a concurrent cache fill.

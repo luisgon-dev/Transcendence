@@ -7,6 +7,14 @@ namespace Transcendence.Service.Core.Tests;
 public class WorkerSchedulingPolicyTests
 {
     [Fact]
+    public void TabularRefreshStartsBetweenQuarterHourArchiveRuns()
+    {
+        var schedule = new WorkerJobScheduleOptions();
+        schedule.ArchiveMatchesCron.Should().Be("*/15 * * * *");
+        schedule.RefreshPrecomputedAnalyticsCron.Should().Be("37 * * * *");
+    }
+
+    [Fact]
     public void BuildDescriptors_DefaultAndDevelopmentProfiles_KeepMandatoryBaselineParity()
     {
         var policy = CreatePolicyWithDevelopmentOverrides(new WorkerSchedulingProfileDefinition
@@ -172,11 +180,11 @@ public class WorkerSchedulingPolicyTests
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshChampionMatchupsJobId &&
             x.IsEnabled &&
-            x.CronExpression == "*/5 * * * *");
+            x.CronExpression == "* * * * *");
         descriptors.Should().Contain(x =>
             x.JobId == WorkerRecurringJobPolicy.RefreshChampionBuildSnapshotsJobId &&
             x.IsEnabled &&
-            x.CronExpression == "10 */6 * * *");
+            x.CronExpression == "* * * * *");
         descriptors.Should().Contain(x => x.JobId == WorkerRecurringJobPolicy.RefreshChampionAnalyticsAdaptiveJobId && x.IsEnabled && x.CronExpression == "*/5 * * * *");
         descriptors.Should().Contain(x => x.JobId == WorkerRecurringJobPolicy.ChampionAnalyticsIngestionJobId && x.IsEnabled && x.CronExpression == "*/2 * * * *");
         descriptors.Should().Contain(x => x.JobId == WorkerRecurringJobPolicy.SummonerMaintenanceJobId && x.IsEnabled && x.CronExpression == "*/5 * * * *");

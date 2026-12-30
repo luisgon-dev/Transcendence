@@ -104,6 +104,40 @@ public sealed class AuthTokenConcurrencyTests(PostgresIntegrationFixture fixture
     }
 
     [Fact]
+    public async Task Concurrent_login_failures_both_count()
+    {
+        var user = await RegisterAsync();
+        await using var left = NewDb();
+        await using var right = NewDb();
+        var gate = new ReadGate();
+        Task<AuthTokenResponse?> Login(TranscendenceContext db) =>
+            Auth(ReadBarrier.Wrap(new UserAccountRepository(db), gate, "GetByEmailNormalizedAsync"))
+                .LoginAsync(new(user.Email, "incorrect-password"));
+        (await Task.WhenAll(Login(left), Login(right))).Should().OnlyContain(result => result == null);
+        (await left.UserAccounts.AsNoTracking().SingleAsync(x => x.Id == user.Id)).FailedLoginAttempts.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Login_cannot_commit_an_account_read_before_a_password_reset()
+    {
+        var user = await RegisterAsync();
+        await using var login = NewDb();
+        var repository = new UserAccountRepository(login);
+        var original = await repository.GetByIdAsync(user.Id);
+        await using var reset = NewDb();
+        var token = new UserPasswordResetToken { Id = Guid.NewGuid(), UserAccountId = user.Id,
+            TokenHash = Guid.NewGuid().ToString(), ExpiresAtUtc = DateTime.UtcNow.AddMinutes(10) };
+        reset.UserPasswordResetTokens.Add(token);
+        await reset.SaveChangesAsync();
+        (await new UserAccountRepository(reset).TryCompletePasswordResetAsync(
+            token.Id, user.Id, "changed-password-hash", DateTime.UtcNow)).Should().BeTrue();
+        // The login context still tracks the account from before reset.
+        original!.PasswordHash.Should().NotBe("changed-password-hash");
+        (await Auth(repository).LoginAsync(new(user.Email, Password))).Should().BeNull();
+        (await reset.UserRefreshTokens.AnyAsync(x => x.UserAccountId == user.Id && x.RevokedAtUtc == null)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Concurrent_password_resets_consume_the_token_once_and_revoke_sessions()
     {
         var user = await RegisterAsync();
@@ -205,6 +239,7 @@ public sealed class AuthTokenConcurrencyTests(PostgresIntegrationFixture fixture
             if (method.Name != MethodName) return result;
             return result switch
             {
+                Task<UserAccount?> task => ReadThenWaitAsync(task),
                 Task<UserRefreshToken?> task => ReadThenWaitAsync(task),
                 Task<UserPasswordResetToken?> task => ReadThenWaitAsync(task),
                 _ => throw new InvalidOperationException("Unexpected read barrier method.")

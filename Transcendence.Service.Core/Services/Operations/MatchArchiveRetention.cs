@@ -136,10 +136,20 @@ public sealed class MatchArchiveRetention(
     IOptions<MatchArchiveOptions> options,
     IMatchArchiveDestination destination,
     MatchArchiveTelemetry telemetry,
-    ILogger<MatchArchiveRetention> logger)
+    ILogger<MatchArchiveRetention> logger,
+    MaintenanceWriteBudget? writeBudget = null)
 {
     private const string AdvisoryName = "transcendence-match-archive-v1";
+
+    internal static Task<bool> HasOverdueChunkAsync(TranscendenceContext db, CancellationToken ct)
+    {
+        var cutoff = DateTime.UtcNow.AddDays(-1);
+        return db.MatchArchiveChunks.AnyAsync(c => c.CompletedAtUtc == null &&
+            c.VerifiedAtUtc != null && c.CreatedAtUtc < cutoff, ct);
+    }
+
     private MatchArchiveOptions Settings => options.Value;
+    private readonly MaintenanceWriteBudget budget = writeBudget ?? new(db, Options.Create(new MaintenanceWriteBudgetOptions()));
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -229,12 +239,21 @@ public sealed class MatchArchiveRetention(
                 chunk.VerifiedAtUtc = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
             }
+            await HistoricalArchiveReplay.ReadVerifiedManifestAsync(directory, chunk, 500, ct);
+            if (chunk.LegacySource)
+            {
+                var pending = await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id)
+                    .Select(x => x.MatchId).Take(501).ToListAsync(ct);
+                await HistoricalArchiveReplay.VerifyLegacyMembersAsync(directory, manifest, pending, ct);
+            }
             // Verify every cascade member before EACH prune window; a stale/corrupt NAS is never authority to delete.
             if (!tables.Select(x => x.Name).ToHashSet().SetEquals(manifest.Rows.Keys))
                 throw new InvalidDataException("Verified archive no longer covers the complete match cascade");
             foreach (var table in tables)
                 await MatchArchiveFiles.VerifyAsync(Path.Combine(directory, table.Name + ".csv.gz"), manifest.Rows[table.Name], ct);
             var batch = Math.Clamp(Settings.DeleteBatch, 1, 250);
+            var rowsPerMatch = (int)Math.Clamp(Math.Ceiling(manifest.Rows.Values.Sum(file => (double)file.Count) /
+                Math.Max(1, manifest.FrozenMatches)), 1, int.MaxValue / 250);
             while (await WithinBudgetAsync(started, initialWal, ct))
             {
                 var ids = await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id).OrderBy(x => x.MatchId)
@@ -249,31 +268,20 @@ public sealed class MatchArchiveRetention(
                     logger.LogInformation("Archive chunk {ChunkId} completed: {Matches} raw matches verified on NAS and pruned.", chunk.Id, chunk.FrozenMatches);
                     return;
                 }
-                if (await MissingFactsAsync(ids, ct))
-                {
-                    logger.LogInformation("Archive chunk {ChunkId} is waiting for current compact analytics facts; verified raw sources retained.", chunk.Id);
-                    return;
-                }
+                var saturated = await budget.SaturatedJournalAsync(ct);
                 db.Database.SetCommandTimeout(Math.Clamp(Settings.DeleteTimeoutSeconds, 1, 120));
                 try
                 {
-                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
-                    // Serialize each small prune with patch promotion, including a new active patch insertion.
-                    await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"Patches\" IN SHARE MODE", ct);
-                    if ((await ProtectedPatchesAsync(ct)).Contains(chunk.Patch)) return;
-                    await db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).ExecuteDeleteAsync(ct);
-                    await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id && ids.Contains(x.MatchId)).ExecuteDeleteAsync(ct);
-                    if (chunk.LegacySource)
-                        await db.Database.ExecuteSqlRawAsync("DELETE FROM _patch_archive_pending WHERE \"Id\"=ANY({0})", new object[] { ids.ToArray() }, ct);
-                    chunk.PrunedMatches += ids.Count;
-                    chunk.LastError = null;
-                    await db.SaveChangesAsync(ct);
-                    await transaction.CommitAsync(ct);
-                    telemetry.Pruned(ids.Count);
+                    var pruned = 0;
+                    await budget.RunAsync(MaintenanceWriteBudget.Archive, ids.Count, rowsPerMatch, async (allowed, token) =>
+                    {
+                        pruned = await PruneAsync(chunk, ids.Take(allowed).ToList(), token);
+                        return pruned * rowsPerMatch;
+                    }, ct, preserveShared: saturated);
+                    if (pruned == 0 || saturated) return;
                 }
                 catch (PostgresException error) when (error.SqlState is "57014" or "55P03" && batch > 1)
                 {
-                    await db.Entry(chunk).ReloadAsync(ct);
                     // The whole transaction has rolled back, including its checkpoint.
                     await db.Entry(chunk).ReloadAsync(ct);
                     batch = Math.Max(1, (batch + 1) / 2);
@@ -315,6 +323,29 @@ public sealed class MatchArchiveRetention(
         }
     }
 
+    private async Task<int> PruneAsync(MatchArchiveChunk chunk, List<Guid> ids, CancellationToken ct)
+    {
+        if (await MissingFactsAsync(ids, ct))
+        {
+            logger.LogInformation("Archive chunk {ChunkId} is waiting for current compact analytics facts.", chunk.Id);
+            return 0;
+        }
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"Patches\" IN SHARE MODE", ct);
+        if ((await ProtectedPatchesAsync(ct)).Contains(chunk.Patch)) return 0;
+        await db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).ExecuteDeleteAsync(ct);
+        db.Set<ProPlayrateChange>().Add(new ProPlayrateChange { Id = Guid.CreateVersion7(), RemovedPatch = chunk.Patch });
+        await db.MatchArchiveEntries.Where(x => x.ChunkId == chunk.Id && ids.Contains(x.MatchId)).ExecuteDeleteAsync(ct);
+        if (chunk.LegacySource)
+            await db.Database.ExecuteSqlRawAsync("DELETE FROM _patch_archive_pending WHERE \"Id\"=ANY({0})", new object[] { ids.ToArray() }, ct);
+        chunk.PrunedMatches += ids.Count;
+        chunk.LastError = null;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        telemetry.Pruned(ids.Count);
+        return ids.Count;
+    }
+
     private async Task<MatchArchiveChunk?> FreezeAsync(CancellationToken ct)
     {
         var protectedPatches = await ProtectedPatchesAsync(ct);
@@ -354,6 +385,7 @@ public sealed class MatchArchiveRetention(
 
         var eligible = db.Matches.IgnoreQueryFilters().Where(x => ids.Contains(x.Id) && x.Status == FetchStatus.Success &&
             (x.QueueId == 420 || (x.QueueId == 0 && x.QueueType == "420")) && x.Duration >= 300 && x.Patch != null && x.Patch != "");
+        if (await db.Set<BuildLabMatchFact>().AnyAsync(f => ids.Contains(f.MatchId) && f.NeedsCapture, ct)) return true;
         if (Settings.RequireHistoricalFacts && await eligible.AnyAsync(x => !db.Set<HistoricalMatchManifest>().Any(manifest =>
                 manifest.SchemaVersion == HistoricalParticipantFact.CurrentSchemaVersion && manifest.MatchId == x.Id &&
                 manifest.LastVerifiedAtUtc != null && manifest.FactPayload.Length > 0 &&
@@ -453,19 +485,18 @@ public sealed class MatchArchiveRetention(
         if (ids.Count > frozen || ids.Count > 500) throw new InvalidDataException("Legacy frozen count does not match its checkpoint");
         var chunk = new MatchArchiveChunk
         {
-            Id = Guid.NewGuid(), Patch = lines[0], RelativePath = relative, FrozenMatches = frozen,
+            Id = Guid.NewGuid(), Patch = lines[0], RelativePath = relative, FrozenMatches = frozen, ManifestJson = "",
             PrunedMatches = frozen - ids.Count, CreatedAtUtc = DateTime.UtcNow, LegacySource = true
         };
         if (lines[3] == "1")
         {
-            var manifestPath = Path.Combine(directory, "_manifest.json");
-            chunk.ManifestJson = await File.ReadAllTextAsync(manifestPath, ct);
-            var manifest = JsonSerializer.Deserialize<ArchiveManifest>(chunk.ManifestJson, MatchArchiveFiles.Json)
-                ?? throw new InvalidDataException("Missing verified legacy manifest");
+            var (manifest, text) = await HistoricalArchiveReplay.ReadVerifiedManifestAsync(directory, chunk, 500, ct);
+            chunk.ManifestJson = text;
             if (manifest.Patch != chunk.Patch || manifest.FrozenMatches != frozen ||
                 !MatchArchiveCatalog.Build(db.Model, chunk.Id).Select(x => x.Name).ToHashSet().SetEquals(manifest.Rows.Keys))
                 throw new InvalidDataException("Legacy manifest does not cover the current raw-match cascade");
-            foreach (var file in manifest.Rows)
+            await HistoricalArchiveReplay.VerifyLegacyMembersAsync(directory, manifest, ids, ct);
+            foreach (var file in manifest.Rows.Where(file => file.Key != "Matches"))
                 await MatchArchiveFiles.VerifyAsync(Path.Combine(directory, file.Key + ".csv.gz"), file.Value, ct);
             chunk.VerifiedAtUtc = DateTime.UtcNow;
         }

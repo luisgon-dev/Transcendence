@@ -1,3 +1,4 @@
+import errno
 import importlib.util
 import io
 import json
@@ -46,7 +47,9 @@ class NativeImageTests(unittest.TestCase):
                                  ["docker", "image", "inspect", "--platform", native.PLATFORM, official])
             with patch.object(native.os, "getuid", create=True, return_value=0), \
                  patch.object(native.os, "getgid", create=True, return_value=0):
-                self.assertIn("--pull=never", engine.tool(official, tmp, ["pg_verifybackup"]))
+                command = engine.tool(official, tmp, ["pg_verifybackup"])
+                self.assertIn("--pull=never", command)
+                self.assertEqual(command[-6:], ["ionice", "-c", "2", "-n", "7", "pg_verifybackup"])
 
     def test_offline_archive_uses_content_address_never_a_tag(self):
         info, _, root, child = self.fixture()
@@ -64,6 +67,72 @@ class NativeImageTests(unittest.TestCase):
                 RuntimeError("official reference unavailable"), json.dumps(root)
             ]), self.assertRaisesRegex(ValueError, "official OCI index"):
                 engine.cached_image(info, recovery=True)
+
+    def test_source_image_survives_eviction_without_repeated_exports(self):
+        info, official, root, child = self.fixture()
+        digest = self.index.removeprefix("sha256:")
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = native.NativeBackups(Mock(), tmp)
+            archive = Path(tmp) / "source-images" / (digest + ".tar")
+            archived_tag = native.OFFICIAL + ":trn-backup-" + digest
+            cached = True
+            commands = []
+
+            def docker(args):
+                nonlocal cached
+                commands.append(args[2])
+                if args[2] == "inspect":
+                    if not cached:
+                        raise RuntimeError("No such image")
+                    return json.dumps(child if "--platform" in args else root)
+                if args[2] == "tag":
+                    self.assertEqual(args[3:], [official, archived_tag])
+                elif args[2] == "save":
+                    self.assertEqual(args[-1], archived_tag)
+                    Path(args[4]).write_bytes(b"archive")
+                elif args[2] == "load":
+                    self.assertEqual(args[3:], ["--input", str(archive)])
+                    cached = True
+                else:
+                    self.fail(str(args))
+
+            with patch.object(engine, "call", side_effect=docker):
+                engine.ensure_source_image(info)
+                self.assertEqual(archive.read_bytes(), b"archive")
+                engine.ensure_source_image(info)
+                cached = False
+                engine.ensure_source_image(info)
+            self.assertEqual(commands, ["inspect", "inspect", "tag", "save", "inspect", "inspect",
+                                        "inspect", "load", "inspect", "inspect"])
+
+    def test_failed_source_export_leaves_no_partial_archive(self):
+        info, _, root, child = self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = native.NativeBackups(Mock(), tmp)
+
+            def interrupted(args):
+                if args[2] == "inspect":
+                    return json.dumps(child if "--platform" in args else root)
+                if args[2] == "save":
+                    Path(args[4]).write_bytes(b"incomplete")
+                    raise RuntimeError("export interrupted")
+
+            with patch.object(engine, "call", side_effect=interrupted), self.assertRaisesRegex(RuntimeError, "export interrupted"):
+                engine.ensure_source_image(info)
+            self.assertEqual(list((Path(tmp) / "source-images").iterdir()), [])
+
+    def test_reloaded_source_image_must_match_the_running_manifest(self):
+        info, _, root, child = self.fixture()
+        child["Descriptor"]["digest"] = self.index
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = native.NativeBackups(Mock(), tmp)
+            directory = Path(tmp) / "source-images"
+            directory.mkdir()
+            (directory / (self.index.removeprefix("sha256:") + ".tar")).touch()
+            with patch.object(engine, "call", side_effect=[
+                RuntimeError("No such image"), b"", json.dumps(root), json.dumps(child)
+            ]), self.assertRaisesRegex(ValueError, "official platform manifest"):
+                engine.ensure_source_image(info)
 
     def test_rejects_untrusted_references_and_unknown_legacy_indexes_without_docker(self):
         info, _, _, _ = self.fixture()
@@ -119,6 +188,73 @@ class NativeRetentionTests(unittest.TestCase):
                 native.retention([dict(id='a' * 64, time='2026-01-01', tags=tags)])
 
 
+class RecoveryStartupTests(unittest.TestCase):
+    def test_startup_reports_an_oom_exit_without_waiting_for_the_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = native.NativeBackups(Mock(), Path(temp))
+            engine.api.command_timeout.return_value = 60
+            exited = Mock(returncode=0, stdout="false 137 true unhealthy")
+            with patch.object(native.subprocess, "run", return_value=exited), patch.object(native.time, "sleep") as sleep:
+                with self.assertRaisesRegex(RuntimeError, "exit 137, OOM true"):
+                    engine.wait_for_recovery("test-recovery")
+            sleep.assert_not_called()
+
+    def test_transient_inspection_failures_and_long_wal_replay_can_reach_readiness(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = native.NativeBackups(Mock(), Path(temp))
+            engine.api.command_timeout.return_value = 60
+            observations = [
+                native.subprocess.TimeoutExpired("docker inspect", 15),
+                Mock(returncode=1, stderr="Cannot connect to the Docker daemon: dial unix /run/docker.sock: no such file or directory"),
+                Mock(returncode=0, stdout="true 0 false unhealthy"),
+                Mock(returncode=0, stdout="true 0 false healthy")
+            ]
+            with patch.object(native.subprocess, "run", side_effect=observations) as inspect, patch.object(native.time, "sleep"):
+                engine.wait_for_recovery("test-recovery")
+            self.assertEqual(inspect.call_count, len(observations))
+
+    def test_unreachable_daemon_cannot_extend_the_restore_deadline(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        engine = native.NativeBackups(Mock(), Path(temp.name))
+        engine.api.command_timeout.return_value = 10
+        with patch.object(native.time, "monotonic", side_effect=[0, 0, 10, 10]), patch.object(native.time, "sleep"), \
+             patch.object(native.subprocess, "run", side_effect=native.subprocess.TimeoutExpired("docker inspect", 10)) as inspect:
+            with self.assertRaisesRegex(RuntimeError, "exceeded"):
+                engine.wait_for_recovery("recovery")
+        self.assertEqual(inspect.call_args.kwargs["timeout"], 10)
+
+    def test_missing_container_fails_before_the_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = native.NativeBackups(Mock(), Path(temp))
+            engine.api.command_timeout.return_value = 60
+            with patch.object(native.subprocess, "run", return_value=Mock(returncode=1, stderr="No such object: recovery")):
+                with self.assertRaisesRegex(RuntimeError, "disappeared"):
+                    engine.wait_for_recovery("recovery")
+
+
+class RecoveryDirectoryTests(unittest.TestCase):
+    def test_full_snapshot_needs_no_combined_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            engine = native.NativeBackups(Mock(), workspace)
+            with patch.object(engine, "call") as run:
+                data = engine.recovery_directory("image", workspace, [workspace / "input-0"])
+            self.assertEqual(data, workspace / "input-0")
+            run.assert_not_called()
+
+    def test_incrementals_can_recover_on_filesystems_without_hard_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            inputs = [workspace / "input-0", workspace / "input-1"]
+            engine = native.NativeBackups(Mock(), workspace)
+            with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "unsupported")), patch.object(engine, "call") as run:
+                output = engine.recovery_directory("image", workspace, inputs)
+            self.assertEqual(output, workspace / "combined")
+            self.assertEqual(run.call_args.args[0][-6:], ["pg_combinebackup", "--copy", "--output",
+                                                          str(output), *map(str, inputs)])
+
+
 class NativeExtractionTests(unittest.TestCase):
     def test_archive_traversal_and_links_are_rejected_before_any_extraction(self):
         for name, kind in (('../escape', tarfile.REGTYPE), ('/escape', tarfile.REGTYPE),
@@ -169,6 +305,15 @@ class NativeExtractionTests(unittest.TestCase):
 
 
 class NativeBackupGuardTests(unittest.TestCase):
+    def test_full_backup_preserves_longer_or_unlimited_summary_retention(self):
+        for minutes, changed in [(0, False), (1440, True), (20160, False), (40320, False)]:
+            with self.subTest(minutes=minutes), tempfile.TemporaryDirectory() as tmp:
+                engine = native.NativeBackups(Mock(), Path(tmp))
+                with patch.object(engine, "sql", side_effect=[str(minutes)] + [""] * (1 + changed) + ["on"]) as sql:
+                    engine.prepare_source()
+                    commands = [c.args[0] for c in sql.call_args_list]
+                    self.assertEqual("ALTER SYSTEM SET wal_summary_keep_time = '14d';" in commands, changed)
+
     def test_walsender_exit_between_discovery_and_ionice_is_safe(self):
         with tempfile.TemporaryDirectory() as temporary:
             engine = native.NativeBackups(Mock(), Path(temporary))
@@ -176,7 +321,7 @@ class NativeBackupGuardTests(unittest.TestCase):
             seen = set()
             with patch.object(engine, 'sql', side_effect=['123', '']), \
                  patch.object(engine, 'call', side_effect=RuntimeError('ionice failed')) as ionice:
-                engine.idle_backends(application, seen)
+                engine.lower_backup_priority(application, seen)
                 ionice.assert_called_once()
                 self.assertEqual(seen, set())
 
@@ -187,7 +332,7 @@ class NativeBackupGuardTests(unittest.TestCase):
             with patch.object(engine, 'sql', return_value='123'), \
                  patch.object(engine, 'call', side_effect=RuntimeError('ionice failed')):
                 with self.assertRaisesRegex(RuntimeError, 'ionice failed'):
-                    engine.idle_backends(application, set())
+                    engine.lower_backup_priority(application, set())
 
     def test_successful_walsender_priority_change_is_not_repeated(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -195,10 +340,10 @@ class NativeBackupGuardTests(unittest.TestCase):
             application = 'trn-native-backup-001122aabbcc'
             seen = set()
             with patch.object(engine, 'sql', return_value='123'), patch.object(engine, 'call') as ionice:
-                engine.idle_backends(application, seen)
-                engine.idle_backends(application, seen)
+                engine.lower_backup_priority(application, seen)
+                engine.lower_backup_priority(application, seen)
                 ionice.assert_called_once_with(['docker', 'exec', '--user', 'postgres', engine.container,
-                                                'ionice', '-c', '3', '-p', '123'])
+                                                'ionice', '-c', '2', '-n', '7', '-p', '123'])
                 self.assertEqual(seen, {123})
 
     def test_daily_without_a_verified_parent_never_starts_a_full_scan(self):

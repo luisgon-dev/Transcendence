@@ -69,6 +69,37 @@ public class ChampionAnalyticsControllerTests
     }
 
     [Fact]
+    public async Task CompactProfile_LeavesOptionalReadsToThePinnedSectionsRequest()
+    {
+        var reads = 0;
+        var controller = ScopedProfileController(_ =>
+        {
+            reads++;
+            return Task.FromResult(Synergies());
+        }, TimeSpan.FromSeconds(2));
+
+        var core = await controller.GetProfile(103, patch: "15.1", includeOptionalSections: false);
+        var profile = core.Result.Should().BeOfType<OkObjectResult>().Subject.Value
+            .Should().BeOfType<ChampionProfileAnalyticsResponse>().Subject;
+        profile.WinRates.ByRoleTier.Should().ContainSingle();
+        profile.Synergies.Should().BeNull();
+        reads.Should().Be(0);
+
+        var wrongPatch = await controller.GetProfileSections(103, profile.EffectiveRole, "15.2");
+        wrongPatch.Result.Should().BeOfType<OkObjectResult>().Subject.Value
+            .Should().BeEquivalentTo(new ChampionProfileOptionalSections(null, null));
+        reads.Should().Be(0);
+
+        var matching = await controller.GetProfileSections(103, profile.EffectiveRole, profile.PatchSelection.EffectivePatch!,
+            includeRecommendation: false);
+        var sections = matching.Result.Should().BeOfType<OkObjectResult>().Subject.Value
+            .Should().BeOfType<ChampionProfileOptionalSections>().Subject;
+        sections.Synergies!.BestPartners.Should().ContainSingle();
+        sections.Recommendation.Should().BeNull();
+        reads.Should().Be(1);
+    }
+
+    [Fact]
     public async Task GetProfile_AnswersWithoutSynergies_WhenTheFillOutlastsTheBudget()
     {
         var pending = new TaskCompletionSource<ChampionSynergiesResponse>();

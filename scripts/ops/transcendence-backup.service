@@ -10,7 +10,8 @@ Environment=TRN_RELEASE_TEXTFILE_DIR=/var/lib/transcendence-perf/textfile
 ExecStart=/usr/bin/python3 -B /var/lib/transcendence-release/current/scripts/ops/release_backup.py backup-native
 UMask=0077
 Nice=19
-IOSchedulingClass=idle
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 CPUQuota=100%
 MemoryMax=1G
 TimeoutStartSec=3h

@@ -10,6 +10,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.DependencyInjection;
+using Transcendence.Service.Workers;
+using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Npgsql;
 using Transcendence.Analytics.Columnar;
 using Transcendence.Data;
@@ -20,13 +24,14 @@ using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Models.Service;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.Analytics.Historical;
+using Transcendence.Service.Core.Services.Coaching;
 using Transcendence.Service.Core.Services.Analytics;
 using Xunit.Abstractions;
 
 namespace Transcendence.IntegrationTests;
 
 [Collection(PostgresIntegrationCollection.Name)]
-public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output) : IAsyncLifetime
+public sealed partial class MatchArchivePostgresTests(PostgresIntegrationFixture fixture, ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly string name = "archive_" + Guid.NewGuid().ToString("N");
     private readonly string root = Path.Combine(Path.GetTempPath(), "archive-" + Guid.NewGuid().ToString("N"));
@@ -449,11 +454,115 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         output.WriteLine($"492 matches; CSV={csvBytes} bytes, Parquet={parquetBytes} bytes; conversion={conversion.Elapsed.TotalMilliseconds:F1} ms; max storage slice={gate.Slices.Max(s => s.Seconds):F3} s; CSV subset={csvTimer.Elapsed.TotalMilliseconds:F1} ms; checked Parquet subset={parquetTimer.Elapsed.TotalMilliseconds:F1} ms");
     }
 
+    private async Task<(HistoricalColumnarSource Source, DuckDbHistoricalColumnarArchive Adapter)> ConvertTestArchiveAsync(bool legacy)
+    {
+        var chunk = await SeedArchiveChunkAsync("columnar", 1, DateTime.UtcNow.AddDays(-3), legacy);
+        var raw = JsonSerializer.Deserialize<ArchiveManifest>(chunk.ManifestJson, MatchArchiveFiles.Json)!;
+        var source = new HistoricalColumnarSource(settings.Directory, Path.Combine(settings.Directory, chunk.RelativePath),
+            chunk.RelativePath, ColumnarStorage.HashText(chunk.ManifestJson), raw);
+        var adapter = new DuckDbHistoricalColumnarArchive(Options.Create(new HistoricalAnalyticsOptions()),
+            NullLogger<DuckDbHistoricalColumnarArchive>.Instance);
+        await adapter.ConvertAsync(source, CancellationToken.None);
+        return (source, adapter);
+    }
+
+    [Fact]
+    public async Task HistoricalColumnar_MissingNamedColumnsAllowCsvFallback()
+    {
+        var ct = CancellationToken.None;
+        var (source, adapter) = await ConvertTestArchiveAsync(legacy: false);
+        var directory = ColumnarStorage.DerivedDirectory(source);
+        var manifest = await ColumnarStorage.ReadCurrentManifestAsync(source, 1_048_576, ct);
+        // Keep the checksum valid so the reader reaches the incompatible schema.
+        File.Copy(Path.Combine(directory, "matches.parquet"), Path.Combine(directory, "participants.parquet"), overwrite: true);
+        manifest!.Files["participants"] = manifest.Files["matches"];
+        await MatchArchiveFiles.WriteAtomicAsync(Path.Combine(directory, "_manifest.json"), JsonSerializer.Serialize(manifest, MatchArchiveFiles.Json), ct);
+        await using var reader = await adapter.TryOpenAsync(source, ct);
+        await Assert.ThrowsAsync<HistoricalColumnarReadException>(() => reader!.ReadRosterAsync(ct));
+    }
+
+    [Fact]
+    public async Task HistoricalColumnar_LegacyArchiveKeepsAbsentSourcesAndRejectsInventedCheckpointRows()
+    {
+        var ct = CancellationToken.None;
+        var (source, adapter) = await ConvertTestArchiveAsync(legacy: true);
+        await using (var reader = await adapter.TryOpenAsync(source, ct))
+        {
+            var roster = await reader!.ReadRosterAsync(ct);
+            var selected = new HashSet<Guid> { roster.Matches.Single().Id };
+            var projection = await reader.ReadProjectionAsync(selected, ct);
+            projection.Items.Should().HaveCount(10);
+            projection.Anchors.Should().BeEmpty();
+            projection.Frames.Should().BeNull();
+            projection.Purchases.Should().BeNull();
+        }
+
+        var manifest = await ColumnarStorage.ReadCurrentManifestAsync(source, 1_048_576, ct);
+        manifest!.Files["frames"] = manifest.Files["frames"] with { Rows = 1 };
+        var partial = ColumnarStorage.PartialDirectory(source);
+        Directory.Move(ColumnarStorage.DerivedDirectory(source), partial);
+        await MatchArchiveFiles.WriteAtomicAsync(Path.Combine(partial, "_partial.json"), JsonSerializer.Serialize(manifest, MatchArchiveFiles.Json), ct);
+        var restarted = await ColumnarStorage.ReadPartialAsync(source, 1_048_576, ct);
+        restarted.Files.Should().BeEmpty("a checkpoint cannot claim frames without a raw timeline source");
+    }
+
     private sealed class ColumnarTimingGate : IStorageMaintenanceSliceGate
     {
         public List<(bool Expired, double Seconds)> Slices { get; } = [];
         public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken cancellationToken, int? maximumSeconds = null) =>
             new StorageMaintenanceSlice(null, cancellationToken, TimeSpan.FromSeconds(60), (expired, seconds) => Slices.Add((expired, seconds)));
+    }
+
+    [Fact]
+    public async Task HistoricalVerificationHasAValidCoveringIndex()
+    {
+        var definition = await db.Database.SqlQueryRaw<string>("""
+            SELECT pg_get_indexdef(indexrelid) AS "Value" FROM pg_index
+            WHERE indexrelid = 'historical."IX_ParticipantFacts_RollupVerification"'::regclass AND indisvalid AND indisready
+            """).SingleAsync();
+        definition.Should().Contain("\"PlatformRegion\", \"RankTier\", \"RankProvenance\"")
+            .And.Contain("INCLUDE (\"Win\", \"GoldDiffAt15\", \"XpDiffAt15\", \"CsDiffAt15\")");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistoricalRetryReloadsTheCommittedCursorAndDoesNotDoubleCount(bool persistent)
+    {
+        var options = Options.Create(new HistoricalAnalyticsOptions
+        {
+            MatchBatchSize = 2, MaxIncrementalMatchesPerRun = 1, MaxDiscoveryPagesPerRun = 1, BatchDelayMilliseconds = 0
+        });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(), NullLogger<HistoricalArchiveReplay>.Instance);
+        var materializer = new HistoricalAnalyticsMaterializer(db, options, replay, NullLogger<HistoricalAnalyticsMaterializer>.Instance);
+        var match = await SeedCompetitiveAsync(DateTime.UtcNow.AddDays(-1), 103, 112);
+        await db.Matches.Where(m => m.Id == match.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.FetchedAt, DateTime.UtcNow));
+        db.ChangeTracker.Clear();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE SEQUENCE attempts;
+            CREATE FUNCTION conflict() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('attempts') <= 2 THEN RAISE serialization_failure; END IF;
+                RETURN NULL;
+            END $$;
+            CREATE TRIGGER force_conflict BEFORE INSERT ON historical."ResearchPublications"
+                FOR EACH STATEMENT EXECUTE FUNCTION conflict();
+            """);
+        if (persistent)
+        {
+            Func<Task> run = () => materializer.RunAsync(AnalyticsProjectionMode.Incremental, default);
+            (await run.Should().ThrowAsync<PostgresException>()).Which.SqlState.Should().Be(PostgresErrorCodes.SerializationFailure);
+            (await db.Database.SqlQueryRaw<long>("SELECT last_value AS \"Value\" FROM attempts").SingleAsync()).Should().Be(2);
+            (await db.Set<HistoricalRawScanCursor>().AsNoTracking().AnyAsync()).Should().BeFalse();
+            (await db.Set<HistoricalResearchStat>().AsNoTracking().AnyAsync()).Should().BeFalse();
+            return;
+        }
+
+        await db.Database.ExecuteSqlRawAsync("ALTER SEQUENCE attempts RESTART WITH 2");
+        await materializer.RunAsync(AnalyticsProjectionMode.Incremental, default);
+        (await db.Set<HistoricalMatchManifest>().AsNoTracking().SingleAsync()).MatchId.Should().Be(match.Id);
+        (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion)
+            .SumAsync(s => s.Games)).Should().Be(1);
     }
 
     [Fact]
@@ -586,16 +695,65 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         (await db.Set<HistoricalResearchStat>().Where(s => s.ChampionId == 103 && s.Dimension == HistoricalResearchDimension.Champion).SumAsync(s => s.Games)).Should().Be(5);
     }
 
+    [Fact]
+    public async Task Overdue_archive_repairs_only_one_frozen_slice_under_soft_pressure_and_none_under_hard_pressure()
+    {
+        var now = DateTime.UtcNow;
+        var gate = new HistoricalPressureTestGate();
+        var options = Options.Create(new HistoricalAnalyticsOptions { MatchBatchSize = 50 });
+        var replay = new HistoricalArchiveReplay(db, options, Options.Create(settings), new TestDestination(),
+            NullLogger<HistoricalArchiveReplay>.Instance);
+        var historical = new HistoricalAnalyticsMaterializer(db, options, replay,
+            NullLogger<HistoricalAnalyticsMaterializer>.Instance, pressure: gate);
+        var coaching = new CoachingFactMaterializer(db, Options.Create(new CoachingOptions { BatchSize = 50 }),
+            NullLogger<CoachingFactMaterializer>.Instance, pressure: gate);
+        var other = await SeedCompetitiveAsync(now.AddDays(-100), 103, 112);
+        var chunk = new MatchArchiveChunk { Id = Guid.NewGuid(), Patch = "archive-old", RelativePath = "archive-old/pressure",
+            FrozenMatches = 9, CreatedAtUtc = now, VerifiedAtUtc = now };
+        db.MatchArchiveChunks.Add(chunk);
+        for (var i = 0; i < 9; i++)
+        {
+            var match = await SeedCompetitiveAsync(now.AddDays(-90 + i), 103, 112);
+            db.MatchArchiveEntries.Add(new MatchArchiveEntry { ChunkId = chunk.Id, MatchId = match.Id, Chunk = chunk });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        async Task Check(int expected)
+        {
+            await historical.RunAsync(AnalyticsProjectionMode.Backfill, default);
+            var result = await coaching.RefreshAsync(AnalyticsProjectionMode.Backfill, default);
+            result.PressureDeferred.Should().BeTrue();
+            result.Benchmarks.Should().Be(0);
+            (await db.Set<HistoricalMatchManifest>().CountAsync()).Should().Be(expected);
+            (await db.Set<CoachingMatchMaterialization>().CountAsync()).Should().Be(expected);
+            (await db.Set<HistoricalMatchManifest>().AnyAsync(m => m.MatchId == other.Id)).Should().BeFalse();
+            (await db.Set<CoachingMatchMaterialization>().AnyAsync(m => m.MatchId == other.Id)).Should().BeFalse();
+        }
+        gate.IncrementalOnly = true;
+        await Check(0);
+        await db.MatchArchiveChunks.Where(c => c.Id == chunk.Id).ExecuteUpdateAsync(s =>
+            s.SetProperty(c => c.CreatedAtUtc, now.AddDays(-2)));
+        gate.IncrementalOnly = false;
+        await Check(0);
+        gate.IncrementalOnly = true;
+        await Check(8);
+        await Check(9);
+        (await db.MatchArchiveEntries.CountAsync()).Should().Be(9);
+    }
+
     private sealed class HistoricalPressureTestGate : IAnalyticsPressureGate
     {
         public bool Allowed { get; set; }
-        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) => ValueTask.FromResult(Allowed);
+        public bool IncrementalOnly { get; set; }
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Allowed || IncrementalOnly && mode == AnalyticsProjectionMode.Incremental);
     }
 
     private Task<HistoricalArchiveImport> ImportAsync(MatchArchiveChunk chunk) => db.Set<HistoricalArchiveImport>().AsNoTracking()
         .SingleAsync(i => i.ArchiveChunkId == chunk.Id);
 
-    private async Task<MatchArchiveChunk> SeedArchiveChunkAsync(string label, int count, DateTime createdAt)
+    private async Task<MatchArchiveChunk> SeedArchiveChunkAsync(string label, int count, DateTime createdAt, bool legacy = false)
     {
         const string patch = "archive-old";
         var relative = $"{patch}/{label}";
@@ -635,7 +793,10 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
                      ("Matches", matches), ("MatchParticipants", participants), ("MatchParticipantItems", items),
                      ("MatchParticipantTimelineSnapshots", snapshots), ("MatchTimelineFetchStates", timelines), ("MatchParticipantItemPurchases", purchases)
                  })
+        {
+            if (legacy && table is "MatchParticipantTimelineSnapshots" or "MatchParticipantItemPurchases") continue;
             manifest.Rows[table] = await MatchArchiveFiles.ExportAsync(new StringReader(csv.ToString()), Path.Combine(path, table + ".csv.gz"), CancellationToken.None);
+        }
         var manifestJson = JsonSerializer.Serialize(manifest, MatchArchiveFiles.Json);
         await MatchArchiveFiles.WriteAtomicAsync(Path.Combine(path, "_manifest.json"), manifestJson, CancellationToken.None);
         await MatchArchiveFiles.WriteAtomicAsync(Path.Combine(path, "_DONE"), "", CancellationToken.None);
@@ -669,6 +830,42 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch { MatchId = match.Id, Patch = match.Patch!, MaterializedAtUtc = DateTime.UtcNow });
         await db.SaveChangesAsync();
         return match;
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Pending_local_capture_drains_before_prune_without_publication(bool enabled, bool capture)
+    {
+        var match = await SeedAsync(facts: true);
+        var facts = db.Set<BuildLabMatchFact>();
+        await BuildLabFactPipeline.EnqueueAsync(db, match.Patch!, match.Id, DateTime.UtcNow, default);
+        await retention.RunAsync(default);
+        (await db.Matches.AnyAsync(m => m.Id == match.Id)).Should().BeTrue();
+
+        using var http = new HttpClient();
+        var store = new ResearchClickHouse(http, Options.Create(new ResearchClickHouseOptions()));
+        var services = new ServiceCollection();
+        services.AddSingleton(store);
+        services.AddScoped(_ => new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(db.Database.GetConnectionString()).Options));
+        services.AddScoped<BuildLabFactPipeline>();
+        services.AddSingleton<IStorageMaintenanceSliceGate>(new StorageMaintenanceSliceGate(Options.Create(settings), telemetry));
+        await using var provider = services.BuildServiceProvider();
+        using var worker = new BuildLabFactWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new BuildLabOptions { Enabled = enabled, CaptureMatchFacts = capture }),
+            NullLogger<BuildLabFactWorker>.Instance);
+        await worker.StartAsync(default);
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (await facts.AnyAsync(f => f.NeedsCapture, timeout.Token))
+                await Task.Delay(50, timeout.Token);
+        }
+        finally { await worker.StopAsync(default); }
+        (await facts.SingleAsync()).NeedsPublication.Should().BeTrue();
+        await retention.RunAsync(default);
+        (await db.Matches.AnyAsync(m => m.Id == match.Id)).Should().BeFalse();
     }
 
     [Fact]
@@ -714,6 +911,50 @@ public sealed class MatchArchivePostgresTests(PostgresIntegrationFixture fixture
         (await db.MatchParticipants.IgnoreQueryFilters().SingleAsync(x => x.MatchId == match.Id)).TeamPosition
             .Should().Be("line one\nline two with \"quoted\" data");
         (await db.SummonerMatchFacts.CountAsync(x => x.MatchId == match.MatchId)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resume_requires_the_verified_NAS_manifest(bool missing)
+    {
+        var match = await SeedAsync(facts: false);
+        await retention.RunAsync(CancellationToken.None);
+        var chunk = await db.MatchArchiveChunks.SingleAsync();
+        var file = Path.Combine(settings.Directory, chunk.RelativePath, "_manifest.json");
+        if (missing) File.Delete(file);
+        else await File.WriteAllTextAsync(file, chunk.ManifestJson.Replace("archive-old", "archive-wrong"));
+        db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch
+            { MatchId = match.Id, Patch = match.Patch!, MaterializedAtUtc = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+        Func<Task> run = () => retention.RunAsync(CancellationToken.None);
+        await run.Should().ThrowAsync<InvalidDataException>();
+        (await db.Matches.IgnoreQueryFilters().AnyAsync(m => m.Id == match.Id)).Should().BeTrue();
+        File.Exists(Path.Combine(settings.Directory, chunk.RelativePath, "_DONE")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Verified_legacy_archive_requires_actual_pending_ids_even_for_equal_counts()
+    {
+        var match = await SeedAsync(facts: false);
+        await retention.RunAsync(CancellationToken.None);
+        var chunk = await db.MatchArchiveChunks.SingleAsync();
+        var directory = Path.Combine(settings.Directory, chunk.RelativePath);
+        await db.MatchArchiveEntries.ExecuteDeleteAsync();
+        await db.MatchArchiveChunks.ExecuteDeleteAsync();
+        db.ChangeTracker.Clear();
+        await db.Database.ExecuteSqlRawAsync("CREATE TABLE _patch_archive_pending (\"Id\" uuid PRIMARY KEY)");
+        await db.Database.ExecuteSqlAsync($"INSERT INTO _patch_archive_pending (\"Id\") VALUES ({match.Id})");
+        var state = Path.Combine(settings.MaintenanceDirectory, "current");
+        await File.WriteAllTextAsync(state, $"{chunk.Patch}\n/nas/{chunk.RelativePath}\n1\n1\n");
+        var manifest = JsonSerializer.Deserialize<ArchiveManifest>(chunk.ManifestJson, MatchArchiveFiles.Json)!;
+        manifest.Rows["Matches"] = await MatchArchiveFiles.ExportAsync(
+            new StringReader($"Id,Patch\n{Guid.NewGuid()},{chunk.Patch}\n"), Path.Combine(directory, "Matches.csv.gz"), CancellationToken.None);
+        await File.WriteAllTextAsync(Path.Combine(directory, "_manifest.json"), JsonSerializer.Serialize(manifest, MatchArchiveFiles.Json));
+        Func<Task> adopt = () => retention.AdoptLegacyAsync("/nas", CancellationToken.None);
+        await adopt.Should().ThrowAsync<InvalidDataException>().WithMessage("*Pending match IDs*");
+        (await db.MatchArchiveChunks.AnyAsync()).Should().BeFalse();
+        File.Exists(state).Should().BeTrue();
     }
 
     [Fact]

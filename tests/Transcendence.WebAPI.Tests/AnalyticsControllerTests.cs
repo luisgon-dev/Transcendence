@@ -37,7 +37,7 @@ public class AnalyticsControllerTests
             Mock.Of<IChampionAnalyticsService>(),
             new AnalyticsPatchQueryService(db),
             Options.Create(new MultiRegionIngestionOptions()),
-            new AnalyticsPublicationService(db));
+            Mock.Of<IAnalyticsPublicationService>());
 
         var result = await controller.GetStatus(CancellationToken.None);
 
@@ -91,7 +91,7 @@ public class AnalyticsControllerTests
             Mock.Of<IChampionAnalyticsService>(),
             new AnalyticsPatchQueryService(db),
             Options.Create(new MultiRegionIngestionOptions()),
-            new AnalyticsPublicationService(db));
+            Mock.Of<IAnalyticsPublicationService>());
 
         var result = await controller.GetPatches(null, CancellationToken.None);
 
@@ -111,7 +111,7 @@ public class AnalyticsControllerTests
             Mock.Of<IChampionAnalyticsService>(),
             new AnalyticsPatchQueryService(db),
             Options.Create(new MultiRegionIngestionOptions()),
-            new AnalyticsPublicationService(db));
+            Mock.Of<IAnalyticsPublicationService>());
 
         var result = await controller.GetPatches("normal", CancellationToken.None);
 
@@ -180,7 +180,7 @@ public class AnalyticsControllerTests
             service.Object,
             new AnalyticsPatchQueryService(db),
             Options.Create(new MultiRegionIngestionOptions()),
-            new AnalyticsPublicationService(db));
+            Mock.Of<IAnalyticsPublicationService>());
 
         var result = await controller.GetTierList(queue: "normal", ct: CancellationToken.None);
 

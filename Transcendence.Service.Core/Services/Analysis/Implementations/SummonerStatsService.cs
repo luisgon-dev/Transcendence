@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analysis;
 using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Jobs;
@@ -574,79 +575,41 @@ public class SummonerStatsService(
     private async Task<IReadOnlyList<PlayedWithEntry>> ComputePlayedWithAsync(Guid summonerId, int recentMatches,
         int topCount, CancellationToken ct)
     {
-        // Step 1: anchor on the summoner's own participation in their most recent matches
-        // (carries my team + my result per match). Bounded by recentMatches.
-        var anchor = await db.MatchParticipants
-            .AsNoTracking()
-            .Where(mp => mp.SummonerId == summonerId)
-            .OrderByDescending(mp => mp.Match.MatchDate)
-            .Select(mp => new { mp.MatchId, mp.TeamId, mp.Win })
-            .Take(recentMatches)
-            .ToListAsync(ct);
+        var participants = db.MatchParticipants.IgnoreQueryFilters().AsNoTracking();
+        var recent = participants
+            .Where(p => p.SummonerId == summonerId && p.Match.Status != FetchStatus.PermanentlyUnfetchable)
+            .OrderByDescending(p => p.Match.MatchDate)
+            .ThenByDescending(p => p.MatchId)
+            .Select(p => new { p.MatchId, p.TeamId, p.Win })
+            .Take(recentMatches);
 
-        if (anchor.Count == 0)
-            return [];
-
-        var anchorByMatch = anchor
-            .GroupBy(a => a.MatchId)
-            .ToDictionary(g => g.Key, g => g.First());
-        var matchIds = anchorByMatch.Keys.ToList();
-
-        // Step 2: co-participants in those matches (excluding self), via the indexed MatchId IN (...).
-        // Their rows share heap pages with the anchor rows just read. Names are deliberately not
-        // joined here: up to 900 co-participants each cost a Summoners index + heap read, which
-        // was most of this method's disk reads on prod, while only the top few are shown.
-        var coRows = await db.MatchParticipants
-            .AsNoTracking()
-            .Where(mp => matchIds.Contains(mp.MatchId) && mp.SummonerId != summonerId)
-            .Select(mp => new { mp.MatchId, mp.SummonerId, mp.TeamId })
-            .ToListAsync(ct);
-
-        var top = coRows
-            .GroupBy(r => r.SummonerId)
-            .Select(g =>
+        var partners =
+            from own in recent
+            join other in participants on own.MatchId equals other.MatchId
+            where other.SummonerId != summonerId
+            group new { SameTeam = other.TeamId == own.TeamId, own.Win } by other.SummonerId into games
+            where games.Count() >= 2
+            select new
             {
-                var sameTeamGames = 0;
-                var sameTeamWins = 0;
-                foreach (var row in g)
-                {
-                    if (!anchorByMatch.TryGetValue(row.MatchId, out var me))
-                        continue;
-                    if (row.TeamId == me.TeamId)
-                    {
-                        sameTeamGames++;
-                        if (me.Win) sameTeamWins++;
-                    }
-                }
+                SummonerId = games.Key,
+                GamesTogether = games.Count(),
+                SameTeamGames = games.Count(g => g.SameTeam),
+                SameTeamWins = games.Count(g => g.SameTeam && g.Win)
+            };
 
-                return (SummonerId: g.Key, GamesTogether: g.Count(), SameTeamGames: sameTeamGames,
-                    SameTeamWins: sameTeamWins);
-            })
-            .Where(e => e.GamesTogether >= 2)
-            .OrderByDescending(e => e.GamesTogether)
-            .ThenByDescending(e => e.SameTeamGames)
-            .Take(topCount)
-            .ToList();
+        var leaders = partners
+            .OrderByDescending(p => p.GamesTogether)
+            .ThenByDescending(p => p.SameTeamGames)
+            .ThenBy(p => p.SummonerId)
+            .Take(topCount);
 
-        if (top.Count == 0)
-            return [];
-
-        // Step 3: names for the shown partners only.
-        var topIds = top.Select(e => e.SummonerId).ToList();
-        var names = await db.Summoners
-            .AsNoTracking()
-            .Where(s => topIds.Contains(s.Id))
-            .Select(s => new { s.Id, s.GameName, s.TagLine })
-            .ToDictionaryAsync(s => s.Id, ct);
-
-        return top
-            .Select(e =>
-            {
-                var name = names.GetValueOrDefault(e.SummonerId);
-                return new PlayedWithEntry(e.SummonerId, name?.GameName, name?.TagLine, e.GamesTogether,
-                    e.SameTeamGames, e.SameTeamWins);
-            })
-            .ToList();
+        return await (
+            from leader in leaders
+            join name in db.Summoners on leader.SummonerId equals name.Id
+            orderby leader.GamesTogether descending, leader.SameTeamGames descending, leader.SummonerId
+            select new PlayedWithEntry(leader.SummonerId, name.GameName, name.TagLine,
+                leader.GamesTogether, leader.SameTeamGames, leader.SameTeamWins)
+        ).ToListAsync(ct);
     }
 
     public async Task<IReadOnlyList<ChampionMasteryEntry>> GetTopMasteryAsync(Guid summonerId, int top,

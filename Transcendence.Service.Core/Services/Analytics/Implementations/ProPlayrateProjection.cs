@@ -1,0 +1,138 @@
+using System.Data;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Transcendence.Data;
+using Transcendence.Service.Core.Queries;
+using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Operations;
+
+namespace Transcendence.Service.Core.Services.Analytics.Implementations;
+
+public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<ChampionAnalyticsComputeOptions> configuration,
+    IAnalyticsPressureGate? pressure = null, IStorageMaintenanceSliceGate? gate = null)
+{
+    private const int PlayerPage = 16;
+    internal sealed record PlayerCount(int ChampionId, string? Role, int Games, int Wins);
+    internal sealed record Player(string Puuid, string Platform, bool Pro, bool HighElo, IReadOnlyList<PlayerCount> Counts);
+    private sealed record PlayerSnapshot(string Puuid, string PlatformRegion, bool IsPro, bool IsHighEloOtp, string? Counts);
+
+    public async Task RefreshAsync(CancellationToken ct)
+    {
+        if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return;
+        await StorageMaintenanceSlices.RunAsync(gate, "pro-playrate-invalidation", InvalidateAsync, ct);
+        if (!configuration.Value.UseProPlayrateProjection) return;
+        var pageSize = PlayerPage;
+        if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
+        {
+            if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct)) return;
+            pageSize = 1;
+        }
+        await StorageMaintenanceSlices.RunAsync(gate, "pro-playrate-players", token => RefreshPageAsync(pageSize, token), ct);
+    }
+
+    private static Task<bool> LockAsync(TranscendenceContext db, CancellationToken ct) =>
+        db.Database.SqlQueryRaw<bool>("SELECT pg_try_advisory_xact_lock(1463942901,17292) AS \"Value\"").SingleAsync(ct);
+
+    private async Task InvalidateAsync(CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockAsync(db, ct)) return;
+        await db.Database.ExecuteSqlRawAsync("""
+            WITH page AS MATERIALIZED (SELECT * FROM "ProPlayrateChanges" ORDER BY "Id" LIMIT 2048),
+            players AS MATERIALIZED (
+                SELECT DISTINCT jsonb_array_elements_text("Players"::jsonb) AS puuid FROM page
+                UNION
+                SELECT mp."Puuid" FROM page JOIN "MatchParticipants" mp ON mp."MatchId"=page."MatchId"
+                WHERE page."ResolveParticipants" AND mp."Puuid" IS NOT NULL
+            ), invalidated AS (
+                UPDATE "ProPlayratePlayers" SET "Counts"=NULL
+                WHERE "Counts" IS NOT NULL AND ("Puuid" IN (SELECT puuid FROM players)
+                    OR "Patch" IN (SELECT "RemovedPatch" FROM page WHERE "RemovedPatch" IS NOT NULL))
+            )
+            DELETE FROM "ProPlayrateChanges" WHERE "Id" IN (SELECT "Id" FROM page)
+            """, ct);
+        await transaction.CommitAsync(ct);
+    }
+
+    private async Task RefreshPageAsync(int pageSize, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        if (!await LockAsync(db, ct)) return;
+        var patch = await db.Patches.Where(p => p.IsActive).OrderByDescending(p => p.ReleaseDate)
+            .ThenByDescending(p => p.Version).Select(p => p.Version).FirstOrDefaultAsync(ct);
+        if (patch is null) return;
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "ProPlayratePlayers" ("Patch","Puuid")
+            SELECT DISTINCT {patch},r."Puuid" FROM "TrackedProSummoners" r
+            WHERE r."IsActive" AND (r."IsPro" OR r."IsHighEloOtp") AND trim(r."Puuid")<>''
+            ON CONFLICT DO NOTHING
+            """, ct);
+        var keys = await db.Database.SqlQuery<string>($"""
+            SELECT p."Puuid" AS "Value" FROM "ProPlayratePlayers" p
+            WHERE p."Patch"={patch} AND p."Counts" IS NULL AND EXISTS (
+                SELECT 1 FROM "TrackedProSummoners" r WHERE r."Puuid"=p."Puuid" AND r."IsActive" AND (r."IsPro" OR r."IsHighEloOtp"))
+            ORDER BY age(p.xmin) DESC,p."Puuid" LIMIT {pageSize}
+            """).ToArrayAsync(ct);
+        if (keys.Length > 0)
+        {
+            var counts = await db.MatchParticipants.AsNoTracking().OnPatch(patch).FromSuccessfulMatches().InRankedSoloQueue()
+                .Where(p => p.Puuid != null && keys.Contains(p.Puuid))
+                .GroupBy(p => new { p.Puuid, p.ChampionId, p.TeamPosition })
+                .Select(g => new { g.Key.Puuid, g.Key.ChampionId, g.Key.TeamPosition, Games = g.Count(), Wins = g.Count(p => p.Win) })
+                .ToListAsync(ct);
+            var byPlayer = counts.ToLookup(p => p.Puuid);
+            var payloads = keys.Select(key => JsonSerializer.Serialize(byPlayer[key].Select(p => new PlayerCount(
+                p.ChampionId, p.TeamPosition, p.Games, p.Wins)).OrderBy(p => p.ChampionId).ThenBy(p => p.Role, StringComparer.Ordinal))).ToArray();
+            await db.Database.ExecuteSqlAsync($"""
+                UPDATE "ProPlayratePlayers" p SET "Counts"=v.counts FROM unnest({keys}::text[],{payloads}::text[]) AS v(puuid,counts)
+                WHERE p."Patch"={patch} AND p."Puuid"=v.puuid
+                """, ct);
+        }
+        await transaction.CommitAsync(ct);
+    }
+
+    internal async Task<List<Player>?> ReadAsync(string patch, CancellationToken ct)
+    {
+        if (!configuration.Value.UseProPlayrateProjection || db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return null;
+        var members = await db.Database.SqlQuery<PlayerSnapshot>($"""
+            WITH roster AS MATERIALIZED (
+                SELECT "Puuid","PlatformRegion","IsPro","IsHighEloOtp" FROM "TrackedProSummoners"
+                WHERE "IsActive" AND ("IsPro" OR "IsHighEloOtp") AND trim("Puuid")<>''
+            ), page AS MATERIALIZED (SELECT * FROM "ProPlayrateChanges" ORDER BY "Id" LIMIT 2049),
+            dirty AS (
+                SELECT 1 FROM page WHERE "RemovedPatch"={patch} OR "Players"::jsonb ?| ARRAY(SELECT "Puuid" FROM roster)
+                UNION ALL SELECT 1 FROM page JOIN "MatchParticipants" mp ON mp."MatchId"=page."MatchId"
+                    JOIN roster r ON r."Puuid"=mp."Puuid" WHERE page."ResolveParticipants"
+                UNION ALL SELECT 1 WHERE (SELECT count(*) FROM page)>2048
+            )
+            SELECT r."Puuid",r."PlatformRegion",r."IsPro",r."IsHighEloOtp",
+                   CASE WHEN NOT EXISTS (SELECT 1 FROM dirty) THEN p."Counts" END AS "Counts"
+            FROM roster r LEFT JOIN "ProPlayratePlayers" p ON p."Patch"={patch} AND p."Puuid"=r."Puuid"
+            """).ToListAsync(ct);
+        members.RemoveAll(m => string.IsNullOrWhiteSpace(m.Puuid));
+        if (members.Any(m => m.Counts == null)) return null;
+        return members.Select(m => new Player(m.Puuid, m.PlatformRegion, m.IsPro, m.IsHighEloOtp,
+            JsonSerializer.Deserialize<PlayerCount[]>(m.Counts!)!)).ToList();
+    }
+
+    internal static ProChampionPlayrateResponse Aggregate(IEnumerable<Player> roster, string? region, string scope, string patch)
+    {
+        var normalized = string.IsNullOrWhiteSpace(region) ? "ALL" : region.Trim().ToUpperInvariant();
+        var platforms = AnalyticsScopeMath.ResolvePlatformsForRegion(normalized);
+        scope = ChampionProComputeService.NormalizeProScope(scope);
+        var counts = roster.Where(p => (normalized == "ALL" || platforms.Contains(p.Platform.ToUpperInvariant())) &&
+                (scope == "all" || (scope == "pro" ? p.Pro : p.HighElo)))
+            .DistinctBy(p => p.Puuid, StringComparer.Ordinal)
+            .SelectMany(p => p.Counts.Select(c => new { p.Puuid, Count = c }))
+            .GroupBy(p => p.Count.ChampionId)
+            .Select(g =>
+            {
+                var wins = g.Sum(x => x.Count.Wins);
+                var games = g.Sum(x => x.Count.Games);
+                return new ProChampionPlayrateDto(g.Key, games, wins, (double)wins / games, g.Select(x => x.Puuid).Distinct().Count());
+            })
+            .OrderByDescending(r => r.Games).ThenByDescending(r => r.WinRate).ThenBy(r => r.ChampionId).ToList();
+        return new ProChampionPlayrateResponse(patch, normalized, scope, counts);
+    }
+}

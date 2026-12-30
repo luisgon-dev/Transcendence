@@ -20,15 +20,8 @@ import {
 const PROXY_REFRESH_TIMEOUT_MS = 4000;
 
 export const config = {
-  // Run on page navigations so the access token is refreshed AND persisted before
-  // server components render. The header's session check (AccountNav -> getSessionMe)
-  // and the admin layout (requireAdminSession) otherwise refresh during render, where
-  // cookie writes can't persist — which burns the single-use, rotated refresh token and
-  // intermittently logs valid users out. Excludes API routes (route handlers manage
-  // their own auth in a writable context), Next internals, and static files. Static files
-  // are matched by a fixed extension set rather than "any path ending in `.<word>`", so a
-  // future page route that ends in a dotted segment still gets token refresh instead of
-  // silently falling back to render-time refresh.
+  // Refresh on real page navigations before read-only rendering. API handlers own
+  // their cookie updates. Match known static extensions so dotted page paths still run.
   matcher: [
     "/((?!api|_next/static|_next/image|favicon.ico|icon.svg|.*\\.(?:css|js|mjs|map|json|txt|xml|ico|png|jpe?g|gif|svg|webp|avif|woff2?|ttf|otf|eot|webmanifest)$).*)"
   ]

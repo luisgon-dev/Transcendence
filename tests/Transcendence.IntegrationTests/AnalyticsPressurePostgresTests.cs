@@ -9,6 +9,12 @@ using Transcendence.Service.Core.Services.Analytics;
 
 namespace Transcendence.IntegrationTests;
 
+internal sealed class TestAnalyticsPressure(bool hard) : IAnalyticsPressureGate
+{
+    public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(!hard && mode == AnalyticsProjectionMode.Incremental);
+}
+
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class AnalyticsPressurePostgresTests(PostgresIntegrationFixture fixture)
 {

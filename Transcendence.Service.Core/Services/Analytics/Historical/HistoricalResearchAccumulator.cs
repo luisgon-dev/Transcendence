@@ -100,7 +100,7 @@ internal static class HistoricalResearchAccumulator
                     }, ct);
             await db.Database.ExecuteSqlAsync($"""
                 INSERT INTO historical."ResearchPublications" ("SchemaVersion","ChampionId","Revision","PublishedRows")
-                SELECT {HistoricalParticipantFact.CurrentSchemaVersion}, champion, gen_random_uuid(), 0
+                SELECT {HistoricalParticipantFact.CurrentSchemaVersion}, champion, uuidv7(), 0
                 FROM unnest({deltas.Select(d => d.ChampionId).Distinct().Order().ToArray()}) AS champion
                 ORDER BY champion
                 ON CONFLICT ("SchemaVersion","ChampionId") DO UPDATE SET "Revision"=excluded."Revision"

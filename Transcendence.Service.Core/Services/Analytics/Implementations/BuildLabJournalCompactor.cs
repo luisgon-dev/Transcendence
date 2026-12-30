@@ -7,20 +7,24 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Operations;
+using Transcendence.Service.Core.Services.Diagnostics;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 
 public sealed record BuildLabCompactionResult(int ShardsPublished, int SegmentsMerged, int SourceRows, int PublishedRows,
-    bool PressureDeferred, bool StorageDeferred = false, int MergePages = 0, int RetiredRowsDeleted = 0);
+    bool PressureDeferred, bool StorageDeferred = false, int MergePages = 0, int RetiredRowsDeleted = 0, bool BudgetDeferred = false);
 
 public sealed class BuildLabJournalCompactor(
     TranscendenceContext context,
     IOptions<BuildLabOptions> optionsAccessor,
     ILogger<BuildLabJournalCompactor> logger,
     IAnalyticsPressureGate? pressure = null,
-    IStorageMaintenanceSliceGate? storageGate = null)
+    IStorageMaintenanceSliceGate? storageGate = null,
+    BuildLabTelemetry? telemetry = null,
+    MaintenanceWriteBudget? writeBudget = null)
 {
     private readonly BuildLabOptions options = optionsAccessor.Value;
+    private readonly MaintenanceWriteBudget budget = writeBudget ?? new(context, Options.Create(new MaintenanceWriteBudgetOptions()), pressure);
 
     public async Task<BuildLabCompactionResult> CompactAsync(CancellationToken ct)
     {
@@ -31,14 +35,22 @@ public sealed class BuildLabJournalCompactor(
             .Take(Math.Clamp(options.PatchesToRetain, 1, 64)).ToArrayAsync(ct);
         var maxTail = Math.Clamp(options.JournalMaxTailRowsPerChampion, 1, 1_000_000);
         var maxBatches = Math.Clamp(options.JournalMaxTailBatchesPerChampion, 1, 4096);
+        var saturatedTail = options.SaturatedTailRowThreshold();
+        var urgentBatches = options.CapacityAwareScheduling ? maxBatches - maxBatches / 4 : maxBatches;
         var minimumRows = Math.Clamp(options.JournalCompactionMinTailRows, 1, maxTail);
         var ageCutoff = DateTime.UtcNow.AddSeconds(-Math.Clamp(options.JournalCompactionMaxTailAgeSeconds, 0, 86_400));
         var candidates = await context.Set<BuildLabShardHead>().AsNoTracking()
             .Where(row => retained.Contains(row.Patch) &&
-                ((row.PendingRows > 0 && (row.PendingRows >= minimumRows || row.PendingBatches >= maxBatches || row.FirstPendingAtUtc <= ageCutoff)) ||
+                ((row.PendingRows > 0 && (row.PendingRows >= minimumRows || row.PendingBatches >= urgentBatches || row.FirstPendingAtUtc <= ageCutoff)) ||
                  context.Set<BuildLabMergeWork>().Any(work => work.Patch == row.Patch && work.ChampionId == row.ChampionId)))
-            .OrderBy(row => row.FirstPendingAtUtc ?? row.LastCompactedAtUtc).ThenBy(row => row.Patch).ThenBy(row => row.ChampionId)
-            .Select(row => new { row.Patch, row.ChampionId })
+            .Select(row => new
+            {
+                row.Patch, row.ChampionId, row.PendingRows,
+                Priority = row.PendingBatches >= maxBatches || row.PendingRows > saturatedTail
+                    ? 2 : row.PendingBatches >= urgentBatches ? 1 : 0,
+                Oldest = row.FirstPendingAtUtc ?? row.LastCompactedAtUtc
+            })
+            .OrderByDescending(row => row.Priority).ThenBy(row => row.Oldest).ThenBy(row => row.Patch).ThenBy(row => row.ChampionId)
             .Take(Math.Clamp(options.JournalCompactionMaxShardsPerRun, 1, 256)).ToListAsync(ct);
         var previousTimeout = context.Database.GetCommandTimeout();
         context.Database.SetCommandTimeout(Math.Clamp(options.CommandTimeoutSeconds, 30, 1800));
@@ -54,6 +66,8 @@ public sealed class BuildLabJournalCompactor(
             var storageDeferred = false;
             var mergePages = 0;
             var retiredRows = 0;
+            var reliefUsed = false;
+            var budgetDeferred = false;
             foreach (var candidate in candidates)
             {
                 ct.ThrowIfCancellationRequested();
@@ -63,14 +77,19 @@ public sealed class BuildLabJournalCompactor(
                     break;
                 if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
                 {
-                    deferred = true;
-                    break;
+                    if (reliefUsed || candidate.Priority == 0 || !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct))
+                    {
+                        deferred = true;
+                        break;
+                    }
+                    reliefUsed = true;
                 }
                 ShardCompaction result;
                 try
                 {
                     result = await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-compaction",
-                        token => CompactShardAsync(candidate.Patch, candidate.ChampionId, token), ct);
+                        token => BudgetedShardAsync(candidate.Patch, candidate.ChampionId, candidate.Priority == 2,
+                            candidate.PendingRows, token), ct);
                 }
                 catch (StorageMaintenanceDeferredException)
                 {
@@ -83,13 +102,38 @@ public sealed class BuildLabJournalCompactor(
                 publishedRows += result.PublishedRows;
                 mergePages += result.MergePages;
                 retiredRows += result.RetiredRowsDeleted;
+                if (result.BudgetDeferred) { budgetDeferred = true; break; }
             }
-            return new BuildLabCompactionResult(published, merged, sourceRows, publishedRows, deferred, storageDeferred, mergePages, retiredRows);
+            return new BuildLabCompactionResult(published, merged, sourceRows, publishedRows, deferred, storageDeferred, mergePages, retiredRows, budgetDeferred);
         }
         finally
         {
             context.Database.SetCommandTimeout(previousTimeout);
         }
+    }
+
+    internal async Task<bool> RelieveBlockedShardAsync(string patch, int champion, CancellationToken ct)
+    {
+        if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct))
+            return false;
+        var result = await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-capacity-relief",
+            token => BudgetedShardAsync(patch, champion, true, null, token), ct);
+        return result.Published;
+    }
+
+    private async Task<ShardCompaction> BudgetedShardAsync(string patch, int champion, bool saturated, int? pendingRows, CancellationToken ct)
+    {
+        var rowLimit = Math.Clamp(options.JournalCompactionMaxTailRowsPerSlice, 1, 1_000_000);
+        var estimate = pendingRows is > 0 ? Math.Min(pendingRows.Value, rowLimit) :
+            Math.Max(rowLimit, Math.Clamp(options.JournalCompactionMaxMergeRows, 1, 1_000_000));
+        ShardCompaction result = default;
+        var admitted = await budget.RunAsync(saturated ? MaintenanceWriteBudget.Saturated : MaintenanceWriteBudget.Compaction,
+            1, estimate, async (_, token) =>
+            {
+                result = await CompactShardAsync(patch, champion, token);
+                return result.SourceRows + result.RetiredRowsDeleted;
+            }, ct);
+        return admitted ? result : result with { BudgetDeferred = true };
     }
 
     internal async Task<ShardCompaction> CompactShardAsync(string patch, int champion, CancellationToken ct)
@@ -131,6 +175,12 @@ public sealed class BuildLabJournalCompactor(
         else
             result = await PublishTailAsync(head, ct);
         await transaction.CommitAsync(ct);
+        if (result.Published)
+            telemetry?.RecordCompaction("tail", result.SourceRows, result.PublishedRows);
+        else if (result.MergePages > 0)
+            telemetry?.RecordCompaction("merge", result.SourceRows, result.PublishedRows);
+        else if (result.RetiredRowsDeleted > 0)
+            telemetry?.RecordCompaction("cleanup", result.RetiredRowsDeleted, 0);
         return result;
     }
 
@@ -226,13 +276,19 @@ public sealed class BuildLabJournalCompactor(
     private async Task<ShardCompaction> AdvanceMergeAsync(BuildLabShardHead head, BuildLabMergeWork work, CancellationToken ct)
     {
         var limit = Math.Clamp(options.JournalCompactionMaxMergeRows, 2, 100_000);
-        var keys = await NextMergeKeysAsync(work, Math.Max(1, limit / 2), ct);
-        if (keys.Count == 0)
-            throw new InvalidOperationException("Build Lab aggregate consolidation ended before the manifest source rows were consumed.");
-        var last = keys[^1];
-        var count = await context.Database.SqlQueryRaw<int>(CountMergeRangeSql, RangeParameters(work, last)).SingleAsync(ct);
-        var written = await context.Database.ExecuteSqlRawAsync(MergeRangeSql, RangeParameters(work, last), ct);
-        if (written != keys.Count || count < written || count > limit)
+        var pages = await context.Database.SqlQueryRaw<MergePage>(MergePageSql, [
+            new NpgsqlParameter("patch", work.Patch), new NpgsqlParameter("champion", work.ChampionId),
+            new NpgsqlParameter("first", work.FirstSegmentId), new NpgsqlParameter("second", work.SecondSegmentId),
+            new NpgsqlParameter("segment", work.TargetSegmentId), new NpgsqlParameter("keyLimit", limit / 2),
+            new NpgsqlParameter("lastRole", work.LastRole), new NpgsqlParameter("lastOpponent", work.LastOpponentChampionId),
+            new NpgsqlParameter("lastRegion", work.LastRegion), new NpgsqlParameter("lastPrefix", work.LastPrefixHash),
+            new NpgsqlParameter("lastFamily", work.LastFamily), new NpgsqlParameter("lastStage", work.LastStage),
+            new NpgsqlParameter("lastAction", work.LastActionKey), new NpgsqlParameter("lastGold", work.LastGoldBucket)
+        ]).ToListAsync(ct);
+        var last = pages.SingleOrDefault() ?? throw new InvalidOperationException("Build Lab consolidation ended before the manifest source rows were consumed.");
+        var count = last.SourceRows;
+        var written = last.WrittenRows;
+        if (written != last.TargetRows || count < written || count > limit)
             throw new InvalidOperationException("Build Lab aggregate consolidation did not stay inside its bounded key page.");
         work.ConsumedSourceRows = checked(work.ConsumedSourceRows + count);
         work.TargetRows = checked(work.TargetRows + written);
@@ -247,10 +303,10 @@ public sealed class BuildLabJournalCompactor(
         if (work.ConsumedSourceRows > work.ExpectedSourceRows)
             throw new InvalidOperationException("Build Lab aggregate source cells exceeded the selected manifest row count.");
         var completed = work.ConsumedSourceRows == work.ExpectedSourceRows;
+        if (completed == last.HasMore)
+            throw new InvalidOperationException("Build Lab aggregate source row count differs from its manifest.");
         if (completed)
         {
-            if ((await NextMergeKeysAsync(work, 1, ct)).Count != 0)
-                throw new InvalidOperationException("Build Lab aggregate source contained additional rows beyond its manifest.");
             await FinalizeMergeAsync(head, work, ct);
             work.Published = true;
         }
@@ -326,31 +382,6 @@ public sealed class BuildLabJournalCompactor(
         return new ShardCompaction(false, false, 0, 0, RetiredRowsDeleted: removed);
     }
 
-    private Task<List<MergeKey>> NextMergeKeysAsync(BuildLabMergeWork work, int limit, CancellationToken ct) =>
-        context.Database.SqlQueryRaw<MergeKey>(NextMergeKeysSql, [
-            .. CursorParameters(work), new NpgsqlParameter("first", work.FirstSegmentId),
-            new NpgsqlParameter("second", work.SecondSegmentId), new NpgsqlParameter("limit", limit)
-        ]).ToListAsync(ct);
-
-    private static NpgsqlParameter[] CursorParameters(BuildLabMergeWork work) =>
-    [
-        new NpgsqlParameter("patch", work.Patch), new NpgsqlParameter("champion", work.ChampionId),
-        new NpgsqlParameter("lastRole", work.LastRole), new NpgsqlParameter("lastOpponent", work.LastOpponentChampionId),
-        new NpgsqlParameter("lastRegion", work.LastRegion), new NpgsqlParameter("lastPrefix", work.LastPrefixHash),
-        new NpgsqlParameter("lastFamily", work.LastFamily), new NpgsqlParameter("lastStage", work.LastStage),
-        new NpgsqlParameter("lastAction", work.LastActionKey), new NpgsqlParameter("lastGold", work.LastGoldBucket)
-    ];
-
-    private static NpgsqlParameter[] RangeParameters(BuildLabMergeWork work, MergeKey last) =>
-    [
-        .. CursorParameters(work), new NpgsqlParameter("sources", new[] { work.FirstSegmentId, work.SecondSegmentId }),
-        new NpgsqlParameter("segment", work.TargetSegmentId),
-        new NpgsqlParameter("throughRole", last.Role), new NpgsqlParameter("throughOpponent", last.OpponentChampionId),
-        new NpgsqlParameter("throughRegion", last.Region), new NpgsqlParameter("throughPrefix", last.PrefixHash),
-        new NpgsqlParameter("throughFamily", last.Family), new NpgsqlParameter("throughStage", last.Stage),
-        new NpgsqlParameter("throughAction", last.ActionKey), new NpgsqlParameter("throughGold", last.GoldBucket)
-    ];
-
     private Task<int> InsertSegmentAsync(string patch, int champion, Guid segment, long from, long through, int count, CancellationToken ct) =>
         context.Database.ExecuteSqlAsync($"""
             INSERT INTO "BuildLabPublishedSegments" ("Patch", "ChampionId", "SegmentId", "FromSequence", "ThroughSequence", "CellCount", "PublishedAtUtc")
@@ -392,71 +423,52 @@ public sealed class BuildLabJournalCompactor(
         ORDER BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
         """;
 
-    internal const string NextMergeKeysSql = """
-        SELECT "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
-        FROM (
-            (
-                SELECT "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
+    internal const string MergePageSql = """
+        WITH grouped AS MATERIALIZED (
+            SELECT cells."Role", cells."OpponentChampionId", cells."Region", cells."PrefixHash", cells."Family",
+                   cells."Stage", cells."ActionKey", cells."GoldBucket", sum(cells."Games")::integer AS "Games",
+                   sum(cells."Wins")::integer AS "Wins", sum(cells."TimingSecondsSum")::bigint AS "TimingSecondsSum",
+                   count(*)::integer AS "SourceRows"
+            FROM (VALUES (@first), (@second)) AS segments(id)
+            CROSS JOIN LATERAL (
+                SELECT "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket",
+                       "Games", "Wins", "TimingSecondsSum"
                 FROM "BuildLabPublishedCells"
-                WHERE "Patch" = @patch AND "ChampionId" = @champion AND "SegmentId" = @first
+                WHERE "Patch" = @patch AND "ChampionId" = @champion AND "SegmentId" = segments.id
                   AND ("Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket")
-                    > (@lastRole, @lastOpponent, @lastRegion, @lastPrefix, @lastFamily, @lastStage, @lastAction, @lastGold)
+                      > (@lastRole, @lastOpponent, @lastRegion, @lastPrefix, @lastFamily, @lastStage, @lastAction, @lastGold)
                 ORDER BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
-                LIMIT @limit
-            )
-            UNION
-            (
-                SELECT "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
-                FROM "BuildLabPublishedCells"
-                WHERE "Patch" = @patch AND "ChampionId" = @champion AND "SegmentId" = @second
-                  AND ("Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket")
-                    > (@lastRole, @lastOpponent, @lastRegion, @lastPrefix, @lastFamily, @lastStage, @lastAction, @lastGold)
-                ORDER BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
-                LIMIT @limit
-            )
-        ) AS candidate
-        ORDER BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
-        LIMIT @limit
+                LIMIT (@keyLimit + 1)
+            ) AS cells
+            GROUP BY cells."Role", cells."OpponentChampionId", cells."Region", cells."PrefixHash", cells."Family",
+                     cells."Stage", cells."ActionKey", cells."GoldBucket"
+        ), page AS MATERIALIZED (
+            SELECT * FROM grouped
+            ORDER BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
+            LIMIT @keyLimit
+        ), written AS (
+            INSERT INTO "BuildLabPublishedCells" (
+                "Patch", "ChampionId", "SegmentId", "Role", "OpponentChampionId", "Region", "PrefixHash",
+                "Family", "Stage", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
+            SELECT @patch, @champion, @segment, "Role", "OpponentChampionId", "Region", "PrefixHash",
+                   "Family", "Stage", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum"
+            FROM page
+            ORDER BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
+            RETURNING 1
+        )
+        SELECT "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket",
+               (SELECT sum("SourceRows")::integer FROM page) AS "SourceRows",
+               (SELECT count(*)::integer FROM page) AS "TargetRows", (SELECT count(*)::integer FROM written) AS "WrittenRows",
+               EXISTS (SELECT 1 FROM grouped OFFSET @keyLimit) AS "HasMore"
+        FROM page
+        ORDER BY "Role" DESC, "OpponentChampionId" DESC, "Region" DESC, "PrefixHash" DESC,
+                 "Family" DESC, "Stage" DESC, "ActionKey" DESC, "GoldBucket" DESC
+        LIMIT 1
         """;
 
-    internal const string CountMergeRangeSql = """
-        SELECT count(*)::integer AS "Value"
-        FROM "BuildLabPublishedCells"
-        WHERE "Patch" = @patch AND "ChampionId" = @champion AND "SegmentId" = ANY(@sources)
-          AND ("Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket")
-            > (@lastRole, @lastOpponent, @lastRegion, @lastPrefix, @lastFamily, @lastStage, @lastAction, @lastGold)
-          AND ("Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket")
-            <= (@throughRole, @throughOpponent, @throughRegion, @throughPrefix, @throughFamily, @throughStage, @throughAction, @throughGold)
-        """;
-
-    internal const string MergeRangeSql = """
-        INSERT INTO "BuildLabPublishedCells" (
-            "Patch", "ChampionId", "SegmentId", "Role", "OpponentChampionId", "Region", "PrefixHash",
-            "Family", "Stage", "ActionKey", "GoldBucket", "Games", "Wins", "TimingSecondsSum")
-        SELECT @patch, @champion, @segment, "Role", "OpponentChampionId", "Region", "PrefixHash",
-            "Family", "Stage", "ActionKey", "GoldBucket", sum("Games")::integer, sum("Wins")::integer, sum("TimingSecondsSum")::bigint
-        FROM "BuildLabPublishedCells"
-        WHERE "Patch" = @patch AND "ChampionId" = @champion AND "SegmentId" = ANY(@sources)
-          AND ("Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket")
-            > (@lastRole, @lastOpponent, @lastRegion, @lastPrefix, @lastFamily, @lastStage, @lastAction, @lastGold)
-          AND ("Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket")
-            <= (@throughRole, @throughOpponent, @throughRegion, @throughPrefix, @throughFamily, @throughStage, @throughAction, @throughGold)
-        GROUP BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
-        ORDER BY "Role", "OpponentChampionId", "Region", "PrefixHash", "Family", "Stage", "ActionKey", "GoldBucket"
-        """;
-
-    private sealed class MergeKey
-    {
-        public string Role { get; set; } = "";
-        public int OpponentChampionId { get; set; }
-        public string Region { get; set; } = "";
-        public long PrefixHash { get; set; }
-        public short Family { get; set; }
-        public short Stage { get; set; }
-        public string ActionKey { get; set; } = "";
-        public short GoldBucket { get; set; }
-    }
+    private sealed record MergePage(string Role, int OpponentChampionId, string Region, long PrefixHash, short Family,
+        short Stage, string ActionKey, short GoldBucket, int SourceRows, int TargetRows, int WrittenRows, bool HasMore);
 
     internal readonly record struct ShardCompaction(bool Published, bool Merged, int SourceRows, int PublishedRows,
-        int MergePages = 0, int RetiredRowsDeleted = 0);
+        int MergePages = 0, int RetiredRowsDeleted = 0, bool BudgetDeferred = false);
 }

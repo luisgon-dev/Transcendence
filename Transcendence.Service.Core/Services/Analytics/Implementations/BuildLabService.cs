@@ -17,7 +17,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 public sealed class BuildLabService(
     TranscendenceContext context,
     HybridCache cache,
-    IOptions<BuildLabOptions> options) : IBuildLabService
+    IOptions<BuildLabOptions> options, BuildLabFactReader? facts = null) : IBuildLabService
 {
     public const string RankScope = "ALL_TRACKED";
 
@@ -62,8 +62,8 @@ public sealed class BuildLabService(
 
     private static readonly HybridCacheEntryOptions ResponseCacheOptions = new()
     {
-        Expiration = TimeSpan.FromMinutes(10),
-        LocalCacheExpiration = TimeSpan.FromMinutes(5)
+        Expiration = TimeSpan.FromMinutes(3),
+        LocalCacheExpiration = TimeSpan.FromMinutes(1)
     };
     private static readonly HybridCacheEntryOptions CoverageCacheOptions = new()
     {
@@ -73,10 +73,21 @@ public sealed class BuildLabService(
     private static readonly BuildLabCoverageDto EmptyCoverage = new([], [], 0, null, [], RankScope);
 
     public Task<BuildLabResponse> GetAsync(BuildLabQuery query, CancellationToken ct = default) =>
-        ReadAsync(query, includeSummary: true, ct);
+        WithFallbackAsync(service => service.ReadAsync(query, includeSummary: true, ct), ct);
 
     public Task<BuildLabResponse> GetDecisionSectionAsync(BuildLabQuery query, CancellationToken ct = default) =>
-        ReadAsync(query, includeSummary: false, ct);
+        WithFallbackAsync(service => service.ReadAsync(query, includeSummary: false, ct), ct);
+
+    private bool UseFacts => facts != null && options.Value.ServeMatchFacts;
+
+    private async Task<T> WithFallbackAsync<T>(Func<BuildLabService, Task<T>> read, CancellationToken ct)
+    {
+        try { return await read(this); }
+        catch (Exception error) when (UseFacts && BuildLabFactReader.IsUnavailable(error, ct))
+        {
+            return await read(new BuildLabService(context, cache, options));
+        }
+    }
 
     private async Task<BuildLabResponse> ReadAsync(BuildLabQuery query, bool includeSummary, CancellationToken ct)
     {
@@ -133,7 +144,16 @@ public sealed class BuildLabService(
         .Select(patch => patch.Version)
         .Take(PatchRecencyWeights.Length);
 
-    public async Task<ChampionRecommendationSummary> GetChampionRecommendationAsync(
+    public Task<ChampionRecommendationSummary> GetChampionRecommendationAsync(
+        int championId,
+        string role,
+        int? opponentChampionId,
+        string? patch,
+        string? region,
+        CancellationToken ct = default) =>
+        WithFallbackAsync(service => service.ChampionRecommendationAsync(championId, role, opponentChampionId, patch, region, ct), ct);
+
+    private async Task<ChampionRecommendationSummary> ChampionRecommendationAsync(
         int championId,
         string role,
         int? opponentChampionId,
@@ -220,14 +240,14 @@ public sealed class BuildLabService(
 
         var path = SelectedPath(query);
         var cacheKey = string.Join(':',
-            "analytics:build-lab:v3",
+            $"analytics:build-lab:v4:{UseFacts}",
             query.ChampionId, query.Role, query.OpponentChampionId ?? 0, query.Region ?? "ALL",
             string.Join(',', coverage.IncludedPatches), query.Section, query.Mode, string.Join(',', path));
         return await cache.GetOrCreateAsync(
             cacheKey,
             cancel => ComputeAsync(query, coverage, path, cancel),
             ResponseCacheOptions,
-            tags: ["analytics", "analytics:build-lab"],
+            tags: coverage.IncludedPatches.Select(p => $"build-lab:{p}:{query.ChampionId}:{query.Role}").Concat(["analytics", "analytics:build-lab"]).ToArray(),
             cancellationToken: ct);
     }
 
@@ -269,7 +289,9 @@ public sealed class BuildLabService(
         var scopedRegion = opponent == 0 && query.Region != null ? query.Region : BuildLabStatsRefresher.AllRegions;
         var narrow = opponent != 0 || scopedRegion != BuildLabStatsRefresher.AllRegions;
 
-        var rows = await BuildLabStorageReader.Cells(context)
+        var serving = facts == null ? [] : await facts.ServingAsync(patches, ct);
+        var legacy = patches.Except(serving).ToArray();
+        var rows = legacy.Length == 0 ? [] : await BuildLabStorageReader.Cells(context)
             .Where(row =>
                 row.ChampionId == query.ChampionId &&
                 row.Role == query.Role &&
@@ -277,7 +299,7 @@ public sealed class BuildLabService(
                 (row.Region == BuildLabStatsRefresher.AllRegions || row.Region == scopedRegion) &&
                 prefixes.Contains(row.PrefixHash) &&
                 families.Contains(row.Family) &&
-                patches.Contains(row.Patch))
+                legacy.Contains(row.Patch))
             .GroupBy(row => new
             {
                 row.OpponentChampionId,
@@ -289,21 +311,24 @@ public sealed class BuildLabService(
                 row.ActionKey,
                 row.GoldBucket
             })
-            .Select(group => new
+            .Select(group => new BuildLabReadCell
             {
-                group.Key.OpponentChampionId,
-                group.Key.Region,
-                group.Key.PrefixHash,
-                group.Key.Family,
-                group.Key.Stage,
-                group.Key.Patch,
-                group.Key.ActionKey,
-                group.Key.GoldBucket,
+                OpponentChampionId = group.Key.OpponentChampionId,
+                Region = group.Key.Region,
+                PrefixHash = group.Key.PrefixHash,
+                Family = group.Key.Family,
+                Stage = group.Key.Stage,
+                Patch = group.Key.Patch,
+                ActionKey = group.Key.ActionKey,
+                GoldBucket = group.Key.GoldBucket,
                 Games = group.Sum(row => row.Games),
                 Wins = group.Sum(row => row.Wins),
                 TimingSecondsSum = group.Sum(row => row.TimingSecondsSum)
             })
             .ToListAsync(ct);
+
+        if (serving.Length > 0)
+            rows.AddRange(await facts!.CellsAsync(serving, query.ChampionId, query.Role!, opponent, scopedRegion, prefixes, families, ct));
 
         var stages = new List<BuildLabStageDto>();
         foreach (var stageRows in rows
@@ -460,12 +485,19 @@ public sealed class BuildLabService(
 
     private async Task<BuildLabCoverageDto> CoverageAsync(string? requestedPatch, CancellationToken ct) =>
         await cache.GetOrCreateAsync(
-            $"analytics:build-lab:v3:coverage:{requestedPatch ?? "recent"}",
+            $"analytics:build-lab:v4:coverage:{UseFacts}:{requestedPatch ?? "recent"}",
             async cancel =>
             {
                 var recent = await RecentPatches().ToListAsync(cancel);
                 // A few rows per retained patch, kept by the refresher; see BuildLabCoverage.
                 var coverage = await context.BuildLabCoverage.AsNoTracking().ToListAsync(cancel);
+                var candidates = requestedPatch == null ? recent.ToArray() : [requestedPatch];
+                var serving = facts == null ? [] : await facts.ServingAsync(candidates, cancel);
+                if (serving.Length > 0)
+                {
+                    coverage.RemoveAll(row => serving.Contains(row.Patch));
+                    coverage.AddRange(await facts!.CoverageAsync(serving, cancel));
+                }
                 var counted = coverage
                     .Where(row => row.Region == BuildLabStatsRefresher.AllRegions)
                     .Select(row => new { row.Patch, row.Matches, Last = row.LastCountedAtUtc })

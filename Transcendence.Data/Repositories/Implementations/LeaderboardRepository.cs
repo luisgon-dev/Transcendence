@@ -28,7 +28,7 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
                 rank.QueueType == "RANKED_SOLO_5X5" ||
                 rank.QueueType == "RANKED_SOLO_5V5");
 
-        var ordered = await ranks
+        var ordered = ranks
             .OrderByDescending(rank =>
                 rank.Tier == "CHALLENGER" ? 10 :
                 rank.Tier == "GRANDMASTER" ? 9 :
@@ -43,9 +43,8 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
             .ThenByDescending(rank => rank.LeaguePoints)
             .ThenByDescending(rank => rank.Wins)
             .ThenBy(rank => rank.Losses)
-            // A small number of legacy rows use alternate queue aliases. Fetch enough ordered
-            // candidates to de-duplicate those aliases without returning the same player twice.
-            .Take(safeLimit * 3)
+            .ThenBy(rank => rank.SummonerId)
+            .ThenBy(rank => rank.Id)
             .Select(rank => new RegionalLeaderboardRow(
                 rank.SummonerId,
                 rank.Summoner!.GameName!,
@@ -56,14 +55,14 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
                 rank.LeaguePoints,
                 rank.Wins,
                 rank.Losses,
-                rank.UpdatedAt))
-            .ToListAsync(ct);
+                rank.UpdatedAt));
 
-        return ordered
-            .GroupBy(row => row.SummonerId)
-            .Select(group => group.First())
-            .Take(safeLimit)
-            .ToList();
+        // Each candidate can probe many unrelated regions. Only overfetch when legacy aliases collide.
+        var rows = await ordered.Take(safeLimit).ToListAsync(ct);
+        var players = rows.DistinctBy(row => row.SummonerId).ToList();
+        if (rows.Count < safeLimit || players.Count == safeLimit) return players;
+        return (await ordered.Take(safeLimit * 3).ToListAsync(ct))
+            .DistinctBy(row => row.SummonerId).Take(safeLimit).ToList();
     }
 
     public async Task<IReadOnlyList<ChampionLeaderboardRow>> GetChampionAsync(

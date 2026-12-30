@@ -1,4 +1,5 @@
 using Transcendence.Service.Core.Services.Jobs;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 
 namespace Transcendence.Service.Core.Services.Analytics.Historical;
 
@@ -10,6 +11,8 @@ public static class HistoricalAnalyticsRegistration
         services.AddOptions<ResearchClickHouseOptions>().BindConfiguration("Analytics:ClickHouse");
         services.AddHttpClient<ResearchClickHouse>(client => client.Timeout = TimeSpan.FromSeconds(15));
         services.AddScoped<ResearchDimensionReader>();
+        services.AddScoped<ProPlayrateProjection>();
+        services.AddScoped<ChampionBuildPartition>();
         services.AddScoped<IHistoricalResearchService, HistoricalResearchService>();
         return services;
     }
@@ -18,6 +21,7 @@ public static class HistoricalAnalyticsRegistration
     {
         services.AddSingleton<HistoricalAnalyticsTelemetry>();
         services.AddScoped<HistoricalArchiveReplay>();
+        services.AddScoped<ChampionBuildReadBudget>();
         services.AddScoped<HistoricalAnalyticsMaterializer>();
         services.AddScoped<RefreshHistoricalAnalyticsJob>();
         services.AddScoped<HistoricalResearchPublisher>();

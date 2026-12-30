@@ -86,12 +86,14 @@ export function useSummonerRefreshPolling({
   gameName,
   tagLine,
   initialLookup,
+  splitProfileReads = true,
   initialError
 }: {
   region: string;
   gameName: string;
   tagLine: string;
   initialLookup: SummonerLookupResponse | null;
+  splitProfileReads?: boolean;
   initialError: ApiErrorResponse | null;
 }) {
   const initialProfile = initialLookup?.status === "ready" ? initialLookup.profile ?? null : null;
@@ -110,7 +112,8 @@ export function useSummonerRefreshPolling({
   const request = useRef<AbortController | null>(null);
 
   const fetchProfileOnce = useCallback(async (signal: AbortSignal) => {
-    const res = await fetch(buildLolPublicSummonerByRiotIdPath(region, gameName, tagLine), {
+    const path = buildLolPublicSummonerByRiotIdPath(region, gameName, tagLine);
+    const res = await fetch(splitProfileReads ? `${path}?includePlayedWith=false` : path, {
       cache: "no-store", signal: operationRequestSignal(signal)
     });
     const json = (await res.json().catch(() => null)) as unknown;
@@ -125,7 +128,7 @@ export function useSummonerRefreshPolling({
       return;
     }
     throw new Error("The refresh finished, but the updated profile couldn't load. Reload the page to try again.");
-  }, [gameName, region, tagLine]);
+  }, [gameName, region, tagLine, splitProfileReads]);
 
   useEffect(() => {
     setProfile(initialLookup?.status === "ready" ? initialLookup.profile ?? null : null);

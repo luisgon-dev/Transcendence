@@ -28,6 +28,10 @@ public sealed class ChampionSynergyFactMaterializer(
 {
     public const string CoverageFeature = "synergy-facts-ready";
 
+    internal static Task<bool> HasCoverageAsync(TranscendenceContext context, string patch, CancellationToken ct) =>
+        context.AnalyticsResponseSnapshots.AnyAsync(row =>
+            row.Feature == CoverageFeature && row.ScopeKey == "global" && row.Patch == patch, ct);
+
     public async Task<int> RefreshAsync(CancellationToken ct)
     {
         var timeout = db.Database.GetCommandTimeout();

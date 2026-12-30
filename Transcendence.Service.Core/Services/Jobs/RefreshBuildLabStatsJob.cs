@@ -24,6 +24,7 @@ public sealed class RefreshBuildLabStatsJob(
     IOptions<BuildLabOptions> options,
     BuildLabTelemetry telemetry,
     ILogger<RefreshBuildLabStatsJob> logger,
+    IBackgroundJobClient jobs,
     AnalyticsProjectionTelemetry? projectionTelemetry = null)
 {
     private const string ExecutionLockResource = "transcendence:build-lab-refresh";
@@ -36,15 +37,54 @@ public sealed class RefreshBuildLabStatsJob(
     [Queue(HangfireQueues.AnalyticsBuildLab)]
     [AutomaticRetry(Attempts = 0)]
     [CoalesceAnalyticsRun]
-    public Task ExecuteBackfillAsync(CancellationToken ct) => ExecuteModeAsync(AnalyticsProjectionMode.Backfill, ct);
+    public async Task ExecuteBackfillAsync(CancellationToken ct)
+    {
+        var result = await ExecuteModeAsync(AnalyticsProjectionMode.Backfill, ct);
+        if (result?.Retry is not { } retry) return;
+        var retryAtUtc = DateTime.UtcNow.AddSeconds(Random.Shared.Next(15, 31));
+        if (retryAtUtc >= retry.DeadlineUtc) return;
 
-    private async Task ExecuteModeAsync(AnalyticsProjectionMode mode, CancellationToken ct)
+        ct.ThrowIfCancellationRequested();
+        var jobId = jobs.Schedule<RefreshBuildLabStatsJob>(job => job.RetryBackfillPageAsync(retry, CancellationToken.None),
+            new DateTimeOffset(retryAtUtc));
+        if (jobId != null)
+            logger.LogInformation("Scheduled Build Lab pressure retry for patch {Patch} at {RetryAtUtc} before {DeadlineUtc}.",
+                retry.Patch, retryAtUtc, retry.DeadlineUtc);
+    }
+
+    [Queue(HangfireQueues.AnalyticsBuildLab)]
+    [AutomaticRetry(Attempts = 0)]
+    [CoalesceAnalyticsRun]
+    public async Task RetryBackfillPageAsync(BuildLabBackfillRetry retry, CancellationToken ct)
+    {
+        if (!options.Value.RetryBackfillOnPressure) return;
+        var remaining = retry.DeadlineUtc - DateTime.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            logger.LogInformation("Build Lab pressure retry expired before starting for patch {Patch}.", retry.Patch);
+            return;
+        }
+        using var window = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        window.CancelAfter(remaining);
+        try
+        {
+            var result = await ExecuteModeAsync(AnalyticsProjectionMode.Backfill, window.Token, retry);
+            telemetry.RecordPressureRetryMatches(result?.MatchesCounted ?? 0);
+            logger.LogInformation("Build Lab pressure retry for patch {Patch} counted {Matches} matches.", retry.Patch, result?.MatchesCounted ?? 0);
+        }
+        catch (OperationCanceledException) when (window.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            logger.LogInformation("Build Lab pressure retry reached its deadline for patch {Patch}.", retry.Patch);
+        }
+    }
+
+    private async Task<BuildLabRefreshResult?> ExecuteModeAsync(AnalyticsProjectionMode mode, CancellationToken ct, BuildLabBackfillRetry? retry = null)
     {
         if (!options.Value.Enabled)
         {
             telemetry.RecordRun("skipped");
             projectionTelemetry?.Record("buildlab", mode, 0, "disabled");
-            return;
+            return null;
         }
 
         var acquired = await TryAcquireLockAsync(ct);
@@ -53,19 +93,22 @@ public sealed class RefreshBuildLabStatsJob(
             logger.LogInformation("Build Lab refresh skipped: another refresh is already running.");
             telemetry.RecordRun("skipped");
             projectionTelemetry?.Record("buildlab", mode, 0, "locked");
-            return;
+            return null;
         }
 
         try
         {
             var stopwatch = Stopwatch.StartNew();
-            var result = await refresher.RefreshAsync(mode, ct);
+            var result = retry == null
+                ? await refresher.RefreshAsync(mode, ct)
+                : await refresher.RetryBackfillPageAsync(retry, ct);
             telemetry.RecordMatchesCounted(result.MatchesCounted);
-            var completedOrMadeProgress = result.MatchesCounted > 0 || !result.PressureDeferred && !result.BatchTimeoutDeferred && !result.StorageDeferred;
+            var completedOrMadeProgress = result.MatchesCounted > 0 || retry == null && !result.PressureDeferred && !result.BatchTimeoutDeferred && !result.StorageDeferred;
             telemetry.RecordResult(result.Backlog, result.BacklogSampledAtUtc, completedOrMadeProgress);
             telemetry.RecordRun(completedOrMadeProgress ? "success" : "skipped");
-            projectionTelemetry?.Record("buildlab", mode, result.MatchesCounted,
-                result.StorageDeferred ? "storage_deferred" : result.BatchTimeoutDeferred ? "batch_timeout" : result.PressureDeferred ? "deferred" : "success");
+            var outcome = result.StorageDeferred ? "storage_deferred" : result.BatchTimeoutDeferred ? "batch_timeout"
+                : result.PressureDeferred ? "deferred" : completedOrMadeProgress ? "success" : "skipped";
+            projectionTelemetry?.Record("buildlab", mode, result.MatchesCounted, outcome);
             logger.LogInformation(
                 "Build Lab {Mode} refresh counted {Matches} matches into {Rows} stat rows in {ElapsedMs}ms across patches {Patches}; backlog sample {Backlog} as of {SampledAt}.",
                 mode,
@@ -75,6 +118,7 @@ public sealed class RefreshBuildLabStatsJob(
                 string.Join(",", result.Patches),
                 result.BacklogSampledAtUtc is not null ? result.Backlog : (long?)null,
                 result.BacklogSampledAtUtc);
+            return result;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -98,11 +142,17 @@ public sealed class RefreshBuildLabStatsJob(
         if (!UsesPostgres)
             return true;
         await db.Database.OpenConnectionAsync(ct);
-        await using var command = LockCommand("SELECT pg_try_advisory_lock(hashtextextended(@resource, 0));");
-        if (await command.ExecuteScalarAsync(ct) is true)
-            return true;
-        await db.Database.CloseConnectionAsync();
-        return false;
+        var acquired = false;
+        try
+        {
+            await using var command = LockCommand("SELECT pg_try_advisory_lock(hashtextextended(@resource, 0));");
+            acquired = await command.ExecuteScalarAsync(ct) is true;
+            return acquired;
+        }
+        finally
+        {
+            if (!acquired) await db.Database.CloseConnectionAsync();
+        }
     }
 
     private async Task ReleaseLockAsync()

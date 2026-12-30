@@ -2,6 +2,8 @@ using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
+using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.StaticData.Models;
@@ -12,7 +14,7 @@ namespace Transcendence.Service.Core.Services.Jobs;
 public class RuneSelectionIntegrityBackfillJob(
     TranscendenceContext db,
     IOptions<RuneSelectionIntegrityBackfillJobOptions> options,
-    ILogger<RuneSelectionIntegrityBackfillJob> logger)
+    ILogger<RuneSelectionIntegrityBackfillJob> logger, IOptions<BuildLabOptions>? buildLab = null)
 {
     public async Task ExecuteAsync(CancellationToken ct = default)
     {
@@ -110,12 +112,22 @@ public class RuneSelectionIntegrityBackfillJob(
 
             if (participantsNeedingRewrite.Count > 0)
             {
+                await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
                 await db.MatchParticipantRunes
                     .Where(r => participantsNeedingRewrite.Contains(r.MatchParticipantId))
                     .ExecuteDeleteAsync(ct);
 
                 await db.MatchParticipantRunes.AddRangeAsync(replacementRows, ct);
                 await db.SaveChangesAsync(ct);
+                if (db.Database.IsNpgsql() && buildLab?.Value.CaptureMatchFacts == true)
+                {
+                    var matches = await db.MatchParticipants.IgnoreQueryFilters().Where(p => participantsNeedingRewrite.Contains(p.Id) &&
+                        p.Match.Patch != null && p.Match.TimelineFetchState != null && p.Match.TimelineFetchState.SchemaVersion >= 2)
+                        .Select(p => new { p.MatchId, p.Match.Patch }).Distinct().OrderBy(p => p.MatchId).ToListAsync(ct);
+                    foreach (var match in matches)
+                        await BuildLabFactPipeline.EnqueueAsync(db, match.Patch!, match.MatchId, DateTime.UtcNow, ct);
+                }
+                if (tx != null) await tx.CommitAsync(ct);
                 db.ChangeTracker.Clear();
             }
 

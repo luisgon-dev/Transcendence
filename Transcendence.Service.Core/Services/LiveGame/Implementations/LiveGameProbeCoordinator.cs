@@ -31,7 +31,7 @@ public sealed class LiveGameProbeCoordinator(
         {
             var lease = await refreshLockRepository.GetAsync(lockKey, ct);
             if (lease?.OwnerToken is not { } token)
-                throw new InvalidOperationException("Probe lease changed; retry the request.");
+                throw new OperationBusyException();
             var joined = await operations.JoinAsync(lockKey, token, owner, ct);
             return new LiveGameProbeOutcome(false, joined.OperationId, PollDelaySeconds);
         }

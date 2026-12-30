@@ -1,0 +1,9 @@
+activePatch,queueId,legacySolo,status,durationCappedAt300,timelineStatus,schemaVersion,attemptWithinHour,anchor,richCoaching,archived,matches
+1,420,0,1,85,1,2,1,1,1,0,1
+1,420,0,1,229,1,2,0,1,1,0,1
+1,420,0,1,300,1,2,0,1,1,0,47
+1,420,0,1,300,1,2,1,1,1,0,47
+0,420,0,1,70,1,2,0,1,0,1,1
+0,420,0,1,300,1,2,0,1,0,0,16
+0,420,0,1,300,1,2,0,1,0,1,15
+0,420,0,4,300,3,0,0,0,0,0,16

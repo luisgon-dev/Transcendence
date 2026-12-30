@@ -940,8 +940,8 @@ groups:
         title: Data health checks stale
         condition: B
         for: 5m
-        noDataState: OK
-        execErrState: OK
+        noDataState: Alerting
+        execErrState: Alerting
         data:
           - refId: A
             relativeTimeRange:
@@ -1038,8 +1038,8 @@ groups:
         title: Regional leaderboard snapshots stale
         condition: B
         for: 15m
-        noDataState: OK
-        execErrState: OK
+        noDataState: Alerting
+        execErrState: Alerting
         data:
           - refId: A
             relativeTimeRange:
@@ -1087,8 +1087,8 @@ groups:
         title: Default synergy snapshots stale
         condition: B
         for: 30m
-        noDataState: OK
-        execErrState: OK
+        noDataState: Alerting
+        execErrState: Alerting
         data:
           - refId: A
             relativeTimeRange:
@@ -1185,8 +1185,8 @@ groups:
         title: Worker default queue stalled
         condition: B
         for: 15m
-        noDataState: OK
-        execErrState: OK
+        noDataState: Alerting
+        execErrState: Alerting
         data:
           - refId: A
             relativeTimeRange:

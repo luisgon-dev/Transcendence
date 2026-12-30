@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
@@ -12,6 +13,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Operations;
+using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.RiotApi;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -29,14 +31,18 @@ public sealed class BuildLabStatsRefresher(
     IOptions<BuildLabOptions> optionsAccessor,
     ILogger<BuildLabStatsRefresher> logger,
     IAnalyticsPressureGate? pressure = null,
-    IStorageMaintenanceSliceGate? storageGate = null) : IBuildLabStatsRefresher
+    IStorageMaintenanceSliceGate? storageGate = null,
+    BuildLabJournalCompactor? compactor = null,
+    BuildLabTelemetry? telemetry = null,
+    IMemoryCache? capacityCache = null) : IBuildLabStatsRefresher
 {
     public const string AllRegions = "ALL";
     private const int RetentionBatchSize = 500;
     private const int RetentionMaxSeconds = 5;
-    private const int BacklogSampleMaxSeconds = 5;
+    private const int BacklogSampleMaxSeconds = 20;
     private const string BacklogMode = "Backlog";
     private const string OverlapMode = "Overlap";
+    private const string FreshMode = "Fresh";
     internal const string RetentionLocalSettingsSql = "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL lock_timeout = '1s'";
     internal const string DeleteExpiredStatsSql = """
         DELETE FROM "BuildLabOptionStats" AS target
@@ -52,16 +58,22 @@ public sealed class BuildLabStatsRefresher(
             WHERE source."Patch" = @patch LIMIT @batch
         ))
         """;
-    private static readonly HashSet<string> Roles =
-        new(["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"], StringComparer.Ordinal);
-
     private readonly BuildLabOptions options = optionsAccessor.Value;
 
     public Task<BuildLabRefreshResult> RefreshAsync(CancellationToken ct) =>
         RefreshAsync(AnalyticsProjectionMode.Backfill, ct);
 
-    public async Task<BuildLabRefreshResult> RefreshAsync(AnalyticsProjectionMode mode, CancellationToken ct)
+    public Task<BuildLabRefreshResult> RefreshAsync(AnalyticsProjectionMode mode, CancellationToken ct) =>
+        RefreshAsync(mode, null, ct);
+
+    public Task<BuildLabRefreshResult> RetryBackfillPageAsync(BuildLabBackfillRetry retry, CancellationToken ct) =>
+        RefreshAsync(AnalyticsProjectionMode.Backfill, retry, ct);
+
+    private async Task<BuildLabRefreshResult> RefreshAsync(AnalyticsProjectionMode mode, BuildLabBackfillRetry? retry, CancellationToken ct)
     {
+        var startedAtUtc = DateTime.UtcNow;
+        if (retry != null && (!options.RetryBackfillOnPressure || retry.DeadlineUtc <= startedAtUtc || retry.RemainingMatches <= 0))
+            return new BuildLabRefreshResult([], 0, 0, 0);
         if (mode is not (AnalyticsProjectionMode.Incremental or AnalyticsProjectionMode.Backfill))
             throw new ArgumentOutOfRangeException(nameof(mode));
         if (!options.UseContributionJournal && await BuildLabJournalStore.IsActiveAsync(context, ct))
@@ -73,20 +85,33 @@ public sealed class BuildLabStatsRefresher(
             return new BuildLabRefreshResult([], 0, 0, 0);
         }
 
+        var modeLabel = mode.ToString().ToLowerInvariant();
         var previousTimeout = context.Database.GetCommandTimeout();
         context.Database.SetCommandTimeout(Math.Clamp(options.CommandTimeoutSeconds, 30, 1800));
         try
         {
             var started = Stopwatch.StartNew();
-            var initialWal = await ReadWalPositionAsync(ct);
+            var initialWal = retry != null ? retry.InitialWal : await ReadWalPositionAsync(ct);
 
             var refreshed = retained.Take(1 + Math.Max(0, options.PriorPatchesToRefresh)).ToList();
+            var serving = options.ServeMatchFacts ? await context.Set<BuildLabScanCursor>()
+                .Where(c => c.Mode == "FactServing" && refreshed.Contains(c.Patch)).Select(c => c.Patch).ToListAsync(ct) : [];
             var budget = Math.Max(1, options.MaxMatchesPerRun);
+            if (retry != null)
+            {
+                if (!refreshed.Contains(retry.Patch))
+                    return new BuildLabRefreshResult([], 0, 0, 0);
+                refreshed = [retry.Patch];
+                budget = Math.Min(budget, retry.RemainingMatches);
+            }
             var counted = 0;
             var rowsWritten = 0;
             var pressureDeferred = false;
             var batchTimeoutDeferred = false;
             var storageDeferred = false;
+            var attemptedCapacityRelief = false;
+            var capacityDeferred = false;
+            string? pressureBlockedPatch = null;
             async Task<bool> CanContinueWithPressureAsync()
             {
                 if (pressureDeferred)
@@ -98,15 +123,24 @@ public sealed class BuildLabStatsRefresher(
                 }
                 return true;
             }
-            async Task<bool> CanContinueAsync() =>
-                await HasRemainingBudgetAsync(started, initialWal, ct) && await CanContinueWithPressureAsync();
+            async Task<bool> HasSliceBudgetAsync() => (retry == null || DateTime.UtcNow < retry.DeadlineUtc) &&
+                await HasRemainingBudgetAsync(started, initialWal, ct);
+            async Task<bool> CanContinueAsync() => await HasSliceBudgetAsync() && await CanContinueWithPressureAsync();
+
+            async Task<bool> CanReadPageAsync(string patch)
+            {
+                if (await CanContinueAsync()) return true;
+                if (pressureDeferred) pressureBlockedPatch = patch;
+                return false;
+            }
 
             var rejected = new Dictionary<OpeningBuyRejection, int>();
             var pricesByPatch = new Dictionary<string, Dictionary<int, int>>();
 
             async Task RunPagesAsync(string cursorMode, int pageBudget, int matchBudget)
             {
-                var pending = refreshed.ToList();
+                var patches = cursorMode == FreshMode ? refreshed.Take(1) : refreshed;
+                var pending = patches.Except(serving).ToList();
                 var discoveryPages = 0;
                 var countedAtStart = counted;
                 while (pending.Count > 0 && counted < budget && counted - countedAtStart < matchBudget && discoveryPages < pageBudget)
@@ -114,7 +148,7 @@ public sealed class BuildLabStatsRefresher(
                     foreach (var patch in pending.ToArray())
                     {
                         var remaining = Math.Min(budget - counted, matchBudget - (counted - countedAtStart));
-                        if (remaining <= 0 || discoveryPages >= pageBudget || storageDeferred || !await CanContinueAsync())
+                        if (remaining <= 0 || discoveryPages >= pageBudget || storageDeferred || !await CanReadPageAsync(patch))
                             return;
                         if (!pricesByPatch.TryGetValue(patch, out var prices))
                         {
@@ -125,7 +159,7 @@ public sealed class BuildLabStatsRefresher(
                         PageResult? result;
                         try
                         {
-                            result = await CountNextPageWithRetriesAsync(patch, cursorMode, remaining, prices, rejected, CanContinueAsync, ct);
+                            result = await CountNextPageWithRetriesAsync(patch, cursorMode, remaining, prices, rejected, () => CanReadPageAsync(patch), retry, ct);
                         }
                         catch (AdaptiveBatchTimeout exception)
                         {
@@ -148,9 +182,34 @@ public sealed class BuildLabStatsRefresher(
                         }
                         catch (BuildLabJournalSaturatedException exception) when (context.Database.CurrentTransaction is null)
                         {
-                            storageDeferred = true;
-                            logger.LogWarning(exception, "Build Lab contribution tail is full; the claimed matches and cursor rolled back until journal compaction.");
-                            return;
+                            telemetry?.RecordAdmission(modeLabel, "blocked");
+                            if (!attemptedCapacityRelief && compactor != null && exception.BlockedChampions.Length > 0)
+                            {
+                                attemptedCapacityRelief = true;
+                                try
+                                {
+                                    var (attempted, published) = await RelieveBlockedShardsAsync(compactor, patch, exception.BlockedChampions,
+                                        pageBudget - discoveryPages, HasSliceBudgetAsync, ct);
+                                    discoveryPages += Math.Max(0, attempted - 1);
+                                    if (published == exception.BlockedChampions.Length)
+                                    {
+                                        telemetry?.RecordAdmission(modeLabel, "retry");
+                                        logger.LogInformation("Build Lab freed journal capacity for {Patch} across {ChampionCount} shards.", patch, published);
+                                        continue;
+                                    }
+                                }
+                                catch (StorageMaintenanceDeferredException)
+                                {
+                                    storageDeferred = true;
+                                    return;
+                                }
+                            }
+                            telemetry?.RecordAdmission(modeLabel, "deferred");
+                            capacityDeferred = true;
+                            pending.Remove(patch);
+                            logger.LogInformation("Build Lab deferred {Patch} until compaction frees capacity for champions {Champions}.", patch,
+                                string.Join(",", exception.BlockedChampions));
+                            continue;
                         }
                         catch (AdaptiveJournalCapacity exception)
                         {
@@ -184,14 +243,24 @@ public sealed class BuildLabStatsRefresher(
                         if (page.Matches > 0)
                             logger.LogInformation("Build Lab {Mode} patch {Patch}: counted {Batch} matches into {Rows} stat rows ({Counted} this run).",
                                 cursorMode, patch, page.Matches, page.Rows, counted);
-                        if (page.Matches > 0 && options.BatchDelayMilliseconds > 0)
+                        if (retry == null && page.Matches > 0 && options.BatchDelayMilliseconds > 0)
                             await Task.Delay(Math.Clamp(options.BatchDelayMilliseconds, 0, 10_000), ct);
                     }
                 }
             }
             if (mode == AnalyticsProjectionMode.Incremental)
-                await RunPagesAsync(OverlapMode, Math.Clamp(options.IncrementalOverlapPagesPerRun, 1, 16), Math.Max(1, budget / 4));
-            await RunPagesAsync(mode.ToString(), Math.Clamp(options.MaxDiscoveryPagesPerRun, 1, 200), budget - counted);
+            {
+                var recentPages = Math.Clamp(options.IncrementalOverlapPagesPerRun, 1, 16);
+                var recentMatches = Math.Max(1, budget / 4);
+                if (options.CapacityAwareScheduling && recentPages > 1 && recentMatches > 1)
+                {
+                    var freshPages = recentPages / 2;
+                    await RunPagesAsync(FreshMode, freshPages, recentMatches / 2);
+                    recentPages -= freshPages;
+                }
+                await RunPagesAsync(OverlapMode, recentPages, recentMatches - counted);
+            }
+            await RunPagesAsync(mode.ToString(), retry == null ? Math.Clamp(options.MaxDiscoveryPagesPerRun, 1, 200) : 1, budget - counted);
 
             // An over-budget or unpriceable opening buy is dropped, not counted; a sudden rise here is
             // the replay mis-reading a new event shape, which is worth knowing before it skews the page.
@@ -199,6 +268,11 @@ public sealed class BuildLabStatsRefresher(
                 logger.LogInformation(
                     "Build Lab rejected opening buys this run: {Rejections}.",
                     string.Join(", ", rejected.Select(pair => $"{pair.Key}={pair.Value}")));
+
+            storageDeferred |= capacityDeferred;
+            if (retry != null)
+                return new BuildLabRefreshResult(refreshed, counted, rowsWritten, 0,
+                    PressureDeferred: pressureDeferred, BatchTimeoutDeferred: batchTimeoutDeferred, StorageDeferred: storageDeferred);
 
             BacklogSample backlog;
             try
@@ -223,8 +297,21 @@ public sealed class BuildLabStatsRefresher(
                     storageDeferred = true;
                 }
             }
+            BuildLabBackfillRetry? nextAttempt = null;
+            if (mode == AnalyticsProjectionMode.Backfill && options.RetryBackfillOnPressure &&
+                pressureBlockedPatch != null && !storageDeferred && !batchTimeoutDeferred)
+            {
+                try
+                {
+                    nextAttempt = await CaptureBackfillRetryAsync(pressureBlockedPatch, budget - counted, initialWal, startedAtUtc, ct);
+                }
+                catch (StorageMaintenanceDeferredException)
+                {
+                    storageDeferred = true;
+                }
+            }
             return new BuildLabRefreshResult(refreshed, counted, rowsWritten, backlog.Count, backlog.SampledAtUtc,
-                pressureDeferred, batchTimeoutDeferred, storageDeferred);
+                pressureDeferred, batchTimeoutDeferred, storageDeferred, nextAttempt);
         }
         finally
         {
@@ -232,13 +319,45 @@ public sealed class BuildLabStatsRefresher(
         }
     }
 
+    private async Task<(int Attempted, int Published)> RelieveBlockedShardsAsync(BuildLabJournalCompactor journalCompactor, string patch,
+        int[] champions, int remainingPages, Func<Task<bool>> hasBudget, CancellationToken ct)
+    {
+        var limit = options.CapacityAwareScheduling
+            ? Math.Min(remainingPages, Math.Clamp(options.JournalCompactionMaxShardsPerRun, 1, 256))
+            : 1;
+        var attempted = 0;
+        var published = 0;
+        foreach (var champion in champions.Take(limit))
+        {
+            if (!await hasBudget() || attempted > 0 && pressure != null &&
+                !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
+                break;
+            attempted++;
+            if (await journalCompactor.RelieveBlockedShardAsync(patch, champion, ct))
+                published++;
+        }
+        return (attempted, published);
+    }
+
+    private async Task<BuildLabBackfillRetry> CaptureBackfillRetryAsync(string patch, int remainingMatches,
+        ulong? initialWal, DateTime startedAtUtc, CancellationToken ct)
+    {
+        var nextMinute = startedAtUtc.Date.AddMinutes(Math.Floor(startedAtUtc.TimeOfDay.TotalMinutes) + 1);
+        var deadline = startedAtUtc.AddSeconds(Math.Max(1, options.MaxRunSeconds));
+        var cursor = await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-checkpoint",
+            token => context.Set<BuildLabScanCursor>().AsNoTracking()
+                .Where(row => row.Patch == patch && row.Mode == nameof(AnalyticsProjectionMode.Backfill))
+                .Select(row => new { row.LastMatchId, row.LastCompletedSweepAtUtc }).SingleOrDefaultAsync(token), ct, maximumSeconds: 2);
+        return new(patch, remainingMatches, initialWal, deadline < nextMinute ? deadline : nextMinute,
+            cursor?.LastMatchId, cursor?.LastCompletedSweepAtUtc);
+    }
+
     private async Task<bool> HasRemainingBudgetAsync(Stopwatch started, ulong? initialWal, CancellationToken ct)
     {
         if (started.Elapsed.TotalSeconds >= Math.Max(1, options.MaxRunSeconds))
             return false;
         return initialWal is not { } wal ||
-            await ReadWalPositionAsync(ct) is not { } currentWal ||
-            currentWal < wal ||
+            await ReadWalPositionAsync(ct) is { } currentWal && currentWal >= wal &&
             currentWal - wal < (ulong)Math.Max(1, options.MaxWalMegabytesPerRun) * 1024 * 1024;
     }
 
@@ -342,8 +461,9 @@ public sealed class BuildLabStatsRefresher(
     // captured at the detailed schema (the item events and one-minute frames only exist there). Query
     // filters are bypassed throughout: they only re-check the match status this predicate already pins,
     // at the cost of a join back to Matches on every read.
-    private IQueryable<Match> EligibleUncounted(IReadOnlyCollection<string> patches) =>
-        context.Matches.IgnoreQueryFilters().AsNoTracking()
+    private IQueryable<Match> EligibleUncounted(IReadOnlyCollection<string> patches, bool publishedFacts)
+    {
+        var eligible = context.Matches.IgnoreQueryFilters().AsNoTracking()
             .Where(match =>
                 match.Patch != null &&
                 patches.Contains(match.Patch) &&
@@ -354,8 +474,12 @@ public sealed class BuildLabStatsRefresher(
                 context.MatchTimelineFetchStates.IgnoreQueryFilters().Any(state =>
                     state.MatchId == match.Id &&
                     state.Status == MatchTimelineFetchStatus.Success &&
-                    state.SchemaVersion >= 2) &&
-                !context.BuildLabProcessedMatches.Any(processed => processed.MatchId == match.Id));
+                    state.SchemaVersion >= 2));
+        return publishedFacts
+            ? eligible.Where(match => !context.Set<BuildLabMatchFact>().Any(f => f.Patch == match.Patch &&
+                f.MatchId == match.Id && f.PublishedRevision != null))
+            : eligible.Where(match => !context.BuildLabProcessedMatches.Any(processed => processed.MatchId == match.Id));
+    }
 
     private async Task<BacklogSample> ReadBacklogSampleAsync(
         IReadOnlyCollection<string> patches, Func<Task<bool>> canContinue, CancellationToken ct)
@@ -380,7 +504,14 @@ public sealed class BuildLabStatsRefresher(
         {
             var now = DateTime.UtcNow;
             var observedAt = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerMicrosecond, DateTimeKind.Utc);
-            var count = await EligibleUncounted(patches).LongCountAsync(timeout.Token);
+            await using var sampleTransaction = context.Database.CurrentTransaction == null
+                ? await context.Database.BeginTransactionAsync(timeout.Token) : null;
+            if (sampleTransaction != null) await context.Database.ExecuteSqlRawAsync("SET LOCAL enable_nestloop=off", timeout.Token);
+            var factPatches = options.ServeMatchFacts ? await context.Set<BuildLabScanCursor>()
+                .Where(c => c.Mode == "FactServing" && patches.Contains(c.Patch)).Select(c => c.Patch).ToListAsync(timeout.Token) : [];
+            var legacyPatches = patches.Except(factPatches).ToArray();
+            var count = legacyPatches.Length == 0 ? 0 : await EligibleUncounted(legacyPatches, false).LongCountAsync(timeout.Token);
+            if (factPatches.Count > 0) count += await EligibleUncounted(factPatches, true).LongCountAsync(timeout.Token);
             await context.Database.ExecuteSqlAsync($"""
                 INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "BacklogScope", "LastBacklog", "LastBacklogSampledAtUtc")
                 VALUES ({activePatch}, {BacklogMode}, {scope}, {count}, {observedAt})
@@ -391,6 +522,7 @@ public sealed class BuildLabStatsRefresher(
                 WHERE "BuildLabScanCursors"."LastBacklogSampledAtUtc" IS NULL
                     OR "BuildLabScanCursors"."LastBacklogSampledAtUtc" < EXCLUDED."LastBacklogSampledAtUtc"
                 """, timeout.Token);
+            if (sampleTransaction != null) await sampleTransaction.CommitAsync(timeout.Token);
             return new BacklogSample(count, observedAt);
         }
         catch (Exception exception) when (!ct.IsCancellationRequested && context.Database.CurrentTransaction is null &&
@@ -450,14 +582,14 @@ public sealed class BuildLabStatsRefresher(
 
     private async Task<PageResult?> CountNextPageWithRetriesAsync(
         string patch, string cursorMode, int remainingMatches, IReadOnlyDictionary<int, int> prices,
-        Dictionary<OpeningBuyRejection, int> rejected, Func<Task<bool>> canContinue, CancellationToken ct)
+        Dictionary<OpeningBuyRejection, int> rejected, Func<Task<bool>> canContinue, BuildLabBackfillRetry? retry, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
                 return await StorageMaintenanceSlices.RunAsync(storageGate, "build-lab-source",
-                    token => CountNextPageAsync(patch, cursorMode, remainingMatches, prices, rejected, token), ct);
+                    token => CountNextPageAsync(patch, cursorMode, remainingMatches, prices, rejected, retry, token), ct);
             }
             catch (PostgresException exception) when (context.Database.CurrentTransaction is null &&
                 !ct.IsCancellationRequested && attempt < 2 && exception.SqlState is
@@ -473,7 +605,7 @@ public sealed class BuildLabStatsRefresher(
 
     private async Task<PageResult> CountNextPageAsync(
         string patch, string cursorMode, int remainingMatches, IReadOnlyDictionary<int, int> prices,
-        Dictionary<OpeningBuyRejection, int> rejected, CancellationToken ct)
+        Dictionary<OpeningBuyRejection, int> rejected, BuildLabBackfillRetry? retry, CancellationToken ct)
     {
         await using var transaction = context.Database.CurrentTransaction is null
             ? await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
@@ -491,6 +623,8 @@ public sealed class BuildLabStatsRefresher(
         var current = await context.Set<BuildLabScanCursor>().AsNoTracking()
             .SingleOrDefaultAsync(row => row.Patch == patch && row.Mode == cursorMode, ct)
             ?? new BuildLabScanCursor { Patch = patch, Mode = cursorMode };
+        if (retry != null && (current.LastMatchId != retry.LastMatchId || current.LastCompletedSweepAtUtc != retry.LastCompletedSweepAtUtc))
+            return new PageResult(0, 0, true);
         var overlap = cursorMode == OverlapMode;
         var incremental = cursorMode != nameof(AnalyticsProjectionMode.Backfill);
         if (!incremental && current.LastMatchId is null && current.LastCompletedSweepAtUtc is { } lastSweep &&
@@ -510,11 +644,17 @@ public sealed class BuildLabStatsRefresher(
         var lastSuccess = current.LastTimelineSuccessAtUtc ?? (overlap
             ? through.AddMinutes(-Math.Clamp(options.IncrementalOverlapMinutes, 1, 180))
             : now.AddHours(-Math.Clamp(options.IncrementalLookbackHours, 1, 168)));
+        var lastId = current.LastMatchId ?? Guid.Empty;
+        if (cursorMode == FreshMode && lastSuccess < now.AddMinutes(-5))
+        {
+            lastSuccess = now.AddMinutes(-5);
+            lastId = Guid.Empty;
+        }
         var page = incremental
             ? await context.Database.SqlQueryRaw<ScanCandidate>(IncrementalDiscoverySql,
                 new NpgsqlParameter("patch", patch),
                 new NpgsqlParameter("lastSuccess", lastSuccess),
-                new NpgsqlParameter("lastId", current.LastMatchId ?? Guid.Empty),
+                new NpgsqlParameter("lastId", lastId),
                 new NpgsqlParameter("through", through),
                 new NpgsqlParameter("pageSize", pageSize)).ToListAsync(ct)
             : await context.Database.SqlQueryRaw<ScanCandidate>(BackfillDiscoverySql,
@@ -552,6 +692,22 @@ public sealed class BuildLabStatsRefresher(
             current.LastCompletedSweepAtUtc = DateTime.UtcNow;
             current.SweepThroughUtc = null;
         }
+        var capacityKey = ("BuildLabBlockedPage", patch, cursorMode);
+        if (options.CapacityAwareScheduling && capacityCache != null &&
+            capacityCache.TryGetValue(capacityKey, out BlockedPage? blocked) && blocked != null &&
+            ids.SequenceEqual(blocked.MatchIds))
+        {
+            var champions = blocked.PublishedSequences.Keys.ToArray();
+            var heads = await context.Set<BuildLabShardHead>().AsNoTracking()
+                .Where(head => head.Patch == patch && champions.Contains(head.ChampionId))
+                .Select(head => new { head.ChampionId, head.PublishedSequence }).ToListAsync(ct);
+            var waiting = heads.Where(head => head.PublishedSequence == blocked.PublishedSequences[head.ChampionId])
+                .OrderBy(head => head.ChampionId).ToArray();
+            if (waiting.Length > 0)
+                throw new BuildLabJournalSaturatedException(patch, blocked.ExpectedRows, 0, false,
+                    waiting.Select(head => head.ChampionId).ToArray(), waiting.Select(head => head.PublishedSequence).ToArray());
+            capacityCache.Remove(capacityKey);
+        }
         List<Guid> claimed;
         var rows = 0;
         var batchRejections = new Dictionary<OpeningBuyRejection, int>();
@@ -588,6 +744,14 @@ public sealed class BuildLabStatsRefresher(
                 throw new AdaptiveJournalCapacity(ids.Count, minimum, exception);
             throw new InvalidOperationException("The Build Lab minimum batch cannot fit the journal compaction slice row limit.", exception);
         }
+        catch (BuildLabJournalSaturatedException exception) when (transaction != null && options.CapacityAwareScheduling &&
+            capacityCache != null && exception.BlockedChampions.Length > 0)
+        {
+            var watermarks = exception.BlockedChampions.Zip(exception.PublishedSequences).ToDictionary(pair => pair.First, pair => pair.Second);
+            capacityCache.Set(capacityKey, new BlockedPage(ids.ToArray(), exception.ExpectedRows, watermarks),
+                new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(3), Size = 1 });
+            throw;
+        }
         await context.Database.ExecuteSqlAsync($"""
             INSERT INTO "BuildLabScanCursors" ("Patch", "Mode", "LastMatchDate", "LastTimelineSuccessAtUtc",
                 "LastMatchId", "LastCompletedSweepAtUtc", "SweepThroughUtc", "SuggestedBatchSize", "LastBatchDurationMs", "LastBatchWalBytes")
@@ -605,7 +769,22 @@ public sealed class BuildLabStatsRefresher(
                 "LastBatchWalBytes" = EXCLUDED."LastBatchWalBytes"
             """, ct);
         if (transaction != null)
+        {
             await transaction.CommitAsync(ct);
+            if (telemetry != null && claimed.Count > 0)
+            {
+                var lane = cursorMode.ToLowerInvariant();
+                telemetry.RecordCommitted(lane, claimed.Count);
+                if (incremental)
+                {
+                    var committedAt = DateTime.UtcNow;
+                    var claimedIds = claimed.ToHashSet();
+                    foreach (var row in page.Take(consumed))
+                        if (row.TimelineSuccessAtUtc is { } success && claimedIds.Contains(row.MatchId))
+                            telemetry.RecordSourceToCount(lane, committedAt - success);
+                }
+            }
+        }
         foreach (var (rejection, count) in batchRejections)
             rejected[rejection] = rejected.GetValueOrDefault(rejection) + count;
         return new PageResult(claimed.Count, rows, exhausted);
@@ -679,110 +858,17 @@ public sealed class BuildLabStatsRefresher(
         Dictionary<OpeningBuyRejection, int> rejected,
         CancellationToken ct)
     {
-        var participants = await context.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
-            .Where(participant => matchIds.Contains(participant.MatchId))
-            .Select(participant => new ParticipantRow(
-                participant.Id,
-                participant.MatchId,
-                participant.ParticipantId,
-                participant.TeamId,
-                participant.ChampionId,
-                (participant.TeamPosition ?? "").ToUpper(),
-                participant.Win,
-                participant.SummonerSpell1Id,
-                participant.SummonerSpell2Id,
-                participant.GameEndedInEarlySurrender ?? false,
-                participant.Match.PlatformRegion ?? ""))
-            .ToListAsync(ct);
-        var events = (await context.MatchParticipantItemEvents.IgnoreQueryFilters().AsNoTracking()
-                .Where(itemEvent => matchIds.Contains(itemEvent.MatchId))
-                .Select(itemEvent => new
-                {
-                    itemEvent.MatchId,
-                    itemEvent.ParticipantId,
-                    Event = new BuildLabItemEvent(
-                        itemEvent.EventIndex,
-                        itemEvent.EventType,
-                        itemEvent.TimestampMs,
-                        itemEvent.ItemId,
-                        itemEvent.BeforeId,
-                        itemEvent.AfterId,
-                        itemEvent.BuildCategory)
-                })
-                .ToListAsync(ct))
-            .ToLookup(row => (row.MatchId, row.ParticipantId), row => row.Event);
-        var teamGold = (await context.MatchParticipantTimelineSnapshots.IgnoreQueryFilters().AsNoTracking()
-                .Where(frame => matchIds.Contains(frame.MatchId))
-                .Select(frame => new { frame.MatchId, frame.ParticipantId, frame.MinuteMark, frame.Gold })
-                .ToListAsync(ct))
-            .Join(participants,
-                frame => (frame.MatchId, frame.ParticipantId),
-                participant => (participant.MatchId, participant.ParticipantId),
-                (frame, participant) => (frame.MatchId, participant.TeamId, frame.MinuteMark, frame.Gold))
-            .GroupBy(frame => (frame.MatchId, frame.TeamId, frame.MinuteMark))
-            .ToDictionary(group => group.Key, group => group.Sum(frame => frame.Gold));
-        var participantIds = participants.Select(participant => participant.Id).ToList();
-        var skills = (await context.MatchParticipantSkillOrders.AsNoTracking()
-                .Where(order => matchIds.Contains(order.MatchId))
-                .Select(order => new { order.MatchId, order.ParticipantId, order.MaxOrder, order.FirstThree })
-                .ToListAsync(ct))
-            .ToDictionary(order => (order.MatchId, order.ParticipantId));
-        var runes = (await context.MatchParticipantRunes.IgnoreQueryFilters().AsNoTracking()
-                .Where(rune => participantIds.Contains(rune.MatchParticipantId))
-                .Select(rune => new
-                {
-                    rune.MatchParticipantId,
-                    Rune = new BuildLabRune(rune.SelectionTree, rune.SelectionIndex, rune.RuneId)
-                })
-                .ToListAsync(ct))
-            .ToLookup(row => row.MatchParticipantId, row => row.Rune);
-
+        var facts = await BuildLabFactCapture.ReadAsync(context, matchIds, prices, rejected, ct);
         var counts = new Dictionary<StatKey, Counts>();
-        foreach (var match in participants.GroupBy(participant => participant.MatchId))
+        foreach (var fact in facts.Values)
+        foreach (var decision in fact.Decisions)
         {
-            ct.ThrowIfCancellationRequested();
-            // A remake or early surrender says nothing about which build is better.
-            if (match.Any(participant => participant.EarlySurrender))
-                continue;
-            foreach (var participant in match)
-            {
-                if (!Roles.Contains(participant.Role))
-                    continue;
-                var opponent = match.FirstOrDefault(other =>
-                    other.TeamId != participant.TeamId && other.Role == participant.Role)?.ChampionId ?? 0;
-
-                var itemEvents = events[(participant.MatchId, participant.ParticipantId)].ToList();
-                var opening = BuildLabDecisions.OpeningBuy(itemEvents, prices);
-                if (opening.Rejection is OpeningBuyRejection.OverBudget or OpeningBuyRejection.UnknownPrice)
-                    rejected[opening.Rejection] = rejected.GetValueOrDefault(opening.Rejection) + 1;
-                var decisions = (opening.Decision is { } start ? [start] : Array.Empty<BuildLabDecision>())
-                    .Concat(BuildLabDecisions.Items(itemEvents))
-                    .Concat(BuildLabDecisions.Runes(runes[participant.Id]))
-                    .Concat(BuildLabDecisions.Spells(participant.Spell1Id, participant.Spell2Id))
-                    .Concat(skills.TryGetValue((participant.MatchId, participant.ParticipantId), out var skill)
-                        ? BuildLabDecisions.Skills(skill.MaxOrder, skill.FirstThree)
-                        : []);
-                foreach (var decision in decisions)
-                {
-                    var bucket = decision.TimestampMs is { } timestamp and > 0
-                        ? BuildLabDecisions.GoldBucket(TeamGoldDifference(teamGold, participant, timestamp))
-                        : BuildLabDecisions.NeutralGoldBucket;
-                    var timingSeconds = (decision.TimestampMs ?? 0) / 1000;
-                    Add(counts, participant, 0, AllRegions, decision, bucket, timingSeconds);
-                    if (!BuildLabDecisions.CountsInNarrowScopes(decision))
-                        continue;
-                    if (opponent > 0)
-                        Add(counts, participant, opponent, AllRegions, decision, bucket, timingSeconds);
-                    if (participant.Region.Length > 0)
-                        Add(counts, participant, 0, participant.Region, decision, bucket, timingSeconds);
-                }
-            }
+            Add(counts, decision, 0, AllRegions);
+            if (!decision.Narrow) continue;
+            if (decision.Opponent > 0) Add(counts, decision, decision.Opponent, AllRegions);
+            if (fact.Region.Length > 0) Add(counts, decision, 0, fact.Region);
         }
-
-        var regionByMatch = participants
-            .GroupBy(participant => participant.MatchId)
-            .ToDictionary(match => match.Key, match => match.First().Region);
-        var regions = matchIds.Select(id => regionByMatch.GetValueOrDefault(id, "")).ToArray();
+        var regions = matchIds.Select(id => facts[id].Region).ToArray();
 
         await UpsertAsync(patch, counts, ct);
         await context.Database.ExecuteSqlRawAsync(
@@ -807,45 +893,28 @@ public sealed class BuildLabStatsRefresher(
         return counts.Count;
     }
 
-    private static int? TeamGoldDifference(
-        IReadOnlyDictionary<(Guid MatchId, int TeamId, int Minute), int> teamGold,
-        ParticipantRow participant,
-        int timestampMs)
-    {
-        // The frame at minute m is the state at m:00, so it precedes every decision inside that minute.
-        var minute = timestampMs / 60_000;
-        var enemyTeam = participant.TeamId == 100 ? 200 : 100;
-        return teamGold.TryGetValue((participant.MatchId, participant.TeamId, minute), out var own) &&
-               teamGold.TryGetValue((participant.MatchId, enemyTeam, minute), out var enemy)
-            ? own - enemy
-            : null;
-    }
-
     private static void Add(
         Dictionary<StatKey, Counts> counts,
-        ParticipantRow participant,
+        ParticipantDecision decision,
         int opponent,
-        string region,
-        BuildLabDecision decision,
-        short bucket,
-        long timingSeconds)
+        string region)
     {
         var key = new StatKey(
-            participant.ChampionId,
-            participant.Role,
+            decision.ChampionId,
+            decision.Role,
             opponent,
             region,
-            BuildLabPath.Hash(decision.Prefix),
+            decision.PrefixHash,
             decision.Family,
             decision.Stage,
             decision.ActionKey,
-            bucket);
+            decision.GoldBucket);
         ref var value = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
             counts, key, out _);
         value.Games++;
-        if (participant.Win)
+        if (decision.Win)
             value.Wins++;
-        value.TimingSecondsSum += timingSeconds;
+        value.TimingSecondsSum += decision.TimingSeconds;
     }
 
     internal const string MergeStagingSql = """
@@ -930,6 +999,8 @@ public sealed class BuildLabStatsRefresher(
         public bool Eligible { get; set; }
     }
 
+    private sealed record BlockedPage(Guid[] MatchIds, int ExpectedRows, Dictionary<int, long> PublishedSequences);
+
     private readonly record struct PageResult(int Matches, int Rows, bool Exhausted);
     private readonly record struct BacklogSample(long Count, DateTime? SampledAtUtc);
     private sealed class AdaptiveBatchTimeout(int batchSize, int minimumSize, Exception cause)
@@ -944,19 +1015,6 @@ public sealed class BuildLabStatsRefresher(
         public int BatchSize { get; } = batchSize;
         public int MinimumSize { get; } = minimumSize;
     }
-    private sealed record ParticipantRow(
-        Guid Id,
-        Guid MatchId,
-        int ParticipantId,
-        int TeamId,
-        int ChampionId,
-        string Role,
-        bool Win,
-        int Spell1Id,
-        int Spell2Id,
-        bool EarlySurrender,
-        string Region);
-
     private readonly record struct StatKey(
         int ChampionId,
         string Role,

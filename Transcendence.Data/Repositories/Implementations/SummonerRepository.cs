@@ -24,9 +24,6 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
         if (normalizedPlatformRegion == null || normalizedGameNamePrefix == null)
             return [];
 
-        var gameNameLike = $"{normalizedGameNamePrefix}%";
-        var tagLineLike = normalizedTagLinePrefix == null ? null : $"{normalizedTagLinePrefix}%";
-
         var query = context.Summoners
             .AsNoTracking()
             .Where(s =>
@@ -35,20 +32,22 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
                 s.TagLine != null &&
                 s.GameNameNormalized != null &&
                 s.TagLineNormalized != null &&
-                context.MatchParticipants.Any(mp => mp.SummonerId == s.Id) &&
-                EF.Functions.Like(s.GameNameNormalized, gameNameLike));
+                s.GameNameNormalized.StartsWith(normalizedGameNamePrefix));
 
-        if (tagLineLike != null)
-        {
-            query = query.Where(s => EF.Functions.Like(s.TagLineNormalized!, tagLineLike));
-        }
+        if (normalizedTagLinePrefix != null)
+            query = query.Where(s => s.TagLineNormalized!.StartsWith(normalizedTagLinePrefix));
 
-        return await query
-            .OrderBy(s => s.GameNameNormalized == normalizedGameNamePrefix ? 0 : 1)
-            .ThenBy(s =>
-                normalizedTagLinePrefix != null && s.TagLineNormalized == normalizedTagLinePrefix ? 0 : 1)
+        var ordered = query.OrderBy(s => s.GameNameNormalized == normalizedGameNamePrefix ? 0 : 1);
+        // A constant tag sort key makes PostgreSQL probe every matching name before LIMIT.
+        if (normalizedTagLinePrefix != null)
+            ordered = ordered.ThenBy(s => s.TagLineNormalized == normalizedTagLinePrefix ? 0 : 1);
+
+        return await ordered
             .ThenBy(s => s.GameName)
             .ThenBy(s => s.TagLine)
+            // OFFSET 0 keeps the sort ahead of the match probe so PostgreSQL can stop at the first eligible results.
+            .Skip(0)
+            .Where(s => context.MatchParticipants.Any(mp => mp.SummonerId == s.Id))
             .Take(safeLimit)
             .Select(s => new SummonerSearchCandidate(
                 s.PlatformRegion!,
@@ -152,6 +151,23 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
         // The same keys FindByRiotIdAsync resolves through, each backed by an index. The exact legacy match
         // is not redundant: Postgres upper() maps 'ı' to 'I' but ToUpperInvariant keeps it, so the upper()
         // branch never stamps a legacy row with a dotless i and it was re-picked every tick.
+        if (context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+        {
+            await context.Database.ExecuteSqlAsync($"""
+                WITH refreshed AS (
+                    UPDATE "Summoners" SET "UpdatedAt"={refreshedAtUtc}
+                    WHERE "PlatformRegion"={region} AND (
+                        ("GameNameNormalized"={gameNameKey} AND "TagLineNormalized"={tagLineKey}) OR
+                        ("GameNameNormalized" IS NULL AND "GameName"={exactGameName} AND "TagLine"={exactTagLine}) OR
+                        ("GameNameNormalized" IS NULL AND "TagLineNormalized" IS NULL AND
+                            upper("GameName")={gameNameKey} AND upper("TagLine")={tagLineKey}))
+                    RETURNING "Id"
+                )
+                INSERT INTO "RankedRefreshChanges" ("SummonerId") SELECT "Id" FROM refreshed
+                """, cancellationToken);
+            return;
+        }
+
         await context.Summoners
             .Where(x => x.PlatformRegion == region &&
                         ((x.GameNameNormalized == gameNameKey && x.TagLineNormalized == tagLineKey) ||
@@ -276,7 +292,7 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
                                "PlatformRegion" = EXCLUDED."PlatformRegion",
                                "Region" = EXCLUDED."Region",
                                "UpdatedAt" = EXCLUDED."UpdatedAt"
-                           RETURNING "Id";
+                           RETURNING "Id"
                            """;
 
         var connection = context.Database.GetDbConnection();
@@ -288,7 +304,15 @@ public class SummonerRepository(TranscendenceContext context, IRankRepository ra
         try
         {
             await using var command = connection.CreateCommand();
-            command.CommandText = sql;
+            command.CommandText = context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL"
+                ? $"""
+                   WITH profile AS ({sql}), queued AS (
+                       INSERT INTO "RankedRefreshChanges" ("SummonerId")
+                       SELECT "Id" FROM profile
+                   )
+                   SELECT "Id" FROM profile
+                   """
+                : sql;
             command.CommandType = CommandType.Text;
             command.CommandTimeout = 120;
 

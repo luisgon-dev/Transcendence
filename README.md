@@ -240,7 +240,7 @@ the worker verifies registration (3 attempts) and fails if a mandatory job is mi
 | `refresh-precomputed-analytics` | `30 * * * *` | Tier grades and tabular core |
 | `refresh-champion-matchups` | `35 * * * *` | |
 | `refresh-build-resource-analytics` | `40 * * * *` | Build Atlas |
-| `refresh-champion-build-snapshots` | `10 */6 * * *` | |
+| `refresh-champion-build-snapshots` | `* * * * *` | Advances due champion/role snapshots with a six-hour refresh interval. |
 | `refresh-dataset-stats` | `*/5 * * * *` | Public dataset stats snapshot; one grouped pass over `Matches` |
 | `high-elo-profile-refresh` | `0 */2 * * *` | Apex crawl |
 | `pro-roster-discovery` | `15 3 * * *` | Leaguepedia |
@@ -466,7 +466,7 @@ poller's runbook remains in [`scripts/ops/README.md`](scripts/ops/README.md).
 ## Local development
 
 **Prerequisites:**
-- [.NET SDK 11.0.100](global.json)
+- [.NET SDK 11.0.101](global.json)
 - [Node 26](.nvmrc), the same version the web and perf images run
 - [pnpm 10.22.0](package.json), pinned through `packageManager` (`corepack enable` works)
 - Docker
@@ -614,6 +614,6 @@ Redis 8 retains its existing append-only data and DataProtection keys.
 
 Raw timeline event JSON is retired; structured timeline features and managed NAS archives remain.
 See [production host configuration](docs/PRODUCTION-HOST.md) for the retention and backup setup.
-Database protection uses daily PostgreSQL changed-block backups and a throttled monthly full
+Database protection uses PostgreSQL changed-block backups on Mondays, Wednesdays and Fridays and a throttled monthly full
 baseline in the encrypted NAS repository. Full restore tests are manual/off-host or optional
 quarterly on a recovery host. Daily full dumps and weekly restores are not the serving-host policy.

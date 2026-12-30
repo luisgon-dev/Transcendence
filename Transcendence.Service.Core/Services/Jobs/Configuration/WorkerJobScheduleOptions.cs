@@ -16,11 +16,11 @@ public class WorkerJobScheduleOptions
     public string RefreshChampionSynergyFactsCron { get; set; } = "1-59/5 * * * *";
     public bool EnableRefreshChampionSynergyFacts { get; set; } = true;
     // Tabular core only; heavier response snapshots and matchups have independent ownership below.
-    public string RefreshPrecomputedAnalyticsCron { get; set; } = "30 * * * *";
+    public string RefreshPrecomputedAnalyticsCron { get; set; } = "37 * * * *";
     // Matchups are incremental/resumable and must not wait behind the much longer build snapshot sweep.
-    public string RefreshChampionMatchupsCron { get; set; } = "*/5 * * * *";
+    public string RefreshChampionMatchupsCron { get; set; } = "* * * * *";
     // Full serialized build responses are expensive and atomically replaced; refresh them less often.
-    public string RefreshChampionBuildSnapshotsCron { get; set; } = "10 */6 * * *";
+    public string RefreshChampionBuildSnapshotsCron { get; set; } = "* * * * *";
     public string RefreshRequestedChampionSectionsCron { get; set; } = "* * * * *";
     // Lightweight roster-backed snapshots run independently so a heavy matchup timeout cannot stale pro surfaces.
     public string RefreshProAnalyticsCron { get; set; } = "20 * * * *";

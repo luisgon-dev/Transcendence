@@ -143,10 +143,25 @@ budget. Late Hangfire state filters publish retries/exhausted failure/deletion w
 codes; only domain jobs certify success. Terminal writes are revision-guarded and monotonic.
 Full-history continuations retain their execution identity; newer requests wait for the older active
 cursor owner rather than taking over its stored progress. Exhausted history failures update the
-matching stored history row, fenced by operation ID. These records currently have no automatic
-purge; status clients treat missing/expired records as errors, never successful completion.
+matching stored history row, fenced by operation ID. The worker expires completed leaf
+operations after seven days by default. Each delete takes at most 100 leaves and stops at the configured
+batch total or the storage deadline. Status clients treat missing or expired
+records as errors. Live checks that have waited 15 minutes expire before a fresh Riot call.
+The all-region apex crawl, maintenance, lock cleanup and cache warming ticks coalesce by method. When a newer tick of
+the same recurring schedule is pending, running or successful, the worker skips a superseded
+tick only on its first attempt. A previously started tick can resume after a worker restart. Manual jobs and regional fan-out retain their individual arguments.
+
+Login verifies credentials before acquiring the account lock. It reloads the account and
+checks the verified hash and lockout again under the same lock used by password reset.
+Only the navigation proxy and writable route handlers rotate session cookies. Server
+component renders read existing credentials and leave renewal to a writable request.
 
 ### Full-History Profile Backfill
+
+- A new operation resets progress counters. A continuation preserves its cursor and counts.
+  The worker fetches existing failure records once per page and counts successful retries.
+  A full page without cursor progress gets one delayed retry, then completes with gaps.
+  Explicit Riot rate limits preserve the cursor without consuming that retry.
 
 - A manual signed-in profile refresh is the opt-in trigger for exhaustive profile history. Routine analytics ingestion stays current-patch/ranked-head focused and does not scan an arbitrary player's ancient history.
 - `FullHistoryBackfillJob` pages Match-V5 by PUUID with `count=100`, a time cursor (`endTime`), and no queue filter, so it discovers every queue that Riot's account match history can search for that player. The lower bound is configurable as `Jobs:FullHistoryBackfill:MinimumMatchStartEpochSeconds` (default June 16, 2021, the Match-V5 historical floor the app targets).
@@ -165,12 +180,18 @@ purge; status clients treat missing/expired records as errors, never successful 
 - `RiotSummonerId` and `AccountId` are non-canonical refresh artifacts. They must not be required for search, profile lookup, favorites, live-game resolution, or analytics joins.
 
 Current app usage follows that policy:
-- LoL search/autosuggest uses stored normalized Riot ID fields plus match participation presence.
+- LoL search/autosuggest sorts literal Riot ID prefixes using stored normalized fields and a covering
+  index. Only searches with a tag include the tag priority sort key. A constant key breaks the
+  ordering across the participation check. Search stops once the requested number of eligible players
+  is found. Players with no visible matches never consume a result slot.
 - LoL profile GET resolves by Riot ID first, then uses the local summoner GUID for stats and matches.
+- Coaching pages and post-game reviews resolve that same GUID through the identity endpoint.
+  They skip rank, teammate, mastery and season queries used only by the full profile.
   Its "stats updated" date is a single `max(MatchDate)` (`ISummonerMatchHistoryService.GetLatestMatchDateAsync`),
   not a match-history page: the page's items, runes, and team-relative scores were never shown on the
-  profile and were three quarters of a cold profile's database time. "Frequently played with" reads
-  co-participant ids only and resolves names for the partners it shows.
+  profile and were three quarters of a cold profile's database time. "Frequently played with" selects up to 100 visible matches,
+  counts repeated partners in the same query, and resolves names only for the displayed partners.
+  Match and partner IDs break ties when dates and ranking counts respectively are equal.
 - Favorites, pro-roster rows, and live-game snapshots key on `Puuid` or local IDs rather than encrypted Riot identifiers.
 - `UserRiotAccount` makes a verified PUUID unique across site accounts. Linked identity personalizes
   the landing-page main-profile shortcut and account dashboard; it does not alter public analytics.
@@ -192,9 +213,12 @@ Operational implication:
   column as an optimistic-concurrency token. A stale tracked profile write fails fast instead of
   silently overwriting a newer name, rank, icon, or refresh update.
 - `LastActiveAtUtc` is the sole mergeable `Summoner` field. On an `xmin` collision the context
-  reloads the row and performs one bounded retry only when that timestamp is the only changed
-  property, preserving the later value. A second collision or any profile-field conflict is surfaced
-  to the caller.
+  reloads all activity-only updates in the match batch in one query. PostgreSQL can report just the
+  first stale row. The single retry preserves each player's later timestamp. A missing player, another
+  collision or a profile-field conflict still fails the save.
+- Recent and non-ranked refreshes keep their Riot pagination and write at most eight match
+  aggregates per batch. Each committed batch contributes to import accounting and timeline
+  dispatch before the next write. Per-match recovery stays local to the affected batch.
 - Other contended workflows use explicit serialization rather than row versions: summoner refreshes
   and backfills use leased `RefreshLock` ownership, timeline replacement uses a per-match advisory
   transaction lock, and analytics replacement is a single patch-level transaction. Idempotent
@@ -241,6 +265,9 @@ Operational implication:
   narrow status-preserving HTTP adapter because the SDK collapses 404/204/422 to null; only actual
   404 verifies offline. Other unverified outcomes retry/fail without publishing a fresh snapshot.
   Favorite polling remains the proactive background path, not a prerequisite for a manual live check.
+- Snapshot retention walks bounded pages using the next-poll index. It preserves the newest
+  observation for each player and platform, plus the operation retention window. Successful
+  operations embed the exact observed response and remain independently readable.
 - Each snapshot stores its complete response as PostgreSQL `jsonb` alongside indexed
   state/game/timing columns. This preserves participant spells/runes and computed scouting analysis
   across the worker-to-Web-API boundary. Snapshots written before the payload column remain readable
@@ -279,6 +306,18 @@ Operational implication:
   - Alert on lock growth pressure: `growth.expired` rising across multiple cleanup runs while `growth.deleted_last_run` stays flat or near zero.
   - Alert on cleanup degradation: repeated `refresh_lock.cleanup` outcomes of `failed`/`canceled`, or `outcome=completed` runs where `stopped_by_batch_cap=true` persists with rising expired backlog.
 
+### Public profile reads
+
+The summoner page requests identity, rank and season stats first. Its partner list loads when the
+sidebar approaches the viewport. The partner endpoint and full profile share the same tagged
+stats cache. Static catalogs load independently through the browser's cacheable static-data routes.
+
+The champion page shares one core profile request across its hero and analytics sections. After
+publication resolves, it streams the partner and recommendation panels using the effective patch
+and role and the request's rank, region and queue. A slow optional read leaves the hero, win rates,
+build breakdown and matchups available. Setting `TRN_SPLIT_PROFILE_READS=false` on the web service
+restores aggregate reads and uses their embedded sections in both journeys.
+
 ### Continuous Analytics Ingestion
 
 - Champion analytics ingestion now runs continuously in low-priority mode to keep growing current-patch data.
@@ -287,7 +326,11 @@ Operational implication:
   - enabled regions fan out independently
   - per-region coverage targets scale with configured region weights
   - tracked high-value roster candidates are considered before the generic stale summoner pool
-  - ranked Emerald+ candidates are preferred ahead of lower-value fallback rows
+  - ranked Emerald+ candidates are preferred ahead of lower-value fallback rows. Ingestion and
+    summoner maintenance merge the oldest eligible players across tiers from the ranked refresh
+    index, including pending changes and inactive players. During bootstrap or when the index is
+    disabled, both use the canonical solo ranks. The apex crawl compares the
+    current ladder with stored solo ranks in batches of up to 250 players.
   - within a bucket, apex players whose ladder entry moved since their last match sync go first
     (`Rank.UpdatedAt > Summoner.UpdatedAt`: the crawl stamps the rank after the summoner, a sync stamps
     the summoner); everyone else refreshed inside the stale window (`DataStaleAfterMinutes`) is
@@ -351,12 +394,46 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 
 #### Analytics cache warm-coverage + invalidation
 
+- Daily and adaptive champion cache refreshes use one shared storage slice (60 seconds by default).
+  Under soft storage or foreground pressure the worker defers optional warming. It checks again
+  after selecting popular champions, before invalidating hot entries or advancing the cooldown,
+  and between tier and champion fills. Both warmers select champions from published ranked solo
+  role totals. Before publication, the adaptive warmer checks only for the existence of raw games
+  to decide whether to enqueue ingestion. Default-profile warming checks pressure before every
+  batch. It uses the incremental
+  budget on patches with complete synergy facts. The raw fallback requires the backfill budget.
+  Only completed champions advance their coverage timestamps.
+- Worker cache factories pass the job deadline to database queries. Both hosts wait for the
+  factory to finish using its scoped database context before releasing it. Web requests that
+  disconnect still allow their fills to complete. On worker expiry, unfilled keys populate on demand.
+- Both champion warmers wait for the first ranked solo publication before warming tier lists
+  or win rates. They read build, matchup and pro-build snapshots independently. A missing
+  snapshot leaves that key untouched. Direct reads retain their existing fallbacks.
+  For on-demand profile builds, the API and worker check the published game count before admission
+  and execution. Scopes over 5,000 participants wait for published data. The raw query retains its
+  own cap for changes since publication. When an eligible role has scheduled work (at least 30 games),
+  the enabled publisher handles active global solo build requests for all ranks and Emerald+.
+  The demand worker checks again in five minutes without spending a retry. The publisher shares
+  first-publication slots with other due roles.
+- Profile reads check scheduled coverage separately for builds and matchups. An enabled publisher
+  with a matching snapshot owns refreshes even when its source cutoff is older than two hours.
+  The worker rechecks coverage before reading raw inputs and retires a superseded request only
+  if the attempt still matches. A newer exact result remains visible until the publisher catches up.
+- Matchup generation pauses between rank or champion batches under hard pressure. A successful
+  tick keeps cached entries when the active generation is unchanged. Promotion invalidates the
+  patch, as does an error that leaves the commit outcome uncertain.
+  New matchup facts and aggregates use UUIDv7 to keep successive inserts close together in
+  PostgreSQL primary-key indexes. Existing IDs and the timestamp-plus-ID cursor stay valid.
 - Champion analytics use HybridCache (L1 in-memory 1h / L2 Redis 24h via `AnalyticsCacheOptions`). Cache keys vary by champion × role × rankTier × region × patch, so the pre-warm set must match what the frontend actually requests or real reads cold-compute (3–6s) on every miss.
 - `RefreshChampionAnalyticsJob` pre-warms win-rate/build/matchup (and, bounded, pro-build) aggregates for the top champions per role **at the page-default tier** — `Jobs:RefreshChampionAnalytics:PreWarmRankTier` (default `EMERALD_PLUS`), the same tier the champion page reads — instead of the all-ranks key the page never requests by default. Win rates are warmed with no role filter (the profile endpoint reads the full by-role table to resolve the most-played lane).
 - Pro-builds pre-warming is gated by `PreWarmProBuilds` and bounded separately by `ProBuildChampionsPerRoleToPreWarm` (default 8, lower than the standard `ChampionsPerRoleToPreWarm`) because the pro-builds compute is heavier; it warms the role-scoped (most-played-lane) default that the pro-builds page lands on.
 - Routine refreshes invalidate **only the current patch's** entries (`InvalidateAnalyticsCacheForPatchAsync`, the `patch:{version}` tag) so re-ingesting current-patch matches does not cold-start every cached entry (other patches, pro roster, pro playrate) at once. The admin `POST /cache/invalidate` still clears the whole `analytics` tag.
 - HybridCache coalesces concurrent factories within each process and shares values through Redis, but it does not take a cross-process factory lock. Immediately after a patch-tag invalidation the WebAPI and worker can therefore each perform one duplicate lookup for the same key. This is an accepted bounded cost: default surfaces read indexed precomputed rows, the refresh-ahead job normally repopulates Redis directly, and adding a distributed lock would introduce a new availability/failure dependency for at most one cheap duplicate per host and key. Revisit only if telemetry shows a factory becoming expensive again.
 - **Champion tier grade (single source of truth).** Tiers are scored by one shared pure scorer (`ChampionTierScorer`) that every path calls — the raw live compute, the precomputed-stats read, and the hourly refresher — so a champion's grade is identical on the tier list, the champions grid, and the champion detail hero, and the raw-vs-stats equivalence holds by construction. Methodology: **per-role-first** (champions compared only to same-role peers; the unified view shows each champion at its primary role), **strength = win-rate delta vs the role baseline** with empirical-Bayes shrinkage (Beta prior fit per role via method-of-moments; tuned by `Analytics:Tiering:*`), **role-volume-adaptive sample gates** (live-calibrated bounds keep broad scopes conservative while thin scopes can resolve real signal), **absolute cutoffs** on the delta (so `S` can be empty on a balanced patch), and pick/ban kept on a separate `contestedScore` popularity axis. The computed grade is **persisted** as `ChampionScopeGradeStat` by `PrecomputedAnalyticsRefresher.RefreshTabularCoreAsync` in the same delete+insert transaction as the raw atoms — for region=ALL and rank scopes `{ALL, EMERALD_PLUS, MASTER_PLUS}`, per lane role plus a primary-role overview row, with patch-over-patch `movement` resolved against the previous patch (by `Patches.ReleaseDate`). The tier-list read serves this persisted grade directly for those global scopes; a specific region or exact tier recomputes live via the same scorer (no movement), mirroring `ChampionMatchupStat`'s all-region-persisted / region-filtered-live pattern. `TierListResponse.confidence` distinguishes a resolved spread from a flat or insufficient scope so the UI does not present uniform B as confident balance. The champion profile endpoint projects this champion's tier-list entry into a `grade` field so the detail hero renders the list grade (no frontend re-derivation). The tier-list cache key is `analytics:tierlist:v4:` (bumped from `v3` for the calibrated grades and confidence contract).
+- Each PostgreSQL tabular refresh reads one repeatable snapshot. A single pass over participants and ranks per queue family accumulates champion games and wins by region, tier and role alongside each match’s distinct rank membership. The worker reads champion bans through the match-ID index in pages of up to 2,048 eligible matches. It deduplicates a champion within each match and combines the results of identical regional rank memberships before expanding them into published scopes. A single commit replaces the previous counts and grades. Concurrent refreshes of the same patch wait for a fresh snapshot.
+- The patch selector caches results by queue and rank scope. Each request checks patch metadata and the IDs of the global publication rows. An active patch change or an atomic replacement of historical counts changes the cache key across API replicas.
+- A timeline replay compares frame values within the per-match transaction. Identical snapshots keep their original derivation time. Changed and new snapshots receive the new derivation time, and frames absent from the replacement timeline are removed.
+- The API exports the `transcendence.summoner.identity_with_ranks.duration` histogram in seconds. It measures the Riot ID and rank lookup before the profile response cache, including misses.
 - **Master+ publication.** The tabular worker counts distinct matches and bans across Master, Grandmaster, and Challenger. A global Master+ count row records completed work even when the count is zero. The published tier list and profile use that marker and the normal tabular publication boundary. The recurring worker refreshes at most one eligible historical patch per cadence, oldest first, within raw retention and with unpruned source matches.
 - **Build Atlas is an independently promoted generation.** `RefreshBuildResourceAnalyticsJob` checks every five minutes with a 50-minute idle interval after a completed scan on the reserved `analytics-batch` lane, independently of the champion precompute phases. The first run for a patch is a full rebuild from the retained ranked-Solo/Duo corpus in bounded match batches, and a short final transaction retires the previous generation and promotes the new one. Later runs add new matches in place to the **active** generation: they process only matches absent from its inclusion ledger, and each batch's changed and new stat rows, ledger rows, and match count commit together, so readers see a whole batch or none of it (counts only grow, as in Build Lab). Incremental runs used to clone the whole generation every hour; that clone was removed (`BuildResourceSnapshotRefresher.AddToActiveGenerationAsync`). Item/rune use is deduplicated to one participant/resource, and exact participant/champion-role populations are persisted in the same generation as the resource atoms. Building/Failed generations are never readable, and a run with no new matches leaves the current generation unchanged. Failed manifests remain for diagnosis while their unused payload and inclusion-ledger rows are removed immediately and swept after later promotions; post-promotion cleanup is best-effort and cannot invalidate an already Ready generation. Startup and patch detection enqueue an `onlyIfMissing` bootstrap so an existing patch can self-heal after deployment and a new patch begins warming immediately. The job also holds a PostgreSQL session advisory lock for its full execution; this is the authoritative cross-trigger mutex for startup, recurring, and manually queued invocations, while Hangfire's concurrency attribute remains a secondary guard. Hangfire PostgreSQL sliding invisibility renewal keeps long-running jobs owned beyond the storage provider's 30-minute dequeue window, preventing a live execution from being fetched again and canceled.
 - **Build Atlas requests never scan raw match resources.** Item/rune index and detail reads resolve only an active Ready generation, and generation IDs are part of the HybridCache key so promotion switches readers without broad invalidation. While the active patch is warming, unpinned/default requests continue on the newest completed patch; an explicit patch with no completed generation returns an empty/not-found result immediately. This bounds API latency even when the retained participant/resource corpus is large.
@@ -392,7 +469,7 @@ Optional blue-green web/API slots use unique DNS names and an explicitly install
 inner proxy. Traffic changes only after candidate verification, and failure restores
 the previous route and worker. A single deployment owner is required. Daily encrypted
 off-host backups use PostgreSQL 18 native changed-block backups: a monthly physical full baseline,
-daily incrementals referencing the preceding manifest, and dependency-aware retention of complete
+Monday, Wednesday and Friday incrementals referencing the preceding manifest, and dependency-aware retention of complete
 chains in the encrypted restic repository. The client reuses the pinned PostgreSQL image and its
 private network namespace, with CPU/memory/rate limits and idle I/O priority for its replication
 backends. Full recovery tests are manual/off-host after significant changes; an optional quarterly
@@ -455,6 +532,16 @@ The job derives its raw table cascade from EF foreign-key metadata, streams Post
 through gzip directly to NFS/SMB, counts logical CSV records including quoted newlines, and reads
 back each file to verify its count and SHA-256. Per-table checkpoints survive cancellation and
 rollout. A complete manifest must cover every current cascade table before pruning is allowed.
+Every resumed prune compares the NAS manifest with PostgreSQL. Legacy adoption and resume
+also verify that the unique exported match IDs contain every pending ID. A mismatch stops
+deletion and leaves the source intact. Timeline workers skip excluded and unsuccessful raw
+matches, including work already in the queue. Outstanding Build Lab captures drain locally
+when publication is off or ClickHouse is unavailable. The archiver still waits for capture.
+When soft pressure blocks ordinary backfill and a verified chunk has been frozen for
+more than 24 hours, each historical and coaching backfill job can repair one frozen
+page of up to eight matches under the incremental pressure limits. The jobs retain
+their storage gate and time limits. Coaching fact and benchmark writers try the shared projection
+lock once per slice. A busy lock defers the run with the pending work and cursor intact. Only the archive worker can authorize pruning.
 Verified files are never replaced after partial pruning. The active/retained patch is rechecked
 inside each small prune transaction, serialized with patch promotion. Source deletion and removal
 of frozen IDs commit together. `_DONE` is written only when the complete cohort has been pruned.
@@ -465,7 +552,7 @@ synergy materialization prioritizes frozen IDs; pruning waits for its inclusion 
 analytics after raw removal. Failed or unavailable NAS verification retains source rows and durable
 progress. The destination must actually be NFS/SMB; a bind of a local fallback directory is rejected.
 
-The host backup/restore tools, adopted release controller and archive actor share an exclusive maintenance flock. Periodic
+Native backups share the analytics maintenance lease during database capture. Restores, legacy logical backups, release promotion and archive mutation take the exclusive lease. Periodic
 analytics marked `StorageMaintenanceWork` hold shared leases, allowing normal analytics concurrency
 but deferring new periodic work while an exclusive owner runs. Job-specific concurrency locks are
 acquired first so duplicate jobs waiting for a Hangfire lock cannot block backups. User refreshes,
@@ -519,6 +606,18 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   transaction admits deduplicated requests with materialized games and retained source data.
   A storage-gated worker computes a small batch independently of the request. Previous results stay
   visible while eligible scopes refresh. Durable synergy snapshots can also appear in the profile.
+- Before full build work, the same worker spends up to half its admission budget (at most 20 seconds)
+  on missing or stale default builds. It selects the most played Emerald+ role per champion and reads
+  at most one 128-participant membership page per pair for the active Solo/Duo patch. Rank filtering
+  precedes aggregation. Sample results use separate scoped keys, expire with other section results
+  and never advance full-build checkpoints. Complete scheduled or requested snapshots take precedence.
+  The champion page uses scoped timelines for both skill rows even when Build Lab supplies the items.
+  If that optional read is missing, the page shows observed ranked items with the same skills.
+- For Solo/Duo opening buys, the build calculator replays first-minute item events from up to
+  128 scoped participants with Build Lab's undo, sale and starting-gold checks. Consuming an item
+  later cannot change the opening. Duplicate IDs represent quantity. Where lifecycle events are
+  absent, the calculator uses captured purchase paths. Older full builds retain their complete
+  results and can use the matching replay for just the starter section until recomputed.
 - Responses include sample metadata (`sampleStatus`, `sampleSize`, `minimumRecommendedSampleSize`, `patchAgeHours`, `isEarlyPatchWindow`) so web surfaces can show selected-patch low-sample/no-data states explicitly.
 - `GET /api/lol/analytics/status` supplies the active game patch to the public header.
   Champion analytics selectors use `GET /api/lol/analytics/published-patches`.
@@ -531,8 +630,15 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
 - Champion synergy analytics self-joins the focal champion-role to same-match, same-team partners,
   then keeps only actionable Bottom/Utility and Jungle/lane pairings. Results are filtered by the
   same rank, region, queue, and patch scopes as the champion page and ranked by Wilson lower-bound
-  lift over the focal baseline. The hourly default-profile warm also fills the synergy cache in an
-  isolated per-champion DI scope, preserving the no-shared-DbContext concurrency rule.
+  lift over the focal baseline. On fully materialized patches one grouped read computes the baseline
+  and partners against the same rank snapshot. The five-minute default-profile job refreshes expired
+  synergy snapshots in an isolated per-champion DI scope.
+- Matchup aggregation and its resumable page query share a covering index ordered by patch,
+  champion, update time and fact ID. Both fact tables trigger vacuum after 25,000 inserts to keep
+  index-only reads effective. Routine passes skip eager freezing of already visible pages.
+- Regional leaderboard refreshes fetch the requested number of ranked rows first. When legacy
+  queue aliases duplicate a player on a full page, the query expands to three times the limit
+  and takes the highest ranked row for each player.
 
 ### Public Dataset Stats
 
@@ -567,6 +673,8 @@ was last ingested. It is built so that no request ever counts rows:
 - Match records now persist team bans (`MatchBans`) to support champion `banRate` surfaces.
 
 ### Timeline-Derived @15 Metrics
+
+The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. Newly fetched matches use `(FetchedAt, Id)` with a two-minute overlap after reaching the frontier. Historical discovery walks `(MatchDate, Id)` backwards and starts a new sweep at the end. Archive, ranked queue, anchor, capture and permanent-failure checks operate on bounded source pages. Cursor movement commits with eligible IDs in `TimelineDiscoveryWork`, including pages that yield no work. The feeder alternates due work between lanes and checks the actual queue headroom before enqueueing. The scan and claim transaction holds a shared maintenance slice. Soft pressure limits each lane to one source page, and hard pressure defers the transaction. After the slice ends, the feeder enqueues the existing string match-ID method with a fenced claim in a Hangfire job parameter. The current worker must claim that token before it can contact Riot. An older worker can process the same real match ID through its existing path. An expired lease recovers a lost enqueue or interrupted consumer, and completion rechecks eligibility before deleting or rescheduling the row.
 
 - Ranked solo/duo matches are eligible for timeline ingestion.
 - Timeline backfill is an enrichment path, not the main coverage path for tier lists or champion win-rate/build data.
@@ -774,7 +882,13 @@ load and can span days on the HDD.
 
 **Job.** `RefreshBuildLabStatsJob` registers `refresh-build-lab-stats` and `refresh-build-lab-backfill` on alternating two-minute ticks on the dedicated `analytics-build-lab` lane under the PostgreSQL session advisory lock
 `transcendence:build-lab-refresh`, held on the context's own connection so a dead worker releases it
-with its session. It no-ops while `Analytics:BuildLab:Enabled` is false. The retired
+with its session. If pressure interrupts a historical source page, the worker releases the lock and
+asks Hangfire to retry that patch once after 15–30 seconds. Pending retries coalesce on the same
+lane. The retry reacquires the lock, checks current pressure and storage maintenance, and can commit
+one page within the original match and cluster WAL budgets. It checks the saved cursor inside
+the transaction so redelivery skips a page another run has advanced. Its deadline is the earlier of the
+original run deadline and the next UTC minute. Expiry cancels an in-flight transaction. Storage or
+batch-timeout deferrals wait for the regular schedule. It no-ops while `Analytics:BuildLab:Enabled` is false. The retired
 `create-build-lab-generation` / `promote-build-lab-generation` recurring ids from the old modeled
 pipeline are removed from Hangfire at startup.
 
@@ -958,8 +1072,83 @@ PostgreSQL owns match identity, corrections, processing checkpoints and the coun
 
 Historical research uses a private ClickHouse MergeTree store for item and opponent breakdowns. A canonical PostgreSQL correction changes the affected champion's revision in the same transaction. The worker writes one staged champion partition, reads every cell back, compares its dimensions and counters, replaces the published partition, then records its revision and row count in PostgreSQL. The API accepts a grouped result only if the revision is current and its partition count agrees. It queries PostgreSQL when a publication is incomplete, missing, oversized or unreachable. Trend, rank and provenance counts continue to come from PostgreSQL. Redis keeps its existing serving-cache role.
 
-Historical replay can project a verified archive chunk into typed Parquet on the existing archive mount. The worker uses DuckDB to select the source rows needed for a replay checkpoint. Each derived manifest identifies the source manifest and checksums its files. The original archive remains available for independent verification and recovery.
+Historical replay can project a verified archive chunk into typed Parquet on the existing archive mount. The worker uses DuckDB to select the source rows needed for a replay checkpoint. Each derived manifest identifies the source manifest and checksums its files. The worker applies the same source, row count and file size checks when resuming a checkpoint and reading a published archive. A checkpoint may omit whole stages. It cannot claim timeline or purchase rows absent from the source. The original archive remains available for independent verification and recovery.
 
-Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. A waiting archive or backup can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
+Matchup source, rank and champion aggregation commit progress between shared disk-maintenance leases. Under the patch writer lock, each PostgreSQL rank run checks for facts newer than the generation cutoff. If there are none, the worker pages through the patch and summoner index without reading individual fact timestamps. Otherwise it filters each page by cutoff. PostgreSQL joins each page of summoners to solo ranks and inserts their frozen tiers in one statement. Conflicting rows keep their original tiers. The existing batch worker can resume every minute within a 90-second run budget. A waiting archive or restore can take the exclusive gate at a slice boundary. Foreground reads continue to use the last complete generation while the next generation is building.
+
+Cleanup waits during hard pressure. Each pass removes up to 10,000 aggregate rows and 20,000 rank
+rows from one obsolete generation. Each PostgreSQL delete selects physical rows in the same statement,
+following the snapshot index by patch, champion and role for aggregates and by summoner for ranks.
+Active, building and retained generations stay outside the selection.
+
+Under soft database or host pressure, each matchup source batch materializes at most 25 changed matches. Hard pressure defers the page without advancing past unprocessed matches. Requested champion build and matchup sections also wait during hard pressure without spending a retry. The existing 45-minute request lifetime still applies.
 
 The matchup discovery index `IX_Matches_MatchupDiscovery` leads with `(Patch, MatchDate, Id)` over all successfully fetched Solo/Duo matches, including legacy queue encodings and remakes. It intentionally has no 300-second duration floor: the narrower Build Lab discovery index cannot satisfy the existing matchup eligibility contract. Source discovery can therefore seek directly into the selected patch rather than traversing older raw history. The indexes coexist during rollout. Rank pages and champion fallback pages have durable checkpoints; partial champion counts remain in a separate staging table until that champion is complete, preserving the previous application's generation-resume semantics during rollback.
+
+
+### Ranked coverage discovery
+
+The dispatcher indexes eligible solo-queue players by tier, activity, profile refresh time and summoner ID. A second index adds region to the same ordering. Every application change to solo rank, refresh time or eligibility records the affected player in the source transaction, including bulk Riot ID freshness updates. The existing dispatcher drains those changes and bootstraps or reconciles the roster in key order under the shared maintenance lease. The bootstrap cursor survives restarts. Once built, each deficient tier seeks the oldest eligible players directly. All tiers share one bounded role lookup.
+
+High-elo selection and coverage sampling overlay up to one maintenance page (2,048 pending changes) in a repeatable-read snapshot before applying quotas. Larger backlogs use canonical ranks unless hard pressure is blocking index maintenance. In that case both producers defer only the ranked selection for this pass, leaving all changes pending for the dispatcher. This avoids repeated full scans across regions while the index catches up.
+
+### Maintenance writes
+
+Journal compaction and archive pruning reserve byte credits from the same PostgreSQL ledger. Each admitted unit keeps one PostgreSQL session through settlement, so its measured WAL includes child-table cascades and aborted writes. A lost session leaves a durable reservation for the next writer to settle. The worker reserves half the refill for journal shards blocking new matches, a quarter for verified archive pruning and a quarter for either workload. Soft pressure restricts both to reserved credit. Hard pressure stops admission. A saturated journal yields the archive's exclusive lease after one verified prune batch. NAS checks, compact-fact eligibility and patch protection still precede deletion.
+
+### Journal capacity and serving-path telemetry
+
+Build Lab gives up to half of its existing overlap allowance to a five-minute active-patch lane. The overlap and chronological cursors continue discovering older or late sources. Journal admission allocates every champion in the staged match batch before inserting cells. If one champion lacks capacity, the ledger, counters and cursor roll back together. For up to three minutes the worker can recognize an identical blocked page by its candidate IDs and the published sequence of its blocking champions. It rechecks their heads before repeating the match reads.
+
+An in-budget refresh can publish multiple blocked champions before retrying the page. Each additional slice spends part of the existing discovery-page allowance and requires a healthy backfill pressure check. Under soft pressure only one relief slice is allowed. Other discovery cursors and patches keep their own place. The compactor prioritizes a champion when its tail has less than one-quarter of its batch capacity left. Consolidation reads two bounded ordered slices on PostgreSQL and returns the last composite key and counts after writing the page. Both the manifest swap and retired-cell cleanup retain their existing transaction and maintenance limits.
+
+Summoner lookups record the identity, cache assembly or reuse, season stats, latest match, teammates, mastery and refresh-progress stages. Slow successful lookups log the stages with their request trace ID. Historical research records fallback dimension query time and source counts. New research revisions use PostgreSQL time-ordered UUIDs so the health sweep can measure the age of the oldest pending source revision.
+
+### Shared ClickHouse publication budget
+
+Bulk ClickHouse publishers share the PostgreSQL transaction advisory lock and the storage maintenance slice. The historical publisher checks foreground pressure before starting. Under soft pressure it admits one bounded champion partition. Under hard pressure it yields. A stale daily audit compares the bounded canonical rows with the readable partition. An exact match advances the check timestamp without a replacement write. Changed revisions take priority over routine audits. Read selection continues to require the published revision.
+
+## Active-patch analytical projections
+
+A covering PostgreSQL index supports exact historical rollup verification by schema, champion,
+role, patch, region, tier and rank provenance. The hourly tabular refresh starts at minute 37,
+between the quarter-hour archive runs. It uses three times the analytics command timeout
+(135 seconds by default, bounded to 60–180 seconds), then restores
+the caller's timeout even on cancellation.
+
+Live polling checks patch readiness by counting only up to the configured match threshold.
+It probes role data by match ID across all successful matches on the current patch.
+
+The research publisher tries the historical fact writer's lock for short PostgreSQL ledger
+updates after ClickHouse I/O. A busy writer defers publication to a later tick. On a serialization
+conflict or command timeout, incremental and backfill jobs can retry one raw page per run at half
+size, from the committed cursor and within the remaining pressure, time and WAL budgets.
+
+Pro-build refreshes resolve up to 50,000 participant keys for the roster on the current patch
+once, then restrict each champion, role and scope query to the matching keys. Larger sets use
+the full query for each pair. Each computation releases its storage lease before the next.
+One transaction publishes all scopes, so maintenance can interrupt a refresh without replacing
+the previous complete snapshots.
+
+The pro play-rate worker stores the ranked solo games and wins for each tracked PUUID, patch, champion and role in PostgreSQL. The roster supplies current platform, pro and high-elo membership. A single roster snapshot yields all three publications, including distinct player counts for overlapping scopes. Source writes enqueue affected identities in the same transaction as changes to match eligibility, player identity, champion, role or result. Raw archive pruning invalidates its patch in the prune transaction. A reader uses canonical data while a relevant change is pending or a member's first snapshot is incomplete.
+
+The existing historical publication job acknowledges up to 2,048 changes per minute. It recomputes up to 16 dirty or newly tracked players on the active patch under the shared storage lease and backfill pressure budget. PostgreSQL row-version age prioritizes older dirty players. Repeated invalidations preserve their place. The indexed participant identity preserves the existing denormalized PUUID semantics even for corrected or incomplete summoner links. The worker continues acknowledging source changes with projected reads disabled so retained player checkpoints can be resumed.
+
+A scheduled champion-build refresh can select one ranked solo champion and role for ClickHouse. PostgreSQL supplies bounded participant identities, current solo rank membership, regional scope, spells, ordered items and rune slots in one repeatable-read snapshot. The worker hashes those rows, verifies the staged partition, replaces the visible partition and verifies the published hash. ClickHouse filters that generation by region and rank for each computation. The worker verifies each selected scope before using it. Shared publication locking serializes replacements with historical research writes. Timeline, static metadata and sample rules use the existing build computation. The API serves the complete PostgreSQL response snapshot after the worker commits its refresh. A lost generation, scope mismatch, pressure deferral or oversized scope uses the canonical path.
+
+Matchups and synergies use opponent and allied participants from the same match. Tier lists require population denominators, bans and grades across champions. Build-resource statistics count each match in their processed-match ledger and maintain population totals alongside individual item and rune counts. Pro builds retain tracked identities and select a bounded recent-match window. These inputs extend beyond the single champion and role published to ClickHouse. Their existing aggregate and snapshot readers remain the serving paths.
+
+The build worker checks one indexed role/tier atom for a new tabular generation. When the generation changes, a short statement reconciles the durable work queue against the committed atoms. The worker claims due champion/role pairs, prioritizes the configured ClickHouse canary, and commits both all-region rank responses together. Each claim has a unique identifier so a superseded attempt cannot publish. Ineligible pairs retire on their next slice. API and warm-cache readers key the two materialized global ranks by their current snapshot identity. Deleted pairs retain a revision for the fallback cache. An in-flight reader writing an older response therefore writes to its own earlier cache key. Runs rotate through the least recently attempted scopes and retain usable answers when a read times out.
+
+Large cohorts checkpoint groups of up to 128 participants in PostgreSQL. New pages keep adjacent participant IDs together for read locality. After each capture, small builds yield if they have spent 30 seconds or reached the configured run budget. The next tick resumes from committed pages. Existing checkpoints retain their original membership. Each page stores membership, a source revision and compressed inputs shared by the all-ranks and Emerald+ computations. A new worker can claim the scope and continue from the missing pages. Before publishing, one repeatable-read snapshot checks membership and source revisions. Capture and verification queries read at most 128 participants each, including when resuming older 256-member pages. A single pending page on a small cohort can be captured directly in that snapshot. If more pages need repair than the run can handle, the worker stops reading, marks the known changes for recapture and leaves both published responses intact. Every successful publication verifies all unchanged pages and incorporates corrections before committing both responses together.
+
+When both are due, the large build slot alternates between scopes awaiting their first published revision and refreshes of existing revisions. Within each group unfinished scopes resume first. With `RetainPublishedBuildInputs` enabled, completed scopes keep their pages for reuse at the normal refresh interval (six hours by default). Otherwise publication removes the pages. Retirement always removes them. Soft pressure limits new input capture, while a hard-pressure decision or an exclusive storage lease defers the work. An interruption during final certification can repeat revision checks.
+
+
+### Revisioned Build Lab facts
+
+A successful timeline capture upserts one PostgreSQL work row per patch and match in the same transaction as the source. A revision supersedes prior outstanding work. Separate continuous consumers reserve capacity for new captures and historical matches. A keyset scan seeds the existing counted cohort before scanning the remaining eligible sources. The scan and its cursor commit together.
+
+The capture worker reads each claimed batch under repeatable read, derives participant decisions and stores one compressed contribution per match. ClickHouse receives batches keyed by patch, champion and match with a monotonically increasing revision. Readers select the latest version before aggregating. A zero-champion row carries coverage for eligible games with no decisions. A changed champion receives an empty replacement for its old contribution. PostgreSQL acknowledges a publication only if its captured revision still matches. A separate consumer invalidates affected champion and role summaries after a correction.
+
+Build Lab and item purchase reads move together per patch after the worker verifies coverage of the previous processed-match ledger and compares published decisions with their PostgreSQL inputs. The old aggregates stay readable during adoption and recovery. The publisher checks its inventory against PostgreSQL in bounded pages. Champion build snapshots keep the two rank scopes atomic and can reuse verified input pages across successive publications.

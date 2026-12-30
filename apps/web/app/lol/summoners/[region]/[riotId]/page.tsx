@@ -7,6 +7,7 @@ import type {
   ApiErrorResponse,
   SummonerLookupResponse
 } from "@/components/lol-profile/shared";
+import { analyticsFeatureFlags } from "@/lib/analyticsFeatureFlags";
 import { fetchBackendJson } from "@/lib/backendCall";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
 import { newRequestId } from "@/lib/requestId";
@@ -14,12 +15,6 @@ import { getSafeRequestContext } from "@/lib/requestContext";
 import { decodeRiotIdPath, encodeRiotIdPath } from "@/lib/riotid";
 import { socialImageUrl } from "@/lib/seo";
 import { logEvent } from "@/lib/serverLog";
-import {
-  fetchChampionMap,
-  fetchItemMap,
-  fetchRunesReforged,
-  fetchSummonerSpellMap
-} from "@/lib/staticData";
 import { safeDecodeURIComponent, toCodePoints } from "@/lib/textDebug";
 
 import Loading from "./loading";
@@ -205,16 +200,11 @@ async function SummonerProfileData({
     });
   }
 
+  const { splitProfileReads } = await analyticsFeatureFlags();
   const url = `${getBackendBaseUrl()}/api/lol/summoners/${encodeURIComponent(
     region
-  )}/${encodeURIComponent(riotId.gameName)}/${encodeURIComponent(riotId.tagLine)}`;
+  )}/${encodeURIComponent(riotId.gameName)}/${encodeURIComponent(riotId.tagLine)}${splitProfileReads ? "?includePlayedWith=false" : ""}`;
 
-  const staticDataPromise = Promise.allSettled([
-    fetchChampionMap(),
-    fetchItemMap(),
-    fetchSummonerSpellMap(),
-    fetchRunesReforged()
-  ]);
   const result = await fetchBackendJson<SummonerLookupResponse>(url, { cache: "no-store" });
 
   let initialLookup: SummonerLookupResponse | null = null;
@@ -271,16 +261,12 @@ async function SummonerProfileData({
     };
   }
 
-  // Profile identity and rank are the above-the-fold answer. Match and rank history already
-  // have resilient client fetchers, so do not hold the first streamed profile response behind
-  // two additional backend reads. This also removes their JSON from the initial RSC payload.
-  const [championResult, itemResult, spellResult, runeResult] = await staticDataPromise;
-
   return (
     <SummonerProfileClient
       region={region}
       gameName={riotId.gameName}
       tagLine={riotId.tagLine}
+      splitProfileReads={splitProfileReads}
       initialLookup={initialLookup}
       initialError={initialError}
       initialPage={initialPage}
@@ -290,10 +276,10 @@ async function SummonerProfileData({
       initialExpandMatchId={initialExpandMatchId}
       initialHistory={null}
       initialRankHistory={null}
-      initialChampionStatic={championResult.status === "fulfilled" ? championResult.value : null}
-      initialItemStatic={itemResult.status === "fulfilled" ? itemResult.value : null}
-      initialSpellStatic={spellResult.status === "fulfilled" ? spellResult.value : null}
-      initialRuneStatic={runeResult.status === "fulfilled" ? runeResult.value : null}
+      initialChampionStatic={null}
+      initialItemStatic={null}
+      initialSpellStatic={null}
+      initialRuneStatic={null}
     />
   );
 }

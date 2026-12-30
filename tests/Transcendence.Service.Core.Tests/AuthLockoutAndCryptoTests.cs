@@ -28,6 +28,8 @@ public sealed class AuthLockoutAndCryptoTests
     private static UserAuthService BuildService(IJwtService? jwtService = null)
     {
         var repo = new Mock<IUserAccountRepository>();
+        repo.Setup(x => x.WithLoginLockAsync(It.IsAny<UserAccount>(), It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+            .Returns((UserAccount _, Func<Task> apply, CancellationToken _) => apply());
         if (jwtService == null)
         {
             var jwt = new Mock<IJwtService>();
@@ -176,6 +178,8 @@ public sealed class AuthLockoutAndCryptoTests
         UserAccount stored)
     {
         var repo = new Mock<IUserAccountRepository>();
+        repo.Setup(x => x.WithLoginLockAsync(It.IsAny<UserAccount>(), It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+            .Returns((UserAccount _, Func<Task> apply, CancellationToken _) => apply());
         var jwt = new Mock<IJwtService>();
         jwt.Setup(x => x.GenerateAccessToken(stored)).Returns("access");
         jwt.Setup(x => x.GetAccessTokenExpirationUtc()).Returns(DateTime.UtcNow.AddMinutes(15));

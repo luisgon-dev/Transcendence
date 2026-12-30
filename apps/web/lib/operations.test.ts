@@ -79,6 +79,17 @@ describe("operation completion polling", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps polling through the full deadline with normal two-second retries", async () => {
+    vi.useFakeTimers();
+    const ready = Date.now() + 75_000;
+    vi.stubGlobal("fetch", vi.fn(async () => response(operationStatus(
+      Date.now() < ready ? { status: "running", retryAfterSeconds: 2 } : {}
+    ))));
+    const result = pollOperation({ ...accepted, retryAfterSeconds: 2 }, "user", new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(76_000);
+    expect((await result).status).toBe("succeeded");
+  });
+
   it("bounds polling and never converts a timeout to success", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("fetch", vi.fn(async () => response(operationStatus({ status: "running", retryAfterSeconds: 10 }))));

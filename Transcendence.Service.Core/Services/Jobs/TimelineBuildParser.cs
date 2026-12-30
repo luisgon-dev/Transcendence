@@ -1,5 +1,6 @@
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics;
+using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
@@ -151,7 +152,15 @@ public static class TimelineBuildParser
 
                 case ItemSoldType when e.ItemId is > 0:
                 case ItemDestroyedType when e.ItemId is > 0:
-                    RemoveLast(AcquisitionsFor(acquisitionsByParticipant, participantId), e.ItemId.Value);
+                    var items = AcquisitionsFor(acquisitionsByParticipant, participantId);
+                    var last = items.FindLastIndex(p => p.ItemId == e.ItemId.Value);
+                    if (last < 0) break;
+                    // Drinking a potion or selling an opening item later cannot undo the opening buy.
+                    if ((e.Type == ItemDestroyedType || e.Timestamp > starterCutoffMs) &&
+                        itemLookup(e.ItemId.Value) is { } meta &&
+                        BuildItemClassifier.Classify(meta, items[last].TimestampMs, starterCutoffMs) == BuildItemCategory.Starter)
+                        break;
+                    items.RemoveAt(last);
                     break;
             }
         }
@@ -184,7 +193,8 @@ public static class TimelineBuildParser
     /// Derives each participant's skill-leveling sequence, opening first-three, and basic-ability
     /// max priority from <c>SKILL_LEVEL_UP</c> events (ability evolutions are excluded).
     /// </summary>
-    public static IReadOnlyList<ParticipantSkillSequence> BuildSkillSequences(IEnumerable<TimelineBuildEvent> events)
+    public static IReadOnlyList<ParticipantSkillSequence> BuildSkillSequences(IEnumerable<TimelineBuildEvent> events,
+        IReadOnlyDictionary<int, int>? championByParticipant = null)
     {
         var levelUps = events
             .Where(e => string.Equals(e.Type, SkillLevelUpType, StringComparison.Ordinal)
@@ -205,14 +215,11 @@ public static class TimelineBuildParser
         var result = new List<ParticipantSkillSequence>();
         foreach (var group in levelUps.GroupBy(e => e.ParticipantId!.Value).OrderBy(g => g.Key))
         {
-            var slots = group.Select(e => e.SkillSlot!.Value).ToList();
-            if (slots.Count == 0)
-                continue;
-
-            var sequence = string.Join(",", slots.Select(SlotToLetter));
-            var firstThree = string.Concat(slots.Take(3).Select(SlotToLetter));
-            var maxOrder = BuildMaxOrder(slots);
-            result.Add(new ParticipantSkillSequence(group.Key, sequence, firstThree, maxOrder));
+            var points = string.Concat(group.Select(e => "QWER"[e.SkillSlot!.Value - 1]));
+            var championId = championByParticipant?.GetValueOrDefault(group.Key) ?? 0;
+            points = IncludeFirstPoint(championId, points);
+            var order = Summarize(championId, points);
+            result.Add(new ParticipantSkillSequence(group.Key, string.Join(",", points.ToCharArray()), order.FirstThree, order.MaxOrder));
         }
 
         return result;
@@ -246,33 +253,26 @@ public static class TimelineBuildParser
         }
     }
 
-    private static string BuildMaxOrder(IReadOnlyList<int> slots)
+    private static string IncludeFirstPoint(int championId, string points)
     {
-        int FirstIndexOf(int slot)
-        {
-            for (var i = 0; i < slots.Count; i++)
-                if (slots[i] == slot)
-                    return i;
-            return int.MaxValue;
-        }
-
-        // Rank basic abilities (Q/W/E) by points spent, tie-broken by which was leveled first.
-        var ranking = new[] { 1, 2, 3 }
-            .Select(slot => (slot, count: slots.Count(s => s == slot), first: FirstIndexOf(slot)))
-            .Where(x => x.count > 0)
-            .OrderByDescending(x => x.count)
-            .ThenBy(x => x.first)
-            .Select(x => SlotToLetter(x.slot));
-
-        return string.Join(">", ranking);
+        // Zeri Q and Azir W consume the first point. Free abilities such as Yuumi W do not.
+        var forced = championId switch { 221 => 'Q', 268 => 'W', _ => '\0' };
+        return forced != '\0' && points.Length > 0 && points[0] != forced ? forced + points : points;
     }
 
-    private static string SlotToLetter(int slot) => slot switch
+    internal static SkillOrderDto? ReadSkillOrder(int championId, string? sequence, string? firstThree, string? maxOrder)
     {
-        1 => "Q",
-        2 => "W",
-        3 => "E",
-        4 => "R",
-        _ => "?"
-    };
+        if (string.IsNullOrEmpty(sequence))
+            return firstThree == null && maxOrder == null ? null : new SkillOrderDto(firstThree ?? "", maxOrder ?? "");
+        return Summarize(championId, IncludeFirstPoint(championId, sequence.Replace(",", "")));
+    }
+
+    private static SkillOrderDto Summarize(int championId, string points)
+    {
+        // Fully ranked abilities tie on points. The one that reached its last rank first was maxed first.
+        var basics = championId == 77 ? "QWER" : "QWE"; // Udyr's fourth stance is a basic ability.
+        var priority = points.Where(basics.Contains).GroupBy(c => c)
+            .OrderByDescending(g => g.Count()).ThenBy(g => points.LastIndexOf(g.Key)).Select(g => g.Key);
+        return new SkillOrderDto(points[..Math.Min(3, points.Length)], string.Join(">", priority));
+    }
 }

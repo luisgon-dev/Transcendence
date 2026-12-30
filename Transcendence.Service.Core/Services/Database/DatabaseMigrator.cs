@@ -41,8 +41,40 @@ public static class DatabaseMigrator
             pending.Count, string.Join(", ", pending));
         // EF's 30s command timeout fits requests, not schema changes: a concurrent index build on a
         // multi-million-row table legitimately runs for minutes, and it blocks no writes meanwhile.
-        db.Database.SetCommandTimeout(TimeSpan.FromMinutes(30));
-        await db.Database.MigrateAsync(ct);
+        const string participantIndexMigration = "20261206055652_IndexProPlayrateParticipants";
+        if (db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL" && pending.Contains(participantIndexMigration))
+        {
+            db.Database.SetCommandTimeout(TimeSpan.FromHours(2));
+            await db.Database.OpenConnectionAsync(ct);
+            try
+            {
+                await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_lock(1463942901,17293)", ct);
+                if ((await db.Database.GetPendingMigrationsAsync(ct)).Contains(participantIndexMigration) &&
+                    await db.Database.SqlQueryRaw<bool>("""
+                        SELECT EXISTS (SELECT 1 FROM pg_index
+                            WHERE indexrelid=to_regclass('public."IX_MatchParticipants_Puuid"')
+                            AND indrelid=to_regclass('public."MatchParticipants"')) AS "Value"
+                        """).SingleAsync(ct))
+                    await db.Database.ExecuteSqlRawAsync("DROP INDEX CONCURRENTLY public.\"IX_MatchParticipants_Puuid\"", ct);
+                await db.Database.MigrateAsync(ct);
+            }
+            finally
+            {
+                try
+                {
+                    await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_unlock(1463942901,17293)", CancellationToken.None);
+                }
+                finally
+                {
+                    await db.Database.CloseConnectionAsync();
+                }
+            }
+        }
+        else
+        {
+            db.Database.SetCommandTimeout(TimeSpan.FromMinutes(30));
+            await db.Database.MigrateAsync(ct);
+        }
         logger.LogInformation("AutoMigrate: applied {Count} migration(s).", pending.Count);
     }
 }

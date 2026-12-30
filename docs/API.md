@@ -71,9 +71,13 @@ This is a navigational summary; the OpenAPI spec is the source of truth.
 ### LoL Summoners and Stats
 
 - `GET /api/lol/summoners/{region}/{name}/{tag}`
+- `GET /api/lol/summoners/{region}/{name}/{tag}/identity` is a public, rate-limited database lookup.
+  It returns the existing summoner UUID as a JSON string on `200`, `404` when absent or `400` for an
+  unsupported platform. It never loads profile statistics or enqueues a refresh.
 - `GET /api/lol/summoners/search`
 - `POST /api/lol/summoners/multi-search` (`AppOnly`)
 - `POST /api/lol/summoners/{region}/{name}/{tag}/refresh` (`UserOnly`)
+- `GET /api/lol/summoners/{summonerId}/stats/played-with` returns up to six frequent partners from the most recent 100 retained matches.
 - `GET /api/lol/summoners/{summonerId}/stats/overview`
 - `GET /api/lol/summoners/{summonerId}/stats/champions`
 - `GET /api/lol/summoners/{summonerId}/stats/roles`
@@ -91,6 +95,7 @@ Default stats scope:
 - `GET /api/lol/summoners/{region}/{name}/{tag}` uses the active season for profile overview and champion stats. When a signed-in manual refresh has produced full-history facts, those profile stats use the durable active-season aggregate; otherwise they fall back to retained match detail currently present in the database.
 - `matches/recent` defaults to full stored history and can be filtered by queue metadata.
 - `stats/rank-history` is app-observed history from stored snapshots. Riot League-V4 exposes current league entries, not an official per-account past-season rank history endpoint. The web profile converts tier + division + LP into a monotonic ladder-points series so promotions do not look like LP resets, labels it as observed (not per-game Riot history), and appends the current rank only when it differs from the latest snapshot.
+- A Riot ID lookup with `includePlayedWith=false` skips partner aggregation and returns a null `frequentlyPlayedWith`. The default includes partners. The standalone partner endpoint uses the same data and ordering.
 - Profile champion entries (`topChampions[]`, `topMastery[]`) carry `championId` only; champion display names are resolved client-side from static (DDragon) data, so `championId` is the single source of truth.
 
 Profile responses include additional season/history metadata:
@@ -163,6 +168,9 @@ Stats and profile read surfaces now fail closed on backend errors:
 `POST /api/lol/summoners/{region}/{name}/{tag}/refresh` and `POST /api/admin/pro-summoners/{id}/refresh` share deterministic `202 Accepted` semantics:
 
 - Both newly queued and coalesced requests return required `OperationAcceptedResponse`.
+- When a maintenance job holds the same player lock without a joinable request, the API
+  rechecks ownership and tries acquisition once more. Continued contention returns HTTP
+  `429` with `Retry-After: 5`. No user operation is accepted in this case.
 - Coalescing shares execution, not authorization: each authenticated user/application receives
   an opaque owner-scoped request ID. Both-header requests resolve each auth scheme independently.
 
@@ -190,6 +198,12 @@ warning codes. Match counts are unique within the operation, not per-scope attem
 deferred match-ID pages yield a nullable deferred count, never a fabricated number of matches.
 Full-history phase IDs identify independently polled child operations; parent success does not
 certify child completion. Stored profile history coverage remains a separate read projection.
+A temporary match failure counts as deferred. Permanent failures count as failed.
+An intentional raw-retention exclusion does not signal a missing import. History counters
+are per operation, including recovered details. A repeatedly stalled full page returns
+`partial` with `history_cursor_stalled` and an unknown deferred count.
+Queued or deferred live checks older than 15 minutes fail with `probe_expired` on dispatch
+or delivery. Request a new observation to check the current game.
 Successful probes include `snapshotId`, `observedAtUtc`, and the exact persisted `liveGame`
 payload. A different snapshot or newer read timestamp does not complete a requested probe.
 Only a verified Spectator 404 certifies offline; 204/422, null/malformed 200, auth/rate/network
@@ -403,8 +417,15 @@ not outrank supported pairings. The same `synergies` payload is included by the 
 - If patch item metadata is temporarily incomplete, the service uses a legacy exclusion fallback so builds still render while metadata refresh catches up.
 - The response also carries a sectioned, timeline-derived build path (all optional — `null`/empty when timeline data has not been ingested for the champion/patch):
   - `summonerSpells[]` — top normalized spell pairs with `games`/`winRate`/`pickRate`
-  - `skillOrder` — `{ firstThree, maxOrder, games, winRate, pickRate }` (e.g. `firstThree: "QWE"`, `maxOrder: "Q>E>W"`)
-  - `startingItems[]` — top opening item sets with `games`/`winRate`/`pickRate`
+  - `skillOrder` — `firstThree` is the most frequent opening three points, including repeats.
+    `maxOrder` ranks basic abilities by points invested, breaking ties by which reached that rank
+    first. Its most frequent order has its own `games`, `winRate` and `pickRate`. A player can
+    open E, W, Q and max Q first. Timeline reads restore omitted mandatory points for Zeri (Q)
+    and Azir (W). Free abilities do not consume the first point. Udyr's R counts as a basic ability.
+  - `startingItems[]` — opening purchases with `games`/`winRate`/`pickRate`. Each ID in
+    `items` represents one copy, so two Health Potions are encoded as `[2003, 2003]`.
+    `openingGames` gives the number of validated Solo/Duo opening buys in the bounded replay.
+    Zero means none were validated, and older snapshots may omit this field.
   - `boots[]` — boots options with `games`/`winRate`/`pickRate`
   - `coreBuildPath[]` — the ordered 1st→2nd→3rd core items, each with `games`, `winRate`, `pickRate`, and `avgCompletionMinute`
   - `situationalSlots[]` — 4th/5th/6th slots, each with the top item `options[]` (each option carries `games`/`winRate`/`pickRate`)
@@ -416,6 +437,18 @@ not outrank supported pairings. The same `synergies` payload is included by the 
   `recommendation`, and the page's `patchSelection`. `buildsState` and `matchupsState` independently
   report `Ready`, `Preparing`, or `Unavailable`. Each section can carry its own computed timestamp.
   A completed empty snapshot is `Ready`. A published snapshot remains visible while a fresher one runs.
+  When a scheduled publisher covers the requested Solo/Duo build or matchup, it owns refreshes
+  for that section. The profile keeps serving the newest available result with its original timestamp.
+  Missing sections and regional requests remain eligible for bounded on-demand work.
+  If the published scope exceeds the 5,000-participant limit for on-demand builds, the profile
+  keeps its existing build or reports `Unavailable` until a snapshot is published. Matchups remain independent.
+  When the active Solo/Duo global Emerald+ primary role has a bounded sample available, the profile
+  can return it as `Ready` until a complete result is available. `builds.sampledGames` counts the
+  scoped games in that sample, independent of the grade total. It is null or absent for full results.
+- Set `includeOptionalSections=false` to skip synergy and recommendation reads and return null for those two fields.
+  Fetch them with `GET /api/lol/analytics/champions/{championId}/profile/sections` using the profile's
+  effective `patch` and `role` and the same `queue`, `region`, and `rankTier`. This route serves published
+  data for that patch. Set `includeRecommendation=false` to request only synergies.
 - `synergies` is available for scopes with a durable snapshot. The profile's synergy and Build Lab
   recommendation lookups share a two-second wait budget. The standalone synergy endpoint keeps its
   existing behavior.

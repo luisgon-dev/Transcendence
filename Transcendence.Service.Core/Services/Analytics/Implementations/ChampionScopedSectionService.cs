@@ -25,6 +25,7 @@ public sealed class ChampionScopedSectionService(
 {
     internal const string BuildDemand = "profile-build-demand-v1";
     internal const string BuildOutput = "profile-build-result-v1";
+    internal const string DefaultBuildSample = "profile-build-sample-v1";
     internal const string MatchupDemand = "profile-matchup-demand-v1";
     internal const string MatchupOutput = "profile-matchup-result-v1";
 
@@ -66,15 +67,20 @@ public sealed class ChampionScopedSectionService(
         var key = normalized.Key;
         var rows = await db.AnalyticsResponseSnapshots.AsNoTracking()
             .Where(row => row.ScopeKey == key && row.Patch == normalized.Patch &&
-                          (row.Feature == BuildDemand || row.Feature == BuildOutput ||
+                          (row.Feature == BuildDemand || row.Feature == BuildOutput || row.Feature == DefaultBuildSample ||
                            (includeMatchups && (row.Feature == MatchupDemand || row.Feature == MatchupOutput))))
             .ToDictionaryAsync(row => row.Feature, ct);
 
-        var build = Latest(await builds.ReadBuildsSnapshotAsync(normalized, ct),
-            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now));
+        var publishedBuild = await builds.ReadBuildsSnapshotAsync(normalized, ct);
+        var sample = ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(DefaultBuildSample), now);
+        var build = Latest(publishedBuild,
+            ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now)) ?? sample;
+        if (build?.Data is { OpeningGames: null } legacy && sample?.Data is { OpeningGames: > 0 } replay)
+            build = build with { Data = legacy with { StartingItems = replay.StartingItems, OpeningGames = replay.OpeningGames } };
         var hasRoles = includeMatchups && AnalyticsQueueCatalog.HasRoles(normalized.QueueFamily);
+        var publishedMatchup = hasRoles ? await matchups.ReadMatchupsSnapshotAsync(normalized, ct) : null;
         var matchup = hasRoles
-            ? Latest(await matchups.ReadMatchupsSnapshotAsync(normalized, ct),
+            ? Latest(publishedMatchup,
                 ReadOutput<ChampionMatchupsResponse>(rows.GetValueOrDefault(MatchupOutput), now))
             : null;
 
@@ -82,8 +88,12 @@ public sealed class ChampionScopedSectionService(
                          db.Database.IsNpgsql();
         var buildDemand = PendingState(rows.GetValueOrDefault(BuildDemand), now);
         var matchupDemand = PendingState(rows.GetValueOrDefault(MatchupDemand), now);
-        var requestBuilds = canRequest && buildDemand is null && NeedsRefresh(build, now);
-        var requestMatchups = canRequest && hasRoles && matchupDemand is null && NeedsRefresh(matchup, now);
+        // Scheduled generations own their refresh. Their source cutoff can predate publication by hours.
+        var requestBuilds = canRequest && buildDemand is null && NeedsRefresh(build, now) &&
+                            (!schedule.Value.EnableRefreshChampionBuildSnapshots ||
+                             (publishedBuild is null && build?.Data?.SampledGames is null));
+        var requestMatchups = canRequest && hasRoles && matchupDemand is null && NeedsRefresh(matchup, now) &&
+                              (publishedMatchup is null || !schedule.Value.EnableRefreshChampionMatchups);
         string[] preparing = requestBuilds || requestMatchups
             ? await TryAdmitAsync(normalized, requestBuilds, requestMatchups,
                 build is not null, matchup is not null, now, ct)
@@ -143,9 +153,13 @@ public sealed class ChampionScopedSectionService(
             requestBuilds &= isActive || !hasBuilds;
             requestMatchups &= isActive || !hasMatchups;
             if ((!requestBuilds && !requestMatchups) ||
-                (!isActive && !await IsRetainedHistoryAsync(scope.Patch, token)) ||
-                !await HasScopedRoleGamesAsync(scope, token))
+                (!isActive && !await IsRetainedHistoryAsync(scope.Patch, token)))
                 return [];
+
+            var games = await ScopedRoleGamesAsync(scope, token);
+            if (games == 0) return [];
+            requestBuilds &= games <= MaxBuildParticipants;
+            if (!requestBuilds && !requestMatchups) return [];
 
             var key = scope.Key;
             var pending = await Demands.AsNoTracking()
@@ -223,7 +237,7 @@ public sealed class ChampionScopedSectionService(
         return retained.Contains(patch);
     }
 
-    private Task<bool> HasScopedRoleGamesAsync(ChampionSectionScope scope, CancellationToken ct)
+    private Task<long> ScopedRoleGamesAsync(ChampionSectionScope scope, CancellationToken ct)
     {
         var tiers = RankTierCatalog.ResolveScopeTiers(scope.RankTier!);
         var region = AnalyticsRegionCatalog.NormalizeToFilter(scope.Region);
@@ -234,10 +248,10 @@ public sealed class ChampionScopedSectionService(
             rows = rows.Where(row => row.PlatformRegion == region);
         if (tiers is not null)
             rows = rows.Where(row => tiers.Contains(row.RankTier));
-        return rows.AnyAsync(ct);
+        return rows.SumAsync(row => (long)row.Games, ct);
     }
 
-    internal async Task DrainAsync(CancellationToken ct)
+    internal async Task DrainAsync(CancellationToken ct, IAnalyticsPressureGate? pressure = null)
     {
         if (!schedule.Value.EnableRefreshRequestedChampionSections)
             return;
@@ -259,7 +273,11 @@ public sealed class ChampionScopedSectionService(
             foreach (var (row, state) in candidates
                          .Select(row => (Row: row, State: Deserialize<AttemptState>(row.Payload)))
                          .Where(candidate => candidate.State?.IsDue(now) == true).Take(BatchSize))
+            {
+                if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, token))
+                    break;
                 await ProcessAsync(row, state!, token);
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -280,6 +298,27 @@ public sealed class ChampionScopedSectionService(
         {
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempt.CancelAfter(AttemptBudget);
+            // Publication can overtake a queued request. Only retire the attempt we actually read.
+            if (scope is not null && (row.Feature == BuildDemand
+                    ? schedule.Value.EnableRefreshChampionBuildSnapshots &&
+                      await builds.ReadBuildsSnapshotAsync(scope, attempt.Token) is not null
+                    : schedule.Value.EnableRefreshChampionMatchups &&
+                      await matchups.ReadMatchupsSnapshotAsync(scope, attempt.Token) is not null))
+            {
+                await Demands.Where(item => item.Id == row.Id && item.Payload == row.Payload)
+                    .ExecuteDeleteAsync(attempt.Token);
+                return;
+            }
+            // Even small global roles can exhaust the request budget looking up cold items and runes.
+            if (scope != null && row.Feature == BuildDemand && schedule.Value.EnableRefreshChampionBuildSnapshots &&
+                ChampionBuildComputeService.SnapshotRank(scope) != null &&
+                await db.Set<ChampionBuildRefreshScope>().AnyAsync(s => s.Patch == scope.Patch &&
+                    s.ChampionId == scope.ChampionId && s.Role == scope.Role && s.EligibleGames >= PrecomputedAnalyticsRefresher.MinBuildGames &&
+                    s.CompletedAtUtc == null && db.Patches.Any(p => p.Version == s.Patch && p.IsActive), attempt.Token))
+            {
+                await FinishAsync(row, state with { NextAttemptAtUtc = Now.AddMinutes(5) }, null, computedAt, ct);
+                return;
+            }
             payload = scope is null ? null : await ComputeAsync(scope, row.Feature, attempt.Token);
         }
         catch (Exception error) when (!ct.IsCancellationRequested &&
@@ -304,9 +343,12 @@ public sealed class ChampionScopedSectionService(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         if ((!await IsActivePatchAsync(scope.Patch, ct) && !await IsRetainedHistoryAsync(scope.Patch, ct)) ||
-            await db.MatchArchiveChunks.AsNoTracking().AnyAsync(row => row.Patch == scope.Patch && row.PrunedMatches > 0, ct) ||
-            !await HasScopedRoleGamesAsync(scope, ct))
+            await db.MatchArchiveChunks.AsNoTracking().AnyAsync(row => row.Patch == scope.Patch && row.PrunedMatches > 0, ct))
             return null;
+
+        // A new publication can push an already queued request past the raw computation limit.
+        var games = await ScopedRoleGamesAsync(scope, ct);
+        if (games == 0 || (feature == BuildDemand && games > MaxBuildParticipants)) return null;
 
         if (feature == BuildDemand)
         {
@@ -360,7 +402,7 @@ public sealed class ChampionScopedSectionService(
 
         await DeleteOldestAsync(Demands.Where(row => row.ComputedAtUtc <= now - DemandLifetime), PendingLimit, ct);
         var results = db.AnalyticsResponseSnapshots
-            .Where(row => row.Feature == BuildOutput || row.Feature == MatchupOutput);
+            .Where(row => row.Feature == BuildOutput || row.Feature == DefaultBuildSample || row.Feature == MatchupOutput);
         await DeleteOldestAsync(results.Where(row => row.ComputedAtUtc <= now - ResultLifetime), 32, ct);
         await transaction.CommitAsync(ct);
     }

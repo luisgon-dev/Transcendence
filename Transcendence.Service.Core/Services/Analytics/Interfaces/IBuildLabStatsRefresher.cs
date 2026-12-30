@@ -8,7 +8,11 @@ public interface IBuildLabStatsRefresher
     /// </summary>
     Task<BuildLabRefreshResult> RefreshAsync(CancellationToken ct);
     Task<BuildLabRefreshResult> RefreshAsync(AnalyticsProjectionMode mode, CancellationToken ct);
+    Task<BuildLabRefreshResult> RetryBackfillPageAsync(BuildLabBackfillRetry retry, CancellationToken ct);
 }
+
+public sealed record BuildLabBackfillRetry(string Patch, int RemainingMatches, ulong? InitialWal, DateTime DeadlineUtc,
+    Guid? LastMatchId = null, DateTime? LastCompletedSweepAtUtc = null);
 
 public sealed record BuildLabRefreshResult(
     IReadOnlyList<string> Patches,
@@ -18,4 +22,5 @@ public sealed record BuildLabRefreshResult(
     DateTime? BacklogSampledAtUtc = null,
     bool PressureDeferred = false,
     bool BatchTimeoutDeferred = false,
-    bool StorageDeferred = false);
+    bool StorageDeferred = false,
+    BuildLabBackfillRetry? Retry = null);

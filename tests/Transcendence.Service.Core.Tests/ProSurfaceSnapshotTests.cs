@@ -3,6 +3,8 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Moq;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
@@ -73,6 +75,27 @@ public class ProSurfaceSnapshotTests
         var raw = await pro.ComputeProBuildsAsync(266, null, "TOP", "all", Patch, CancellationToken.None);
         var stats = await pro.ComputeProBuildsFromStatsAsync(266, null, "TOP", "all", Patch, CancellationToken.None);
         stats.Should().BeEquivalentTo(raw);
+    }
+
+    [Fact]
+    public async Task MaintenanceBetweenScopesKeepsTheLastCompleteSnapshots()
+    {
+        await using var ctx = await SeededAsync();
+        var db = ctx.Db;
+        var gate = new Mock<IStorageMaintenanceSliceGate>();
+        var builds = 0;
+        gate.Setup(x => x.TryAcquire(It.IsAny<string>(), It.IsAny<CancellationToken>(), null))
+            .Returns((string work, CancellationToken token, int? _) => work == "pro-build" && ++builds == 2
+                ? null : new StorageMaintenanceSlice(null, token, TimeSpan.FromSeconds(30)));
+        var pro = ProService(db);
+        var initial = new PrecomputedAnalyticsRefresher(db, BuildService(db), pro, Options.Create(new TieringOptions()),
+            NullLogger<PrecomputedAnalyticsRefresher>.Instance);
+        await initial.RefreshProSurfacesAsync(Patch, default);
+        var before = await db.AnalyticsResponseSnapshots.AsNoTracking().ToListAsync();
+        var interrupted = new PrecomputedAnalyticsRefresher(db, BuildService(db), pro, Options.Create(new TieringOptions()),
+            NullLogger<PrecomputedAnalyticsRefresher>.Instance, storageGate: gate.Object);
+        await Assert.ThrowsAsync<StorageMaintenanceDeferredException>(() => interrupted.RefreshProSurfacesAsync(Patch, default));
+        (await db.AnalyticsResponseSnapshots.AsNoTracking().ToListAsync()).Should().BeEquivalentTo(before);
     }
 
     private static ChampionProComputeService ProService(TranscendenceContext db) =>

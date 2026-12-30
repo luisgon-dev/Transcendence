@@ -7,11 +7,12 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Caching.Hybrid;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
-using Transcendence.Data.Models.LoL.Match;
-using Transcendence.Service.Core.Queries;
+using Transcendence.Service.Core.Services.Analytics;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
@@ -25,16 +26,32 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// Per-champion work is still bounded internally to yield the DB to ingestion/API demand.
 /// </summary>
 [DisableConcurrentExecution(timeoutInSeconds: 60 * 60)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[StorageMaintenanceWork(SliceManaged = true)]
 public class WarmDefaultChampionProfilesJob(
     IServiceScopeFactory scopeFactory,
     TranscendenceContext db,
     IOptions<WarmDefaultChampionProfilesJobOptions> options,
     ILogger<WarmDefaultChampionProfilesJob> logger,
-    HybridCache cache)
+    HybridCache cache,
+    IStorageMaintenanceSliceGate storage,
+    IAnalyticsPressureGate pressure)
 {
     [Queue(HangfireQueues.AnalyticsWarm)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct)
+    {
+        if (!await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct)) return;
+        try
+        {
+            await StorageMaintenanceSlices.RunAsync(storage, "default-profile-warm", WarmAsync, ct, options.Value.MaxRunSeconds);
+        }
+        catch (StorageMaintenanceDeferredException)
+        {
+            logger.LogInformation("Default profile warming yielded to storage maintenance.");
+        }
+    }
+
+    private async Task WarmAsync(CancellationToken ct)
     {
         var opts = options.Value;
         var stopwatch = Stopwatch.StartNew();
@@ -51,20 +68,25 @@ public class WarmDefaultChampionProfilesJob(
             return;
         }
 
+        if (!await db.ChampionRoleTierStats.AnyAsync(row => row.Patch == patch &&
+                row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo, ct)) return;
+
+        // Only a fully materialized patch can avoid the raw synergy self-join under soft pressure.
+        var mode = await ChampionSynergyFactMaterializer.HasCoverageAsync(db, patch, ct)
+            ? AnalyticsProjectionMode.Incremental
+            : AnalyticsProjectionMode.Backfill;
         var minGames = Math.Max(1, opts.MinimumGamesToWarm);
-        // Short runs must not repeat the corpus scan twelve times per hour. Preserve the original
-        // hourly eligibility cadence; cache factories own their context even if a caller cancels.
         var champions = await cache.GetOrCreateAsync(
-            $"analytics:profile-warm-candidates:v1:{patch}:{minGames}",
+            $"analytics:profile-warm-candidates:v2:{patch}:{minGames}",
             async cancel =>
             {
                 using var queryScope = scopeFactory.CreateScope();
                 var queryDb = queryScope.ServiceProvider.GetRequiredService<TranscendenceContext>();
                 queryDb.Database.SetCommandTimeout(30);
-                return await queryDb.MatchParticipants.AsNoTracking().OnPatch(patch).FromSuccessfulMatches()
-                    .Where(mp => mp.TeamPosition != null)
-                    .GroupBy(mp => mp.ChampionId)
-                    .Select(group => new { ChampionId = group.Key, Games = group.Count() })
+                return await queryDb.ChampionRoleTierStats.AsNoTracking()
+                    .Where(row => row.Patch == patch && row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo)
+                    .GroupBy(row => row.ChampionId)
+                    .Select(group => new { ChampionId = group.Key, Games = group.Sum(row => row.Games) })
                     .Where(row => row.Games >= minGames).OrderByDescending(row => row.Games)
                     .Select(row => row.ChampionId).ToListAsync(cancel);
             },
@@ -88,17 +110,20 @@ public class WarmDefaultChampionProfilesJob(
                 $"{opts.RankTier}:{champion}", DateTime.MinValue))
             .Take(Math.Clamp(opts.MaxChampionsPerRun, 1, 200)).ToList();
         var maxConcurrency = Math.Clamp(opts.MaxConcurrency, 1, 8);
-        using var gate = new SemaphoreSlim(maxConcurrency);
         var warmed = 0;
         var failed = 0;
 
-        var tasks = champions.Select(async championId =>
+        foreach (var batch in champions.Chunk(maxConcurrency))
         {
-            await gate.WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (!await pressure.CanContinueAsync(mode, ct)) return;
+            await Task.WhenAll(batch.Select(WarmChampionAsync));
+        }
+
+        async Task WarmChampionAsync(int championId)
+        {
             try
             {
-                if (stopwatch.Elapsed.TotalSeconds >= Math.Max(1, opts.MaxRunSeconds))
-                    return;
                 // Fresh DI scope per champion -> isolated DbContext. The analytics compute path is
                 // not safe to run concurrently on a single shared context, so we don't reuse this
                 // job's injected db for the per-champion work.
@@ -135,18 +160,12 @@ public class WarmDefaultChampionProfilesJob(
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Interlocked.Increment(ref failed);
                 logger.LogWarning(ex, "Failed to warm default profile for champion {ChampionId}", championId);
             }
-            finally
-            {
-                gate.Release();
-            }
-        });
-
-        await Task.WhenAll(tasks);
+        }
 
         stopwatch.Stop();
         logger.LogInformation(

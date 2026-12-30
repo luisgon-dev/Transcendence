@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Transcendence.Service.Core.Services.Operations;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Transcendence.Service.Core.Services.Analysis.Exceptions;
@@ -11,6 +12,17 @@ public sealed class ApiExceptionHandler(
 {
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken ct)
     {
+        if (exception is OperationBusyException)
+        {
+            httpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            httpContext.Response.Headers.RetryAfter = "5";
+            var busy = new ProblemDetails { Status = 429, Title = exception.Message };
+            busy.Extensions["message"] = exception.Message;
+            busy.Extensions["retryAfterSeconds"] = 5;
+            await httpContext.Response.WriteAsJsonAsync(busy, options: null, contentType: "application/problem+json", cancellationToken: ct);
+            return true;
+        }
+
         var (statusCode, title) = exception switch
         {
             SummonerStatsComputationException statsException => (StatusCodes.Status500InternalServerError,

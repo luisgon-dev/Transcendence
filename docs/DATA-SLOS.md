@@ -55,10 +55,16 @@ cascade coverage must match the verified manifest. Frozen timelines stop accepti
 new raw imports outside the same window retain only small identity/status tombstones. Compact
 per-summoner facts, season aggregates and analytics inclusion ledgers have separate retention.
 
-The archive job, backups and restore drills take an exclusive shared-host maintenance lease.
+If a verified chunk exceeds the 24-hour target under sustained soft pressure, check
+the historical and coaching frozen cursors across successive backfill runs. Each run
+can inspect one page and repair up to eight matches when incremental limits allow.
+The archive worker still verifies all required records before pruning. Persistent
+hard pressure or an exclusive storage lease can defer the repair.
+
+The archive job, logical backups and restore drills take an exclusive host maintenance lease. Native backups share the reader lease during database capture and upload the immutable snapshot after releasing it.
 Disk-heavy periodic analytics take shared leases and defer to the next recurrence while an exclusive
-owner is active. Foreground refresh/import work is outside that deferral policy. A large backup can
-therefore delay scheduled analytics; freshness timestamps continue reporting their actual age.
+owner is active. Foreground refresh/import work is outside that deferral policy. An exclusive maintenance operation can
+delay scheduled analytics; freshness timestamps continue reporting their actual age.
 
 ## Product measurement
 
@@ -73,3 +79,24 @@ excluded. These approximate counts are not unique-user analytics.
 Use lookup success/failure, multi-search and live-probe completion alongside return
 sessions to select future product work. Publish an observation window and sample
 size with any conclusion. Do not invent a usage-based priority before collecting it.
+
+## Ingestion capacity and delivery
+
+The competitive-intelligence dashboard measures three populations separately. Eligible arrivals count the first committed Build Lab timeline for a successful ranked solo match lasting at least five minutes. Commit counters follow the worker lane that inserted the match ledger entry. The exact backlog uses the active and two retained patches in the worker's persisted sample. Its daily net drain divides the fall in backlog by the elapsed time between same-scope samples. The target is 4,501 net matches per hour over 24 hours while sufficient backlog remains.
+
+The five-minute freshness check considers up to 256 of the newest successful timeline captures aged five to sixty minutes and selects eligible active-patch matches from that sample. The sample excludes recaptures of already-counted matches. The numerator includes contributions committed by the five-minute deadline. The dashboard includes the eligible and pending counts and the oldest pending age in the sample. Zero eligible matches leaves the ratio undefined. A patch rollover or a gap between backlog samples can also leave net drain undefined.
+
+Compare successful request p95 and volume for summoner lookup and champion profile with host I/O pressure, PostgreSQL WAL and ClickHouse merge activity over the same interval. Record the deployed revision and any runtime switch changes. Use the public analytical verifier and the signed staging checks to confirm correctness before attributing a speed change to a publication or a scheduling policy.
+
+With `pg_stat_statements` loaded, the sweep exports per-query cumulative shared reads and calls for canonical pro aggregation, compact totals and invalidation work. Compare daily read deltas per completed pro publication at comparable request volume. Keep bootstrap costs in the rollout window and also report steady state. If statement tracking is unavailable the cost panels have no samples.
+
+For active-patch champion builds, compare the number of published champion, role and rank snapshots newer than twelve hours with the number of older snapshots. The all-stale alert holds for an hour and requires at least ten retained rows. For pro play-rate, the tracked-player coverage panel reports complete and pending aggregates before cutover. The release checks also compare overlapping pro and high-elo memberships against fixed expected totals.
+
+For timeline discovery, compare source rows and PostgreSQL shared blocks per successfully queued match. Inspect the fresh and historical cursors separately during catch-up. For ranked discovery, `ranked_refresh.reads` labels indexed selections, bootstrap, excessive pending changes and canonical reads. Compare shared blocks and candidates returned for the same region, tiers, cutoff and per-tier limit.
+
+For champion builds, use `transcendence.build_snapshots.checkpoint_pages` to compare captured, verified and restored pages against completed large scopes. After a restart, an increase in restored pages shows reuse of prior capture. A correction may require fresh capture. A long-running proof should be evaluated alongside publication age and the time since the last successful large scope.
+
+For maintenance, compare `maintenance_write.wal` by workload with `maintenance_write.cost_rows`, Build Lab match commits and the patch-scoped backlog slope over the same interval. Completed and aborted writes use the writer's PostgreSQL statistics. Recovered reservations estimate the interrupted writer's share. A rolling hour or day includes credit refill, restart and archive effects that a single fast query omits.
+
+
+For revisioned Build Lab, compare the capture and publication rates by fresh and historical lane. Divide the increase in `transcendence_buildlab_fact_capture_wal_bytes_total` by the increase in `transcendence_buildlab_fact_captures_total` for PostgreSQL capture WAL per match. Publication retries can replay a ClickHouse block. Freshness uses the fenced publication acknowledgement and net drain uses the same three-patch eligible cohort before and after promotion. Record a 24-hour window with a routine backup, successful API p95 and request count before declaring the throughput target met.

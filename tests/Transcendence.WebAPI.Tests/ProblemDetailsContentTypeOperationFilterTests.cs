@@ -22,7 +22,7 @@ public sealed class ProblemDetailsContentTypeOperationFilterTests
                 ["400"] = new OpenApiResponse
                 {
                     Description = "Bad Request",
-                    Content = new Dictionary<string, OpenApiMediaType>
+                    Content = new Dictionary<string, IOpenApiMediaType>
                     {
                         ["application/json"] = mediaType,
                         ["text/plain"] = mediaType
@@ -47,9 +47,9 @@ public sealed class ProblemDetailsContentTypeOperationFilterTests
                 ["200"] = new OpenApiResponse
                 {
                     Description = "OK",
-                    Content = new Dictionary<string, OpenApiMediaType>
+                    Content = new Dictionary<string, IOpenApiMediaType>
                     {
-                        ["application/json"] = new()
+                        ["application/json"] = new OpenApiMediaType()
                     }
                 }
             }

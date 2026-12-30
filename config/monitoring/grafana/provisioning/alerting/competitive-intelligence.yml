@@ -390,6 +390,198 @@
               "grafana_folder"
             ]
           }
+        },
+        {
+          "uid": "trn-buildlab-recent-freshness",
+          "title": "Recent Build Lab matches are waiting",
+          "condition": "B",
+          "for": "30m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "transcendence_buildlab_recent_sample{result=\"pending\"} / ignoring(result) (transcendence_buildlab_recent_sample{result=\"eligible\"} >= 30)",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A > 0.5",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Recent Build Lab matches are waiting",
+            "description": "More than half of at least 30 recent eligible timelines remain pending across 30 minutes. Compare incoming captures, committed matches and journal admission on the competitive intelligence dashboard."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        },
+        {
+          "uid": "trn-capacity-probe-failed",
+          "title": "Build Lab capacity probe failed",
+          "condition": "B",
+          "for": "15m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "transcendence_capacity_probe_failure",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A > 0",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Build Lab capacity probe failed",
+            "description": "The bounded read-only capacity probe has failed repeatedly. Inspect the data health sweep and PostgreSQL lock and statement timeouts."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
+        },
+        {
+          "uid": "trn-build-snapshot-stale",
+          "title": "Champion build snapshots stopped advancing",
+          "condition": "B",
+          "for": "1h",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "transcendence_champion_build_snapshot_rows{state=\"older\"} and ignoring(state) (transcendence_champion_build_snapshot_rows{state=\"within_twelve_hours\"} == 0)",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prometheus"
+                }
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "math",
+                "expression": "$A >= 10",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Champion build snapshots stopped advancing",
+            "description": "Every retained snapshot on the active patch is older than twelve hours. Inspect the build snapshot worker and its last completed publication."
+          },
+          "notification_settings": {
+            "receiver": "transcendence-discord",
+            "group_by": [
+              "alertname",
+              "grafana_folder"
+            ]
+          }
         }
       ]
     }

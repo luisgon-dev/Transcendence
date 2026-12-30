@@ -13,7 +13,7 @@ import { formatPercent, kdaColorClass, winRateColorClass } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { LOL_REGION_OPTIONS } from "@/lib/lolRegions";
 import { parseLobbyText } from "@/lib/multiSearch";
-import { rankTierColorClass, rankTierDisplayLabel } from "@/lib/ranks";
+import { playerRankLabel, rankTierColorClass, rankTierDisplayLabel } from "@/lib/ranks";
 import { recordJourney } from "@/lib/journeyMetrics";
 import { scoutingLinks } from "@/lib/scouting";
 import { roleDisplayLabel } from "@/lib/roles";
@@ -39,10 +39,7 @@ function problemMessage(body: unknown): string | null {
 
 function rankLabel(rank: MultiSearchRank | null | undefined): string {
   if (!rank) return "Unranked";
-  const division = ["MASTER", "GRANDMASTER", "CHALLENGER"].includes(rank.tier.toUpperCase())
-    ? ""
-    : ` ${rank.division}`;
-  return `${rankTierDisplayLabel(rank.tier)}${division}, ${rank.leaguePoints} LP`;
+  return `${playerRankLabel(rank.tier, rank.division)}, ${rank.leaguePoints} LP`;
 }
 
 function profileIconUrl(version: string, profileIconId: number): string {

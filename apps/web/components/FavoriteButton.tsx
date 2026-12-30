@@ -113,7 +113,7 @@ export function FavoriteButton({
   const label = busy ? (added ? "Removing…" : "Saving…") : added ? "Saved" : "Add to favorites";
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Button
         variant="outline"
         size="sm"

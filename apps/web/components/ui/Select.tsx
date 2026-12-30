@@ -32,7 +32,9 @@ export function Select({
           className
         )}
       >
-        <RadixSelect.Value placeholder={placeholder} />
+        <RadixSelect.Value placeholder={placeholder}>
+          {options.find((option) => option.value === value)?.label}
+        </RadixSelect.Value>
         <RadixSelect.Icon className="text-muted">
           <svg viewBox="0 0 12 12" className="size-3" aria-hidden="true">
             <path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round" />

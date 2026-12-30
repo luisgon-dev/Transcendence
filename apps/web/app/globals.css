@@ -191,6 +191,7 @@ html {
      it to the viewport and broke the sticky site header on any page taller than one screen — the
      header's containing block must span the full content height. */
   height: 100%;
+  scroll-padding-block-start: 5rem;
 }
 
 html,
@@ -711,6 +712,11 @@ body::before {
        deliberately solid; blur is reserved for the genuinely floating site/palette layers. */
     background: color-mix(in oklch, var(--t-surface), transparent 2%);
   }
+  /* Wrapped filters can fill a phone or a landscape window. Leave just the column labels pinned. */
+  @media (width < 48rem), (height < 38rem) {
+    .tierlist-toolbar-dock { position: static; }
+    .tierlist-sticky-head { top: var(--tl-header-h, 4.3125rem); }
+  }
   .tierlist-row { transition: background-color 140ms var(--ease-out-quart); }
   .tierlist-row:hover { background: color-mix(in oklch, var(--t-fg), transparent 95%); }
   /* Off-screen tier-list rows skip layout/paint; `auto` lets the engine cache the real
@@ -811,6 +817,9 @@ body::before {
   }
 
   .site-footer-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
     color: color-mix(in oklch, var(--t-fg), transparent 30%);
     text-decoration: underline;
     text-decoration-color: color-mix(in oklch, var(--t-border-strong), transparent 45%);

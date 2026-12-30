@@ -252,12 +252,18 @@ try {
   await expect.poll(() => profileRequests.some(params => params.get("rankTier") === "MASTER_PLUS" &&
     params.get("role") === "UTILITY" && params.get("patch") === active && params.get("region") === "NA1")).toBe(true);
   const expectedBuildLab = `/lol/builds/51?role=UTILITY&patch=${active}&region=NA1`;
+  await expect(page.locator('main a[href^="/lol/pro-builds/51?"]').first()).toHaveAttribute(
+    "href", `/lol/pro-builds/51?rankTier=MASTER_PLUS&role=UTILITY&region=NA1&patch=${active}`
+  );
   await expect(page.getByRole("link", { name: "Explore in Build Lab" })).toHaveAttribute("href", expectedBuildLab);
   await page.getByRole("link", { name: "Compare alternatives in Build Lab" }).click();
   await expect(page.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Support");
   await page.goBack();
   await page.getByRole("link", { name: "Explore in Build Lab" }).click();
   await expect(page.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Support");
+  await expect(page.getByRole("link", { name: "Champion overview" })).toHaveAttribute(
+    "href", `/lol/champions/51?role=UTILITY&region=NA1&patch=${active}`
+  );
   assert(buildLabRequests.some(params => params.get("role") === "UTILITY" && params.get("patch") === active && params.get("region") === "NA1"));
   await page.goto(`${origin}/lol/builds/51`);
   const buildRole = page.getByRole("combobox", { name: "Role", exact: true });
@@ -269,9 +275,20 @@ try {
 
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await mobile.goto(`${origin}/lol/champions`);
-  await expect(mobile.getByRole("navigation").getByRole("link", { name: /^Live(?: Game)?$/ })).toHaveCount(0);
+  const menu = mobile.getByRole("button", { name: "Menu", exact: true });
+  await menu.click();
+  const tools = mobile.getByRole("navigation", { name: "All tools" });
+  await expect(tools.getByRole("link", { name: "Runes" })).toBeVisible();
+  await expect(tools.getByRole("link", { name: "Live game" })).toBeVisible();
+  await mobile.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
   await mobile.getByLabel("Patch", { exact: true }).selectOption(earlier);
-  await expect(mobile.getByRole("link", { name: /Caitlyn/ })).toHaveAttribute("href", `/lol/champions/51?patch=${earlier}`);
+  await expect(mobile.getByRole("link", { name: /Caitlyn/ })).toHaveAttribute("href", `/lol/champions/51?role=BOTTOM&patch=${earlier}`);
+  await mobile.setViewportSize({ width: 320, height: 740 });
+  await mobile.goto(`${origin}/lol/tierlist?role=BOTTOM`);
+  await expect(mobile.getByRole("table").first()).toBeVisible();
+  expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  expect(await mobile.locator(".toolbar").evaluate(node => getComputedStyle(node).position)).not.toBe("sticky");
   await mobile.goto(`${origin}/lol/runes/8005`);
   await expect(mobile.getByText(runeDescription, { exact: true })).toBeVisible();
 

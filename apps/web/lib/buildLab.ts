@@ -309,13 +309,14 @@ export function buildLabPermalink(championId: number, state: BuildLabState) {
 
 export function buildLabChampionHref(
   championId: number,
-  { role, patch, region }: { role?: string; patch?: string | null; region?: string | null } = {}
+  { role, patch, region, section }: { role?: string; patch?: string | null; region?: string | null; section?: BuildLabSection } = {}
 ) {
   const query = new URLSearchParams();
   const lane = normalizeBuildLabRole(role);
   if (lane) query.set("role", lane);
   if (patch) query.set("patch", patch);
   if (region && region !== "ALL") query.set("region", region);
+  if (section && section !== "items") query.set("section", section);
   return `/lol/builds/${championId}${query.size ? `?${query}` : ""}`;
 }
 

@@ -56,7 +56,7 @@ INSERT INTO "ChampionScopeGradeStats" (
   "RoleBaseline", "PriorStrength", "IsLowSample", "ComputedAtUtc"
 )
 SELECT gen_random_uuid(), '99.1', 'RANKED_SOLO_DUO', 'ALL', scope, role, champion, primary_role,
-       1, wins::double precision / games - 0.5, wins::double precision / games, games, wins,
+       2, wins::double precision / games - 0.5, wins::double precision / games, games, wins,
        1.0, 0.0, 1.0, 0.5, 20.0, false, now()
 FROM grade_rows
 ON CONFLICT DO NOTHING;

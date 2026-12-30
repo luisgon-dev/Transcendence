@@ -1087,6 +1087,7 @@ export interface paths {
                     queue?: string;
                     patch?: string;
                     includeLowSample?: boolean;
+                    includeOffMeta?: boolean;
                 };
                 header?: never;
                 path?: never;
@@ -6128,6 +6129,9 @@ export interface components {
             previousTier?: components["schemas"]["TierGrade"] | null;
             role: string;
             rankScope: string;
+            /** Format: double */
+            metaScore: number;
+            readonly isOffMeta: boolean;
         };
         ChampionMasteryStat: {
             /** Format: int32 */
@@ -8088,6 +8092,9 @@ export interface components {
             /** Format: double */
             roleBaseline: number;
             isLowSample: boolean;
+            /** Format: double */
+            metaScore: number;
+            readonly isOffMeta: boolean;
             /** Format: int32 */
             rank: number;
             grade: string;
@@ -8108,6 +8115,8 @@ export interface components {
             lowSampleCount: number;
             /** Format: int32 */
             totalEntryCount: number;
+            /** Format: int32 */
+            offMetaCount: number;
         };
         /**
          * Format: int32

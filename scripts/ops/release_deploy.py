@@ -231,9 +231,10 @@ def probe_competitive_intelligence(web_url, api_url):
             or review.get("eventCoverageComplete") is not False or frame_times != [0, 600000, 900000, 1500000, 1800000]):
         raise RuntimeError("Seeded coaching review did not return a captured timeline")
     analytics = api_url.rstrip("/") + "/api/lol/analytics"
-    tier = read(analytics + "/tierlist?patch=99.1&rankTier=ALL&role=MIDDLE&includeLowSample=true")
+    tier = read(analytics + "/tierlist?patch=99.1&rankTier=ALL&role=MIDDLE&includeLowSample=true&includeOffMeta=true")
     ranks = [(r["championId"], r["rank"], r["grade"], r["games"]) for r in tier["entries"]]
-    if ranks != [(157, 1, "A", 800)] or tier["lowSampleCount"] != 0:
+    # The only pick has a 50% win rate. Popularity alone cannot lift it above B.
+    if ranks != [(157, 1, "B", 800)] or tier["lowSampleCount"] != 0 or tier["offMetaCount"] != 0:
         raise RuntimeError("Seeded tier board differs from the MIDDLE cohort")
     for scope, players in (("pro", 2), ("highelo", 2), ("all", 3)):
         board = read(analytics + f"/pro/champions?patch=99.1&region=NA1&scope={scope}")

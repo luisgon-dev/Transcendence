@@ -1,3 +1,4 @@
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Analytics;
@@ -16,9 +17,8 @@ namespace Transcendence.Service.Core.Services.Analytics;
 /// each champion's win rate toward the role mean by a sample-weighted amount (a Beta prior fit per role
 /// via method-of-moments), then take the signed deviation from the baseline. Low-sample champions shrink
 /// to ~0 delta (role-average) instead of being buried or flying to the top on noise.</item>
-/// <item>Tier from <b>absolute</b> cutoffs on that delta (config-driven), gated by a minimum-games floor —
-/// so "S" means a real, sample-resolvable edge and an empty S tier honestly means "balanced patch".</item>
-/// <item>Pick/ban are <b>not</b> in the strength score — they feed a separate "most contested" index.</item>
+/// <item>Rank and grade on a separate meta score with bounded, sample-weighted role popularity.
+/// Bans are champion-wide, so they inform only the "most contested" index.</item>
 /// </list>
 ///
 /// <para>All methods are total: they never throw and never emit NaN/Inf. This is load-bearing because the
@@ -51,7 +51,8 @@ internal static class ChampionTierScorer
         int Wins,
         double RoleBaseline,
         double PriorStrength,
-        bool IsLowSample);
+        bool IsLowSample,
+        double MetaScore);
 
     /// <summary>Per-<c>(champion, role)</c> games/wins for a scope — the raw aggregate every caller starts from.</summary>
     internal readonly record struct RoleGames(int ChampionId, string Role, int Games, int Wins);
@@ -156,19 +157,18 @@ internal static class ChampionTierScorer
                 strength = 0.0;
 
             var isLowSample = c.Games < gradeMinGames;
-            var tier = ResolveTier(strength, options.Cutoffs, isLowSample);
-
             var pickRate = totalRoleGames > 0 ? (double)c.Games / totalRoleGames : 0.0;
+            var placement = Place(c.Role, strength, pickRate, c.Games, priorStrength, isLowSample, options);
             var banRate = totalScopeMatches > 0 ? (double)c.BanMatches / totalScopeMatches : 0.0;
             var presence = totalScopeMatches > 0 ? (double)c.ScopeGamesAllRoles / totalScopeMatches : 0.0;
             var contested = options.ContestPickWeight * presence + options.ContestBanWeight * banRate;
 
             results.Add(new ScoredChampion(
-                c.ChampionId, c.Role, tier, strength, winRate, pickRate, banRate, contested,
-                c.Games, c.Wins, roleBaseline, priorStrength, isLowSample));
+                c.ChampionId, c.Role, placement.Tier, strength, winRate, pickRate, banRate, contested,
+                c.Games, c.Wins, roleBaseline, priorStrength, isLowSample, placement.Score));
         }
 
-        results.Sort(CompareByStrength);
+        results.Sort(CompareByMetaScore);
         return results;
     }
 
@@ -190,26 +190,50 @@ internal static class ChampionTierScorer
         }
 
         var overview = byChampion.Values.ToList();
-        overview.Sort(CompareByStrength);
+        overview.Sort(CompareByMetaScore);
         return overview;
     }
 
-    private static int CompareByStrength(ScoredChampion a, ScoredChampion b)
+    private static int CompareByMetaScore(ScoredChampion a, ScoredChampion b)
     {
-        var s = b.StrengthScore.CompareTo(a.StrengthScore);
+        var s = b.MetaScore.CompareTo(a.MetaScore);
         if (s != 0) return s;
         var g = b.Games.CompareTo(a.Games);
         if (g != 0) return g;
         return a.ChampionId.CompareTo(b.ChampionId);
     }
 
-    private static TierGrade ResolveTier(double strength, TierCutoffs cutoffs, bool isLowSample)
+    // Use only persisted inputs so an older publication can be regraded without raw match replay.
+    internal static (double Score, TierGrade Tier) Place(ChampionScopeGradeStat row, TieringOptions options) =>
+        row.Games == 0 ? (0, (TierGrade)row.Tier) :
+        Place(row.PrimaryRole, row.StrengthScore, row.PickRate, row.Games, row.PriorStrength, row.IsLowSample, options);
+
+    internal static (double Score, TierGrade Tier) Place(
+        string role, double strength, double pickRate, int games, double priorStrength, bool isLowSample,
+        TieringOptions options)
+    {
+        var reference = role == AnalyticsQueueCatalog.AllRoles
+            ? options.RolelessReferencePickShare : options.ReferencePickShare;
+        if (!(reference > 0 && reference <= 1) || !double.IsFinite(pickRate) ||
+            !double.IsFinite(strength) || !double.IsFinite(priorStrength) || games <= 0 || pickRate <= 0)
+            return (0, TierGrade.B);
+
+        // Taper specialist results below the reference share. Each doubling adds one point,
+        // bounded below the default A cutoff so popularity alone cannot earn a top grade.
+        var relative = pickRate / reference;
+        var confidence = games / (games + Math.Max(0, priorStrength));
+        var popularity = Math.Clamp(0.01 * Math.Log2(relative), -0.012, 0.007);
+        var score = strength * Math.Sqrt(Math.Min(1, relative)) + confidence * popularity;
+        return (score, ResolveTier(score, options.Cutoffs, isLowSample));
+    }
+
+    private static TierGrade ResolveTier(double score, TierCutoffs cutoffs, bool isLowSample)
     {
         var tier =
-            strength >= cutoffs.SMin ? TierGrade.S :
-            strength >= cutoffs.AMin ? TierGrade.A :
-            strength >= cutoffs.BMin ? TierGrade.B :
-            strength >= cutoffs.CMin ? TierGrade.C :
+            score >= cutoffs.SMin ? TierGrade.S :
+            score >= cutoffs.AMin ? TierGrade.A :
+            score >= cutoffs.BMin ? TierGrade.B :
+            score >= cutoffs.CMin ? TierGrade.C :
             TierGrade.D;
 
         // A thin sample cannot justify either a top or bottom tier, even if its shrunk delta clears a bar.

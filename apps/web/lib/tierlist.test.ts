@@ -79,12 +79,13 @@ describe("tierListBoardRows", () => {
       {
         championId: 266, role: "TOP", tier: 0, grade: "S", rank: 1, games: 1240,
         winRate: 0.52, pickRate: 0.13, banRate: 0.05, strengthScore: 0.032,
-        contestedScore: 0.21, roleBaseline: 0.5, isLowSample: false, movement: 1, previousTier: 1
+        contestedScore: 0.21, roleBaseline: 0.5, isLowSample: false, movement: 1, previousTier: 1,
+        metaScore: 0.04, isOffMeta: false
       },
       {
         championId: 103, role: "MIDDLE", tier: 2, grade: "B", rank: 2, games: 8,
         winRate: 0.75, pickRate: 0.01, banRate: 0.05, strengthScore: 0.01,
-        contestedScore: 0.06, roleBaseline: 0.5, isLowSample: true
+        contestedScore: 0.06, roleBaseline: 0.5, isLowSample: true, metaScore: 0.004, isOffMeta: false
       }
     ]);
     expect(rows.map(({ championId, rank, tier, games, isLowSample }) => [championId, rank, tier, games, isLowSample]))
@@ -211,6 +212,8 @@ describe("decodeGrade", () => {
   it("decodes a full grade payload", () => {
     const grade = decodeGrade({
       tier: 0,
+      isOffMeta: false,
+      metaScore: 0.045,
       strengthScore: 0.034,
       winRate: 0.531,
       pickRate: 0.12,
@@ -227,6 +230,8 @@ describe("decodeGrade", () => {
 
     expect(grade).toEqual({
       tier: "S",
+      isOffMeta: false,
+      metaScore: 0.045,
       strengthScore: 0.034,
       winRate: 0.531,
       pickRate: 0.12,

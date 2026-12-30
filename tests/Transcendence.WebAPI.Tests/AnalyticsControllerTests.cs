@@ -172,6 +172,24 @@ public class AnalyticsControllerTests
     }
 
     [Fact]
+    public void TierList_OffMetaIsIndependentOfLowSampleAndIncludesTheExactShareBoundary()
+    {
+        var scope = new TierListResponse("16.24", "BOTTOM", "EMERALD_PLUS", "ALL",
+        [
+            new(1, "BOTTOM", TierGrade.A, 0.04, 0.55, 0.00299, 0.02, 700, null, null),
+            new(2, "BOTTOM", TierGrade.B, 0.01, 0.51, 0.003, 0, 702, null, null),
+            new(3, "BOTTOM", TierGrade.B, 0, 0.5, 0.001, 0, 70, null, null, IsLowSample: true)
+        ]);
+        var board = TierListBoardResponse.From(scope, false);
+        board.Entries.Select(e => (e.Rank, e.ChampionId)).Should().Equal((1, 2));
+        board.OffMetaCount.Should().Be(1);
+        board.LowSampleCount.Should().Be(1);
+        TierListBoardResponse.From(scope, false, true).Entries.Select(e => e.ChampionId).Should().Equal(1, 2);
+        TierListBoardResponse.From(scope, true).Entries.Select(e => e.ChampionId).Should().Equal(2, 3);
+        TierListBoardResponse.From(scope, true, true).Entries.Select(e => e.Rank).Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
     public async Task GetTierList_RejectsUnsupportedQueue()
     {
         await using var db = CreateDbContext();

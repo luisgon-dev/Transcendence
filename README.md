@@ -254,27 +254,23 @@ the worker verifies registration (3 attempts) and fails if a mandatory job is mi
 ### Tier grades
 
 [`ChampionTierScorer`](Transcendence.Service.Core/Services/Analytics/ChampionTierScorer.cs) grades
-each champion within its role using empirical-Bayes shrinkage:
-
-```
-posterior = (W + μ·k) / (G + k)      μ = role baseline win rate
-score     = posterior − μ            k = per-role Beta-prior strength (method of moments), clamped 50–2000
-```
+each champion within its role. The overview uses each champion's most-played role.
+The scorer adjusts the win rate toward the role average using a fitted Beta prior.
+It gives uncommon picks less weight and adds a bounded pick-share adjustment
+that grows with sample confidence. Bans count toward contested picks only.
 
 | Grade | S | A | B | C | D |
 | --- | --- | --- | --- | --- | --- |
-| Score | ≥ +3.0 pp | ≥ +1.5 pp | ≥ −1.5 pp | ≥ −3.0 pp | below |
+| Minimum meta score | 0.020 | 0.0075 | −0.0075 | −0.020 | Below −0.020 |
 
-The cutoffs are absolute, so S can be empty on a balanced patch and overflow on a broken one.
-A champion below the low-sample gate is capped at B; the gate is 0.3 % of the role's games, clamped
-to 50–500. Sample floors also rise as a patch ages: 10, 40, 70, then 100 games at < 24 h, < 96 h,
-< 240 h, and steady state. All tuning lives in
-[`TieringOptions`](Transcendence.Service.Core/Services/Analytics/Models/TieringOptions.cs) and binds
-from `Analytics:Tiering`.
+The score uses fixed cutoffs, so a grade can be empty. Below the adaptive game minimum
+(0.3% of role games, clamped to 50–500), champions receive B and appear under **Show low-sample**.
+Champions with enough games but less than 0.3% of role picks appear under **Show off-meta**.
+See [the formula](docs/ARCHITECTURE.md) and [configuration](docs/DEVELOPMENT.md).
 
-Scopes are queue (Solo, Flex, ARAM, Arena) × rank (`ALL`, `EMERALD_PLUS`, or an exact tier) × region
-× patch. Rank is each player's *current* solo rank. Grades are precomputed and persisted for region
-`ALL` × rank `ALL`/`EMERALD_PLUS`, along with patch-over-patch movement.
+The same rules apply across queues (Solo, Flex, ARAM, Arena), ranks, regions and patches.
+The worker persists global `ALL`, `EMERALD_PLUS` and `MASTER_PLUS` grades with patch-over-patch
+movement. The API scores individual tiers and regional selections from aggregate counts.
 
 ### Builds, matchups, synergy
 

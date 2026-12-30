@@ -9,8 +9,14 @@ namespace Transcendence.Service.Core.Services.Analytics.Models;
 /// </summary>
 public class TieringOptions
 {
-    /// <summary>Absolute win-rate-delta thresholds (vs the role baseline) that cut the S/A/B/C/D tiers.</summary>
+    /// <summary>Absolute meta-score thresholds that cut the S/A/B/C/D tiers.</summary>
     public TierCutoffs Cutoffs { get; set; } = new();
+
+    // Eligibility and the adaptive game floor answer different questions. A rare pick
+    // can have plenty of evidence on a large patch and still belong in the opt-in view.
+    public const double MinimumPickShare = 0.003;
+    public double ReferencePickShare { get; set; } = 0.02;
+    public double RolelessReferencePickShare { get; set; } = 0.006;
 
     /// <summary>
     /// Lower clamp on the empirical-Bayes prior strength <c>k</c> (pseudo-count, in games). A floor of
@@ -58,14 +64,14 @@ public class TieringOptions
 }
 
 /// <summary>
-/// Absolute cutoffs on the signed win-rate-delta (posterior win rate − role baseline). Honest tiers:
+/// Absolute cutoffs on the meta score. Honest tiers:
 /// S can be empty on a balanced patch and overflow on a broken one. Monotonic: S ≥ <see cref="SMin"/>,
 /// A ≥ <see cref="AMin"/>, B ≥ <see cref="BMin"/>, C ≥ <see cref="CMin"/>, else D.
 /// </summary>
 public class TierCutoffs
 {
-    public double SMin { get; set; } = 0.03;
-    public double AMin { get; set; } = 0.015;
-    public double BMin { get; set; } = -0.015;
-    public double CMin { get; set; } = -0.03;
+    public double SMin { get; set; } = 0.02;
+    public double AMin { get; set; } = 0.0075;
+    public double BMin { get; set; } = -0.0075;
+    public double CMin { get; set; } = -0.02;
 }

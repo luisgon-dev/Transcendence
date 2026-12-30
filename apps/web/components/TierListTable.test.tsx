@@ -73,6 +73,17 @@ const defaultBoard = {
 };
 
 describe("TierListTable", () => {
+  it("keeps off-meta and low-sample picks independent", () => {
+    const offMetaHref = "/lol/tierlist?role=BOTTOM&includeLowSample=true&includeOffMeta=true";
+    const props = { ...defaultBoard, offMetaCount: 1, offMetaHref, includeLowSample: true };
+    const { rerender } = render(<TierListTable {...props} />);
+    expect(screen.getByRole("link", { name: "Show off-meta (1)" }).getAttribute("href")).toBe(offMetaHref);
+    expect(screen.getByRole("link", { name: "Hide low-sample (1)" })).toBeTruthy();
+    rerender(<TierListTable {...props} includeOffMeta entries={[{ ...entries[0], isOffMeta: true }]} />);
+    expect(screen.getByText("Off-meta")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Hide off-meta (1)" })).toBeTruthy();
+  });
+
   it("filters by champion and renders a useful empty state", async () => {
     const user = userEvent.setup();
     render(
@@ -128,7 +139,7 @@ describe("TierListTable", () => {
     const strength = container.querySelectorAll("[data-tooltip]");
     expect(strength).toHaveLength(2);
     expect(strength[0].getAttribute("data-tooltip")).toBe(
-      "Observed 54.0% over 1,200 games · role avg 50.5% · graded 54.5% (+4.0% vs role avg)"
+      "Observed 54.0% over 1,200 games · role avg 50.5% · adjusted 54.5% (+4.0% vs role avg)"
     );
 
     // And the zone turns that attribute into the one real tooltip on hover.

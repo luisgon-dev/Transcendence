@@ -348,13 +348,15 @@ Champion-board region filtering uses the match's recorded platform region, so an
 - Solo/Duo and Flex retain lane roles. ARAM and Arena use the synthetic role `ALL`; their champion pages hide lane-only matchup UI and return an empty matchup collection because those modes have no stable lane pairing.
 - Flex rank scopes use current Flex rank. ARAM/Arena rank scopes use current Solo/Duo rank as a player-skill segment.
 
-Tier methodology (`GET /api/lol/analytics/tierlist`):
-- Tiers are **per-role-first**: a champion is graded only against same-role peers. The unified ("All Roles", `role` omitted) list shows each champion at its **primary (most-played) role**; `role` on each entry is that graded role.
-- The grade is driven by **strength = win-rate delta vs the role baseline**, with empirical-Bayes shrinkage toward that baseline (low-sample champions shrink to ~0 delta). Tiers are **absolute cutoffs** on that delta (config-driven), so `S` means a real, sample-resolvable edge and `S` may be **empty on a balanced patch**. The prior-fit and tier eligibility gates scale with the selected role volume between calibrated safety bounds; `isLowSample=true` champions are clamped to `B` so thin evidence cannot produce an extreme grade in either direction.
-- Pick rate and ban rate are **not** in the strength score — they feed a separate popularity axis (`contestedScore`).
-- The tier-list endpoint returns the published board in display order with one-based `rank`, string `grade` (S/A/B/C/D), and per-champion `games`. It hides low-sample rows by default. Send `includeLowSample=true` to include them and get ranks for the expanded board.
-- `sample`, `confidence`, `totalEntryCount`, and `lowSampleCount` describe the full scope in either view. Confidence is `RESOLVED` for a meaningful tier spread, `FLAT` for adequate samples with one tier, or `INSUFFICIENT` when no champion clears the sample floor.
-- Rows also include `strengthScore` (signed delta vs role baseline), `contestedScore` (popularity index), `roleBaseline`, and `isLowSample`. The numeric `tier` field remains available to existing consumers.
+### Tier methodology
+
+`GET /api/lol/analytics/tierlist` compares champions within their role and selected scope. When `role` is omitted the overview uses each champion's most-played role. Queues without lanes use one population.
+
+- `strengthScore` is the signed win-rate difference from `roleBaseline`, shrunk toward zero with an empirical-Bayes prior. `metaScore` weights that difference by pick share and adds a bounded popularity adjustment scaled by sample confidence. Bans contribute only to the separate `contestedScore` because they have no assigned lane.
+- Absolute cutoffs on `metaScore` determine the numeric `tier` and string `grade` (S/A/B/C/D). A tier can be empty. The API orders by grade, then descending meta score, descending `games` and ascending champion ID. One-based `rank` follows the selected filters.
+- Picks below the adaptive game minimum have `isLowSample=true` and grade B. Use `includeLowSample=true` to show them.
+- Picks with enough games but less than 0.3% of role picks have `isOffMeta=true`. Use `includeOffMeta=true` to show them. Both flags default to false. Set both to true for the full board.
+- `totalEntryCount`, `lowSampleCount`, `offMetaCount` and `sample` describe the full scope. The two hidden counts are disjoint. `confidence` always describes the default board. It is `RESOLVED` for multiple grades, `FLAT` for a single grade and `INSUFFICIENT` when no pick qualifies.
 
 `rankTier` query semantics for tier lists, champion profiles, win rates, builds, matchups, and synergies:
 - `all` (or omitted): no rank filter
@@ -452,7 +454,7 @@ not outrank supported pairings. The same `synergies` payload is included by the 
 - `synergies` is available for scopes with a durable snapshot. The profile's synergy and Build Lab
   recommendation lookups share a two-second wait budget. The standalone synergy endpoint keeps its
   existing behavior.
-- `grade` (`ChampionGradeDto`, nullable) is the champion's tier grade for the resolved `effectiveRole` + scope — the **same** grade the tier list shows for that champion in that role (so the detail page hero is consistent with the list). It carries `tier`, `strengthScore`, `winRate`, `pickRate`, `banRate`, `contestedScore`, `games`, `roleBaseline`, `isLowSample`, `movement`, `previousTier`, `role`, `rankScope`. Null when the champion is not graded in scope (render "Unrated").
+- `grade` (`ChampionGradeDto`, nullable) uses the same role and scope as the tier list. It includes `tier`, `metaScore`, `strengthScore`, `winRate`, `pickRate`, `banRate`, `contestedScore`, `games`, `roleBaseline`, `isLowSample`, `isOffMeta`, `movement`, `previousTier`, `role` and `rankScope`. A hidden pick still has a grade on its profile. Render “Unrated” for a null grade.
 - The profile pins its reads to the effective patch and preserves the requested queue, region, and rank.
   For Solo/Duo and Flex, an omitted `role` uses the most-played role. When that rank has no win-rate
   rows, materialized all-rank win rates can choose the role. The other reads keep the original rank.

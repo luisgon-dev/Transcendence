@@ -29,7 +29,8 @@ export default async function ChampionsPage({
   const verbosity = getErrorVerbosity();
   const tierListQuery = new URLSearchParams({
     rankTier: DEFAULT_TIERLIST_RANK_TIER,
-    includeLowSample: "true"
+    includeLowSample: "true",
+    includeOffMeta: "true"
   });
   const selectedPatch = normalizeAnalyticsPatch(resolvedSearchParams.patch);
   if (selectedPatch) tierListQuery.set("patch", selectedPatch);

@@ -414,6 +414,7 @@ async function ChampionHeroMeta({
                 : null
             }
             delta={heroGrade ? formatStrengthDelta(heroGrade.strengthScore) : null}
+            offMeta={heroGrade?.isOffMeta}
             lowSample={heroGrade?.isLowSample}
           />
         ) : (

@@ -29,6 +29,7 @@ public class AnalyticsController(
     /// <param name="queue">Optional queue family. Defaults to ranked solo/duo.</param>
     /// <param name="patch">Optional patch version. Defaults to the newest published patch for the queue.</param>
     /// <param name="includeLowSample">Include low-sample rows in the board. Counts and sample metadata describe the full scope in either view.</param>
+    /// <param name="includeOffMeta">Include otherwise eligible champions below 0.3% of picks in their role.</param>
     /// <param name="ct">Cancellation token</param>
     [HttpGet("tierlist")]
     [ProducesResponseType(typeof(TierListBoardResponse), StatusCodes.Status200OK)]
@@ -39,6 +40,7 @@ public class AnalyticsController(
         [FromQuery] string? queue = null,
         [FromQuery] string? patch = null,
         [FromQuery] bool includeLowSample = false,
+        [FromQuery] bool includeOffMeta = false,
         CancellationToken ct = default)
     {
         if (!AnalyticsQueueCatalog.IsSupported(queue))
@@ -46,7 +48,7 @@ public class AnalyticsController(
 
         var publication = await publicationService.ResolveAsync(queue, patch, ct, rankTier);
         var tierList = await analyticsService.GetPublishedTierListAsync(role, rankTier, region, queue, publication, ct);
-        return Ok(TierListBoardResponse.From(tierList, includeLowSample));
+        return Ok(TierListBoardResponse.From(tierList, includeLowSample, includeOffMeta));
     }
 
     [HttpGet("published-patches")]

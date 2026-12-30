@@ -35,7 +35,7 @@ describe("selectStarterPicks", () => {
     "4": { id: "TwistedFate", name: "Twisted Fate", difficulty: 4 }
   };
 
-  it("returns the strongest stable low-complexity pick for each available lane", () => {
+  it("keeps the API order even when another approachable pick has a higher adjusted win rate", () => {
     const picks = selectStarterPicks(
       [
         entry(1, "MIDDLE", 0.02),
@@ -48,14 +48,15 @@ describe("selectStarterPicks", () => {
 
     expect(picks.map((pick) => [pick.role, pick.champion.name])).toEqual([
       ["JUNGLE", "Olaf"],
-      ["MIDDLE", "Twisted Fate"]
+      ["MIDDLE", "Annie"]
     ]);
   });
 
-  it("excludes low-sample and missing-difficulty candidates", () => {
+  it("excludes low-sample, off-meta and missing-difficulty candidates", () => {
     const picks = selectStarterPicks(
       [
         entry(1, "MIDDLE", 0.03, { isLowSample: true }),
+        entry(2, "TOP", 0.04, { isOffMeta: true }),
         entry(99, "BOTTOM", 0.04)
       ],
       champions

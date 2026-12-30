@@ -477,7 +477,7 @@ class DeploymentTests(ReleaseFixture):
             {'summonerId': player, 'recentGames': [{'matchId': 'NA1_FIXTURE'}]},
             {'status': 'ready', 'game': {'matchId': 'NA1_FIXTURE'}, 'eventCoverageComplete': False,
              'frames': [{'timestampMs': t} for t in (0, 600000, 900000, 1500000, 1800000)]},
-            {'entries': [{'championId': 157, 'rank': 1, 'grade': 'A', 'games': 800}], 'lowSampleCount': 0},
+            {'entries': [{'championId': 157, 'rank': 1, 'grade': 'B', 'games': 800}], 'lowSampleCount': 0, 'offMetaCount': 0},
             *[{'champions': [{'championId': 157, 'games': 20*p, 'wins': 10*p, 'uniquePlayers': p}]} for p in (2, 2, 3)]
         ]
         def responses(values):

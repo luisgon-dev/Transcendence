@@ -141,24 +141,24 @@ function Pipeline({ platformCount }: { platformCount: number | null }) {
         <li className="grid gap-1">
           <span className="type-ui font-semibold text-fg">Check ranked ladders</span>
           <span className="type-note text-muted">
-            Every two hours a worker reads the Challenger, Grandmaster, and Master solo queue
-            ladders on {platforms}, skipping players whose rank has not moved.
+            A worker reads the Challenger, Grandmaster, and Master solo queue ladders on {platforms}.
+            It also samples Emerald and Diamond divisions. The mix of ranks can differ from the full ladder.
           </span>
         </li>
         <li className="grid gap-1">
           <span className="type-ui font-semibold text-fg">Collect matches</span>
           <span className="type-note text-muted">
-            Every two minutes it pulls recent ranked games, starting with tracked pros and
-            one-tricks, then favorited, Emerald+ and other active players, stalest first. A
-            per-region rate gate keeps every call within Riot&apos;s API limits. Ranked Solo/Duo
-            games also store their timelines.
+            The worker reserves a share of match refreshes for Emerald and Diamond players.
+            It also tracks pros, one-tricks, favorites, and other active players.
+            Each region has a separate Riot API budget.
           </span>
         </li>
         <li className="grid gap-1">
           <span className="type-ui font-semibold text-fg">Calculate stats</span>
           <span className="type-note text-muted">
-            Scheduled jobs turn those games into tier grades, builds, matchups, and item and rune
-            stats. When a champion has fewer games, its tier grade stays closer to the role average.
+            Grades combine win rate relative to the role average with pick share in that role.
+            Smaller samples carry less weight. Picks below 0.3% appear under Show off-meta
+            once they have enough games. Show low-sample reveals picks still below the game minimum.
           </span>
         </li>
         <li className="grid gap-1">

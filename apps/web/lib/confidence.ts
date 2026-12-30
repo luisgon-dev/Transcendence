@@ -49,7 +49,7 @@ export function winRateIntervalPP(winRatePercent: number, games: number): number
 }
 
 /**
- * The graded ("adjusted") win rate as a PERCENT number: the role baseline shifted
+ * The adjusted win rate as a PERCENT number: the role baseline shifted
  * by the signed strength delta. `strengthScore` may be a fraction (e.g. 0.029) or
  * already in points (e.g. 2.9) — small magnitudes are treated as fractions.
  */
@@ -77,7 +77,7 @@ export function confidenceSampleLabel(
 
 /**
  * One-line empirical-Bayes trust story for a tooltip, e.g.
- * "Observed 58.0% over 120 games · role avg 50.4% · graded +2.9% vs role average".
+ * "Observed 58.0% over 120 games · role avg 50.4% · adjusted +2.9% vs role average".
  */
 export function formatEbStory(input: {
   winRate: number;
@@ -92,16 +92,15 @@ export function formatEbStory(input: {
   const roleAvg = toWinPercent(input.roleBaseline);
   if (roleAvg == null || !(roleAvg > 0)) {
     // No role baseline on the wire — only assert what we can defend.
-    return `${head} · graded ${delta} vs role average`;
+    return `${head} · adjusted ${delta} vs role average`;
   }
 
-  // Surface the empirical-Bayes shrinkage: the observed rate vs the graded
-  // (baseline + shrunk delta) the tier is actually cut on.
+  // Explain the win-rate adjustment before the separate role popularity calculation.
   const adjusted = adjustedWinRatePercent({
     roleBaseline: input.roleBaseline,
     strengthScore: input.strengthScore
   });
-  return `${head} · role avg ${roleAvg.toFixed(1)}% · graded ${adjusted.toFixed(
+  return `${head} · role avg ${roleAvg.toFixed(1)}% · adjusted ${adjusted.toFixed(
     1
   )}% (${delta} vs role avg)`;
 }

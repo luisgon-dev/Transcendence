@@ -19,7 +19,7 @@ public enum TierMovement
 }
 
 /// <summary>
-/// Champion tier grade. Assigned by absolute cutoffs on the win-rate delta vs the role baseline
+/// Champion tier grade. Assigned by absolute cutoffs on the meta score
 /// (see <c>ChampionTierScorer</c>) — S is a real, sample-resolvable edge, not a fixed top-N percentile,
 /// so S can legitimately be empty on a balanced patch.
 /// </summary>
@@ -50,7 +50,7 @@ public record TierListEntry(
     int ChampionId,
     string Role,
     TierGrade Tier,
-    double StrengthScore,      // Signed win-rate delta vs the role baseline — the value tiers are cut on
+    double StrengthScore,      // Signed, shrunk win-rate delta vs the role baseline
     double WinRate,            // 0.0 to 1.0
     double PickRate,           // 0.0 to 1.0 (within-role pick share)
     double BanRate,            // 0.0 to 1.0
@@ -59,8 +59,12 @@ public record TierListEntry(
     TierGrade? PreviousTier,   // Null if NEW
     double ContestedScore = 0, // Popularity / meta-presence index (kept separate from strength)
     double RoleBaseline = 0,   // The role's baseline win rate this delta was measured against
-    bool IsLowSample = false   // Below the games floor → capped at B, never S/A
-);
+    bool IsLowSample = false,  // Below the games floor → capped at B, never S/A
+    double MetaScore = 0
+)
+{
+    public bool IsOffMeta => !IsLowSample && PickRate < TieringOptions.MinimumPickShare;
+}
 
 /// <summary>
 /// Complete tier list response grouped by tier grade.

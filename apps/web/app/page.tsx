@@ -200,10 +200,8 @@ export default async function LandingPage() {
   const datasetStatsPromise = fetchDatasetStats();
   const { version, champions, patch, patchSelection, tierEntries } = await loadHomeLiveData();
 
-  // Thin samples never headline or rank here; strongest first, the same order the tier list uses.
-  const strongest = tierEntries
-    .filter((entry) => !entry.isLowSample)
-    .sort((a, b) => b.strengthScore - a.strengthScore || b.games - a.games);
+  // Preserve the published board order for the headline and the lane previews.
+  const strongest = tierEntries.filter((entry) => !entry.isLowSample && !entry.isOffMeta);
   const starters = new Map(selectStarterPicks(tierEntries, champions).map((p) => [p.role, p]));
   const lanes = LANE_ROLES.map((role) => ({
     role,
@@ -287,7 +285,7 @@ export default async function LandingPage() {
                 Strongest by lane
               </h2>
               <p className="type-note mt-1 text-muted">
-                Grades compare win rates with the lane average and give less weight to results from fewer games.
+                Grades weigh win rate against the lane average, how often each champion is picked, and sample size.
               </p>
             </div>
             <Link href="/lol/tierlist" className={INLINE_LINK}>

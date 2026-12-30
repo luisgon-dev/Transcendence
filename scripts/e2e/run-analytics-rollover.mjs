@@ -42,7 +42,7 @@ function grade(patch) {
     games: patch === earlier ? 2400 : 1900,
     winRate: patch === earlier ? 0.523 : 0.634,
     pickRate: 0.122, banRate: 0.092, contestedScore: 0.12,
-    strengthScore: 0.07, roleBaseline: 0.5, isLowSample: false
+    strengthScore: 0.01, roleBaseline: 0.5, metaScore: 0.021, isLowSample: false, isOffMeta: false
   };
 }
 
@@ -69,12 +69,17 @@ function fixture(url) {
   }
   if (url.pathname === "/api/lol/analytics/tierlist") {
     const entries = data ? [{ ...grade(patch), rank: 1, grade: "A" }] : [];
+    if (data && url.searchParams.get("includeOffMeta") === "true") {
+      entries.push({ ...grade(patch), championId: 74, pickRate: 0.002, games: 700,
+        isOffMeta: true, metaScore: 0.004, tier: 2, rank: 2, grade: "B" });
+    }
     if (data && url.searchParams.get("includeLowSample") === "true") {
-      entries.push({ ...grade(patch), championId: 222, games: 8, isLowSample: true, tier: 2, rank: 2, grade: "B" });
+      entries.push({ ...grade(patch), championId: 222, games: 8, isLowSample: true,
+        metaScore: 0, tier: 2, rank: entries.length + 1, grade: "B" });
     }
     return {
       patch, patchSelection, role, rankTier, region, queueFamily, entries, confidence: data ? 0 : 2,
-      totalEntryCount: data ? 2 : 0, lowSampleCount: data ? 1 : 0
+      totalEntryCount: data ? 3 : 0, lowSampleCount: data ? 1 : 0, offMetaCount: data ? 1 : 0
     };
   }
   if (url.pathname === "/api/lol/analytics/champions/51/profile") {
@@ -175,7 +180,14 @@ try {
   await expect(page).toHaveURL(/role=BOTTOM&rankTier=EMERALD_PLUS&includeLowSample=true/);
   await expect(tierRows).toHaveCount(2);
   await expect(tierRows.last()).toContainText("Jinx");
+  await page.getByRole("link", { name: "Show off-meta (1)" }).click();
+  await expect(page).toHaveURL(/role=BOTTOM&rankTier=EMERALD_PLUS&includeLowSample=true&includeOffMeta=true/);
+  await expect(tierRows).toHaveCount(3);
+  await expect(tierRows.nth(1)).toContainText("Off-meta");
   await page.getByRole("link", { name: "Hide low-sample (1)" }).click();
+  await expect(tierRows).toHaveCount(2);
+  await expect(tierRows.last()).toContainText("Off-meta");
+  await page.getByRole("link", { name: "Hide off-meta (1)" }).click();
   await expect(tierRows).toHaveCount(1);
   await page.goto(`${origin}/lol`);
   await expect(oldBanner).toBeVisible();

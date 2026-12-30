@@ -326,11 +326,19 @@ restores aggregate reads and uses their embedded sections in both journeys.
   - enabled regions fan out independently
   - per-region coverage targets scale with configured region weights
   - tracked high-value roster candidates are considered before the generic stale summoner pool
-  - ranked Emerald+ candidates are preferred ahead of lower-value fallback rows. Ingestion and
-    summoner maintenance merge the oldest eligible players across tiers from the ranked refresh
-    index, including pending changes and inactive players. During bootstrap or when the index is
-    disabled, both use the canonical solo ranks. The apex crawl compares the
-    current ladder with stored solo ranks in batches of up to 250 players.
+  - Ranked Emerald+ candidates take priority over the stale fallback pool. When ranked
+    prioritization is enabled, the ladder crawl samples up to 32 active accounts per tier
+    from Emerald and Diamond per platform pass. It randomly selects a division and one of the
+    first eight pages, falls back to the first page when empty and verifies accounts through
+    the existing profile path. These samples are excluded from one-trick discovery.
+  - Discovery reserves 25% of the existing regional refresh target for Emerald and Diamond by
+    default. It reads eligible candidates per tier before truncation, alternates the two tiers
+    and fills unused slots from normal priority order. Small budgets accumulate fractional
+    slots across scheduling intervals. This changes future collection and does not reweight
+    historical matches or guarantee a fixed rank distribution.
+  - Ingestion and summoner maintenance use the ranked refresh index, including pending changes
+    and inactive players. During bootstrap or when the index is disabled, both use the canonical
+    solo ranks. The ladder crawl compares stored solo ranks in batches of up to 250 players.
   - within a bucket, apex players whose ladder entry moved since their last match sync go first
     (`Rank.UpdatedAt > Summoner.UpdatedAt`: the crawl stamps the rank after the summoner, a sync stamps
     the summoner); everyone else refreshed inside the stale window (`DataStaleAfterMinutes`) is
@@ -429,7 +437,27 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - Pro-builds pre-warming is gated by `PreWarmProBuilds` and bounded separately by `ProBuildChampionsPerRoleToPreWarm` (default 8, lower than the standard `ChampionsPerRoleToPreWarm`) because the pro-builds compute is heavier; it warms the role-scoped (most-played-lane) default that the pro-builds page lands on.
 - Routine refreshes invalidate **only the current patch's** entries (`InvalidateAnalyticsCacheForPatchAsync`, the `patch:{version}` tag) so re-ingesting current-patch matches does not cold-start every cached entry (other patches, pro roster, pro playrate) at once. The admin `POST /cache/invalidate` still clears the whole `analytics` tag.
 - HybridCache coalesces concurrent factories within each process and shares values through Redis, but it does not take a cross-process factory lock. Immediately after a patch-tag invalidation the WebAPI and worker can therefore each perform one duplicate lookup for the same key. This is an accepted bounded cost: default surfaces read indexed precomputed rows, the refresh-ahead job normally repopulates Redis directly, and adding a distributed lock would introduce a new availability/failure dependency for at most one cheap duplicate per host and key. Revisit only if telemetry shows a factory becoming expensive again.
-- **Champion tier grade (single source of truth).** Tiers are scored by one shared pure scorer (`ChampionTierScorer`) that every path calls — the raw live compute, the precomputed-stats read, and the hourly refresher — so a champion's grade is identical on the tier list, the champions grid, and the champion detail hero, and the raw-vs-stats equivalence holds by construction. Methodology: **per-role-first** (champions compared only to same-role peers; the unified view shows each champion at its primary role), **strength = win-rate delta vs the role baseline** with empirical-Bayes shrinkage (Beta prior fit per role via method-of-moments; tuned by `Analytics:Tiering:*`), **role-volume-adaptive sample gates** (live-calibrated bounds keep broad scopes conservative while thin scopes can resolve real signal), **absolute cutoffs** on the delta (so `S` can be empty on a balanced patch), and pick/ban kept on a separate `contestedScore` popularity axis. The computed grade is **persisted** as `ChampionScopeGradeStat` by `PrecomputedAnalyticsRefresher.RefreshTabularCoreAsync` in the same delete+insert transaction as the raw atoms — for region=ALL and rank scopes `{ALL, EMERALD_PLUS, MASTER_PLUS}`, per lane role plus a primary-role overview row, with patch-over-patch `movement` resolved against the previous patch (by `Patches.ReleaseDate`). The tier-list read serves this persisted grade directly for those global scopes; a specific region or exact tier recomputes live via the same scorer (no movement), mirroring `ChampionMatchupStat`'s all-region-persisted / region-filtered-live pattern. `TierListResponse.confidence` distinguishes a resolved spread from a flat or insufficient scope so the UI does not present uniform B as confident balance. The champion profile endpoint projects this champion's tier-list entry into a `grade` field so the detail hero renders the list grade (no frontend re-derivation). The tier-list cache key is `analytics:tierlist:v4:` (bumped from `v3` for the calibrated grades and confidence contract).
+- **Champion grades.** `ChampionTierScorer` grades each lane separately. The overview takes
+  each champion's most-played role. Roleless queues share one population. The same scorer
+  serves the tier list, champion directory, profile and trend history.
+  - `strengthScore` measures win rate relative to the role baseline after empirical-Bayes
+    shrinkage. The prior and game minimum adapt to role volume. For pick share relative
+    to the configured reference (2% by lane, 0.6% without lanes), the score is
+    `strengthScore × sqrt(min(1, relative)) + games / (games + priorStrength) × clamp(0.01 × log2(relative), -0.012, 0.007)`.
+    `Analytics:Tiering` defines the reference shares and absolute grade cutoffs. Bans have
+    no lane attribution and contribute only to `contestedScore`.
+  - The API hides picks below the adaptive game minimum (grade B) and otherwise eligible
+    picks below 0.3% role share behind separate switches. Confidence uses the default
+    board. Ordering within a grade follows meta score, games and champion ID.
+  - `PrecomputedAnalyticsRefresher` writes `ChampionScopeGradeStat` with the underlying
+    counts in one transaction for global ALL, EMERALD_PLUS and MASTER_PLUS. Reads apply
+    the current formula to stored inputs on both sides of a patch comparison, including
+    retained patches without raw matches. Specific regions and individual ranks score
+    from the aggregate counts on demand and omit movement.
+  - Published tier lists (`analytics:tierlist:v5:`), profile grades and published
+    win rates key their cache entries by the publication's computation time. A new
+    publication of the same patch bypasses old entries in API memory and Redis.
+    Visibility switches filter the shared board after retrieval.
 - Each PostgreSQL tabular refresh reads one repeatable snapshot. A single pass over participants and ranks per queue family accumulates champion games and wins by region, tier and role alongside each match’s distinct rank membership. The worker reads champion bans through the match-ID index in pages of up to 2,048 eligible matches. It deduplicates a champion within each match and combines the results of identical regional rank memberships before expanding them into published scopes. A single commit replaces the previous counts and grades. Concurrent refreshes of the same patch wait for a fresh snapshot.
 - The patch selector caches results by queue and rank scope. Each request checks patch metadata and the IDs of the global publication rows. An active patch change or an atomic replacement of historical counts changes the cache key across API replicas.
 - A timeline replay compares frame values within the per-match transaction. Identical snapshots keep their original derivation time. Changed and new snapshots receive the new derivation time, and frames absent from the replacement timeline are removed.
@@ -699,8 +727,8 @@ The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. 
   `ProPlayerDiscoveryCandidates`. Because community-maintained solo-queue IDs can be incomplete or
   stale, candidates remain private until an admin confirms the current Riot ID and platform. Approval
   records the source external ID on the durable PUUID-backed roster row.
-- `high-elo-profile-refresh` still uses Riot's current Master/Grandmaster/Challenger leagues as the
-  discovery pool, but only sets `IsHighEloOtp` when the account has a complete latest-50 Ranked
+- `high-elo-profile-refresh` uses Riot's current Master/Grandmaster/Challenger leagues for
+  one-trick discovery. It sets `IsHighEloOtp` only when the account has a complete latest-50 Ranked
   Solo/Duo sample with at least 30 games on one champion. The job stores champion, sample, and
   evaluation evidence and retires legacy auto-created rows that lack that evidence. A full pass over
   every region outlasts its two-hour cron, so one run holds the `high-elo-refresh` lock (a 30-minute

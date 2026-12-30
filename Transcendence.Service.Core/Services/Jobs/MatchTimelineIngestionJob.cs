@@ -9,7 +9,9 @@ using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Coaching;
+using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
 using DataMatch = Transcendence.Data.Models.LoL.Match.Match;
@@ -23,7 +25,8 @@ public class MatchTimelineIngestionJob(
     IRiotRateGate rateGate,
     IOptions<TimelineIngestionOptions> options,
     IOptions<BuildLabOptions> buildLabOptions,
-    ILogger<MatchTimelineIngestionJob> logger)
+    ILogger<MatchTimelineIngestionJob> logger,
+    BuildLabTelemetry? telemetry = null)
 {
     /// <summary>
     /// What every ingest captures regardless of configuration: ordered item purchases + skill orders.
@@ -51,14 +54,38 @@ public class MatchTimelineIngestionJob(
         buildLabEnabled ? CurrentTimelineSchemaVersion : BaselineTimelineSchemaVersion;
 
     [Queue(HangfireQueues.TimelineIngest)]
+    [TimelineDispatch]
     public async Task IngestMatchTimelineAsync(string matchId, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(matchId))
+        if (TimelineDispatchAttribute.Current is { } claim)
+        {
+            await IngestDiscoveredTimelineAsync(claim.MatchId, claim.Token, ct);
             return;
+        }
+        var retry = await IngestAsync(matchId, verifyAnchor: false, ct);
+        if (retry is { } delay)
+            backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
+                job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None), delay);
+    }
+
+    private async Task IngestDiscoveredTimelineAsync(Guid match, Guid token, CancellationToken ct)
+    {
+        if (!options.Value.Enabled) return;
+        var discovery = new TimelineDiscovery(db, options.Value, TargetSchemaVersion(buildLabOptions.Value.Enabled));
+        var delivery = await discovery.BeginAsync(match, token, ct);
+        if (delivery == null) return;
+        var retry = await IngestAsync(delivery.MatchId, verifyAnchor: true, ct);
+        await discovery.FinishAsync(match, delivery.Token, retry, ct);
+    }
+
+    private async Task<TimeSpan?> IngestAsync(string matchId, bool verifyAnchor, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(matchId))
+            return null;
 
         var jobOptions = options.Value;
         if (!jobOptions.Enabled)
-            return;
+            return null;
 
         var match = await db.Matches
             .IgnoreQueryFilters()
@@ -68,11 +95,11 @@ public class MatchTimelineIngestionJob(
         if (match == null)
         {
             logger.LogWarning("[Timeline] Match {MatchId} not found. Skipping timeline ingestion.", matchId);
-            return;
+            return null;
         }
 
-        if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
-            return; // A frozen archive cohort is immutable while its verified export/prune resumes.
+        if (match.Status != FetchStatus.Success || await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
+            return null;
 
         // Race-safe get-or-create. The ingestion and backfill paths can target the same match
         // concurrently; both would find no row and Add one, colliding on PK_MatchTimelineFetchStates
@@ -95,22 +122,25 @@ public class MatchTimelineIngestionJob(
         var maxRetryAttempts = Math.Max(1, jobOptions.MaxRetryAttempts);
         var buildLabEnabled = buildLabOptions.Value.Enabled;
         var targetSchemaVersion = TargetSchemaVersion(buildLabEnabled);
-        var needsCoachingCapture = jobOptions.CaptureCoachingTimeline && !await db.Set<CoachingTimelinePayload>()
-            .AnyAsync(x => x.MatchId == match.Id && x.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion, ct);
-        if (state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion && !needsCoachingCapture)
-            return;
+        bool IsPermanent() => state.Status == MatchTimelineFetchStatus.PermanentlyFailed &&
+                              (verifyAnchor || state.RetryCount >= maxRetryAttempts);
+        async Task<bool> IsCompleteAsync() =>
+            state.Status == MatchTimelineFetchStatus.Success && state.SchemaVersion >= targetSchemaVersion &&
+            (!jobOptions.CaptureCoachingTimeline || await db.Set<CoachingTimelinePayload>().AnyAsync(
+                x => x.MatchId == match.Id && x.CaptureVersion >= CoachingTimelineCodec.RichCaptureVersion, ct)) &&
+            (!verifyAnchor || await db.MatchParticipantTimelineSnapshots.AnyAsync(
+                x => x.MatchId == match.Id && x.MinuteMark == Math.Max(1, jobOptions.MinuteMark), ct));
+        if (IsPermanent() || await IsCompleteAsync())
+            return null;
 
-        if (state.Status == MatchTimelineFetchStatus.PermanentlyFailed && state.RetryCount >= maxRetryAttempts)
-            return;
-
-        if (!QueueCatalog.IsRankedAnalyticsQueue(match.QueueId))
+        if (!QueueCatalog.IsRankedAnalyticsQueue(match.QueueId) && !(match.QueueId == 0 && match.QueueType == "420"))
         {
             state.Status = MatchTimelineFetchStatus.NotApplicable;
             state.LastAttemptAtUtc = DateTime.UtcNow;
             state.LastError = null;
             state.SourcePatch = match.Patch;
             await db.SaveChangesAsync(ct);
-            return;
+            return null;
         }
 
         if (!TryResolveRegionalRoute(matchId, out var regionalRoute))
@@ -118,13 +148,16 @@ public class MatchTimelineIngestionJob(
             state.Status = MatchTimelineFetchStatus.PermanentlyFailed;
             state.LastAttemptAtUtc = DateTime.UtcNow;
             state.LastError = "Unable to resolve regional route from match id.";
+            var previousPatch = state.SourcePatch;
             state.SourcePatch = match.Patch;
             state.RetryCount = maxRetryAttempts;
             await db.SaveChangesAsync(ct);
             logger.LogWarning("[Timeline] Could not resolve region for {MatchId}.", matchId);
-            return;
+            return null;
         }
 
+        var previousSuccess = state.LastSuccessAtUtc;
+        var enteredBuildLabCohort = false;
         try
         {
             // Pace under the per-region Riot budget; if it's exhausted, leave this match for the next
@@ -132,10 +165,10 @@ public class MatchTimelineIngestionJob(
             if (!await rateGate.AcquireAsync(regionalRoute.ToString(), ct))
             {
                 logger.LogDebug("Riot rate gate skipped timeline for {MatchId} ({Region}); will retry later.", matchId, regionalRoute);
-                return;
+                return null;
             }
 
-            state.LastAttemptAtUtc = DateTime.UtcNow;
+            var attemptedAtUtc = DateTime.UtcNow;
 
             var timeline = await riotApiContext.Api.MatchV5()
                 .GetTimelineAsync(regionalRoute, matchId, ct);
@@ -169,14 +202,16 @@ public class MatchTimelineIngestionJob(
                 throw new InvalidOperationException("No participant snapshots could be derived from timeline frames.");
 
             await using var writeTx = await db.Database.BeginTransactionAsync(ct);
-            if (db.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
-            {
-                await db.Database.ExecuteSqlAsync(
-                    $"SELECT pg_advisory_xact_lock(hashtextextended({matchId}, 0))", ct);
-            }
+            await LockMatchAsync(matchId, ct);
             if (await db.MatchArchiveEntries.AnyAsync(x => x.MatchId == match.Id, ct))
-                return;
+                return null;
 
+            await db.Entry(state).ReloadAsync(ct);
+            if (IsPermanent() || await IsCompleteAsync())
+                return null;
+
+            var hadBuildLabTimeline = state.SchemaVersion >= CurrentTimelineSchemaVersion && state.LastSuccessAtUtc.HasValue;
+            state.LastAttemptAtUtc = attemptedAtUtc;
             await ReconcileSnapshotsAsync(db, match.Id, snapshots, ct);
 
             // Derive and stage the ordered build path (item purchases + skill orders) from the same
@@ -191,6 +226,7 @@ public class MatchTimelineIngestionJob(
             state.RetryCount = 0;
             state.LastError = null;
             state.LastSuccessAtUtc = completedAtUtc;
+            var previousPatch = state.SourcePatch;
             state.SourcePatch = match.Patch;
             // Only mark the build-path schema as captured when item metadata was available; otherwise
             // leave it stale so the backfill re-ingests once metadata exists (snapshots/skills still land).
@@ -201,7 +237,18 @@ public class MatchTimelineIngestionJob(
                 state.SchemaVersion = targetSchemaVersion;
 
             await db.SaveChangesAsync(ct);
+            if (buildLabOptions.Value.CaptureMatchFacts && db.Database.IsNpgsql())
+            {
+                if (hadBuildLabTimeline && previousPatch != match.Patch && !string.IsNullOrEmpty(previousPatch))
+                    await BuildLabFactPipeline.EnqueueAsync(db, previousPatch, match.Id, completedAtUtc, ct);
+                if (!string.IsNullOrEmpty(match.Patch) && (hadBuildLabTimeline ||
+                    state.SchemaVersion >= CurrentTimelineSchemaVersion && match.Status == FetchStatus.Success && match.Duration >= 300 &&
+                    (match.QueueId == 420 || match.QueueId == 0 && match.QueueType == "420")))
+                    await BuildLabFactPipeline.EnqueueAsync(db, match.Patch, match.Id, completedAtUtc, ct);
+            }
             await writeTx.CommitAsync(ct);
+            enteredBuildLabCohort = !hadBuildLabTimeline && state.SchemaVersion >= CurrentTimelineSchemaVersion &&
+                                    match.Status == FetchStatus.Success && match.Duration >= 300;
         }
         catch (OperationCanceledException)
         {
@@ -210,44 +257,67 @@ public class MatchTimelineIngestionJob(
         catch (Exception ex) when (RiotRateLimitHandling.TryGetRetryAfter(ex, out var retryAfter))
         {
             rateGate.Pause(regionalRoute.ToString(), retryAfter);
-            state.LastAttemptAtUtc = DateTime.UtcNow;
-            state.LastError = "Deferred: Riot returned 429; honoring Retry-After.";
-            state.SourcePatch = match.Patch;
-            state.Status = MatchTimelineFetchStatus.TemporaryFailure;
-            await db.SaveChangesAsync(ct);
+            if (await RecordFailureAsync(match, previousSuccess, "Deferred: Riot returned 429; honoring Retry-After.",
+                    maxRetryAttempts, rateLimited: true, ct) is null)
+                return null;
 
-            backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
-                job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None),
-                retryAfter);
             logger.LogWarning(
                 "[Timeline] Riot returned 429 for {MatchId} ({Region}); pausing that region for {RetryAfterSeconds:F0}s without consuming a retry attempt.",
                 matchId,
                 regionalRoute,
                 retryAfter.TotalSeconds);
+            return retryAfter;
         }
         catch (Exception ex)
         {
-            state.RetryCount++;
-            state.LastAttemptAtUtc = DateTime.UtcNow;
-            state.LastError = ex.Message.Length > 1024 ? ex.Message[..1024] : ex.Message;
-            state.SourcePatch = match.Patch;
-            state.Status = state.RetryCount >= maxRetryAttempts
-                ? MatchTimelineFetchStatus.PermanentlyFailed
-                : MatchTimelineFetchStatus.TemporaryFailure;
-
-            await db.SaveChangesAsync(ct);
+            var failure = await RecordFailureAsync(match, previousSuccess, ex.Message, maxRetryAttempts, rateLimited: false, ct);
+            if (failure == null)
+                return null;
 
             logger.LogWarning(ex, "[Timeline] Failed to ingest timeline for {MatchId}. Attempt {Attempt}/{Max}.",
-                matchId, state.RetryCount, maxRetryAttempts);
+                matchId, failure.RetryCount, maxRetryAttempts);
 
-            if (state.Status == MatchTimelineFetchStatus.TemporaryFailure)
+            if (failure.Status == MatchTimelineFetchStatus.TemporaryFailure)
             {
-                var delaySeconds = Math.Min(300, (int)Math.Pow(2, Math.Max(0, state.RetryCount - 1)) * 30);
-                backgroundJobClient.Schedule<MatchTimelineIngestionJob>(
-                    job => job.IngestMatchTimelineAsync(matchId, CancellationToken.None),
-                    TimeSpan.FromSeconds(delaySeconds));
+                var delaySeconds = Math.Min(300, (int)Math.Pow(2, Math.Max(0, failure.RetryCount - 1)) * 30);
+                return TimeSpan.FromSeconds(delaySeconds);
             }
         }
+
+        if (enteredBuildLabCohort && !string.IsNullOrWhiteSpace(match.Patch))
+            telemetry?.RecordEligibleTimelineArrival(match.Patch);
+        return null;
+    }
+
+    private async Task LockMatchAsync(string matchId, CancellationToken ct)
+    {
+        if (db.Database.IsNpgsql())
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({matchId}, 0))", ct);
+    }
+
+    private async Task<MatchTimelineFetchState?> RecordFailureAsync(DataMatch match, DateTime? previousSuccess,
+        string message, int maxRetryAttempts, bool rateLimited, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockMatchAsync(match.MatchId, ct);
+        var current = await db.MatchTimelineFetchStates.IgnoreQueryFilters().SingleAsync(s => s.MatchId == match.Id, ct);
+        if (current.LastSuccessAtUtc != previousSuccess ||
+            (current.Status == MatchTimelineFetchStatus.PermanentlyFailed && current.RetryCount >= maxRetryAttempts) ||
+            await db.MatchArchiveEntries.AnyAsync(e => e.MatchId == match.Id, ct))
+            return null;
+
+        if (!rateLimited)
+            current.RetryCount++;
+        current.LastAttemptAtUtc = DateTime.UtcNow;
+        current.LastError = message.Length > 1024 ? message[..1024] : message;
+        current.SourcePatch = match.Patch;
+        current.Status = !rateLimited && current.RetryCount >= maxRetryAttempts
+            ? MatchTimelineFetchStatus.PermanentlyFailed
+            : MatchTimelineFetchStatus.TemporaryFailure;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return current;
     }
 
     public static IReadOnlyList<int> BuildMinuteMarks(int durationSeconds, int intervalMinutes, int anchorMark)
@@ -418,7 +488,8 @@ public class MatchTimelineIngestionJob(
 
         var skillSequences = events.Count == 0
             ? []
-            : TimelineBuildParser.BuildSkillSequences(events);
+            : TimelineBuildParser.BuildSkillSequences(events, match.Participants.Where(p => p.ParticipantId > 0)
+                .ToDictionary(p => p.ParticipantId, p => p.ChampionId));
         var lifecycleEvents = events.Count == 0 || !buildLabEnabled
             ? []
             : TimelineBuildParser.BuildItemLifecycle(

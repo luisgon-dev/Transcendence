@@ -49,7 +49,8 @@ public class ChampionAnalyticsController(
         [FromQuery] string? region = null,
         [FromQuery] string? queue = null,
         [FromQuery] string? patch = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] bool includeOptionalSections = true)
     {
         if (championId <= 0)
             return BadRequest("Invalid champion ID. Must be positive integer.");
@@ -85,45 +86,31 @@ public class ChampionAnalyticsController(
         var effectiveRole = hasRoles ? primaryRole ?? "MIDDLE" : AnalyticsQueueCatalog.AllRoles;
         ChampionGradeDto? grade;
         ChampionTrendResponse trend;
-        ChampionSynergiesResponse? synergies;
-        ChampionRecommendationSummary? recommendation;
+        ChampionProfileOptionalSections? optionalSections;
         if (serviceScopeFactory == null)
         {
             grade = await analyticsService.GetPublishedGradeAsync(
                 championId, effectiveRole, rankTier, region, normalizedQueue, publication, ct);
             trend = await analyticsService.GetPublishedTrendAsync(
                 championId, effectiveRole, rankTier, region, normalizedQueue, publication, ct);
-            synergies = synergyService == null
-                ? null
-                : await synergyService.ReadPublishedSynergiesAsync(
-                    championId, effectiveRole, rankTier, region, normalizedQueue, patch, ct);
-            recommendation = buildLabService == null ||
-                             normalizedQueue != QueueCatalog.QueueFamilyRankedSoloDuo
-                ? null
-                : await buildLabService.GetChampionRecommendationAsync(
-                    championId, effectiveRole, null, patch, region, ct);
+            optionalSections = includeOptionalSections
+                ? await ReadOptionalSectionsAsync(championId, effectiveRole, rankTier, region, normalizedQueue, patch, true, ct)
+                : null;
         }
         else
         {
-            var fanOutStarted = Stopwatch.GetTimestamp();
             var gradeTask = RunInAnalyticsScopeAsync(
                 scoped => scoped.GetPublishedGradeAsync(
                     championId, effectiveRole, rankTier, region, normalizedQueue, publication, ct));
             var trendTask = RunInAnalyticsScopeAsync(
                 scoped => scoped.GetPublishedTrendAsync(championId, effectiveRole, rankTier, region, normalizedQueue, publication, ct));
-            var synergiesTask = RunInSynergyScopeAsync(
-                scoped => scoped.ReadPublishedSynergiesAsync(
-                    championId, effectiveRole, rankTier, region, normalizedQueue, patch, ct));
-            var recommendationTask = normalizedQueue == QueueCatalog.QueueFamilyRankedSoloDuo
-                ? RunInBuildLabScopeAsync(scoped => scoped.GetChampionRecommendationAsync(
-                    championId, effectiveRole, null, patch, region, ct))
-                : Task.FromResult<ChampionRecommendationSummary?>(null);
-
-            await Task.WhenAll(gradeTask, trendTask);
+            var required = Task.WhenAll(gradeTask, trendTask);
+            optionalSections = includeOptionalSections
+                ? await ReadOptionalSectionsAsync(championId, effectiveRole, rankTier, region, normalizedQueue, patch, true, ct, required)
+                : null;
+            await required;
             grade = await gradeTask;
             trend = await trendTask;
-            recommendation = await WaitForOptionalSectionAsync(recommendationTask, "Build Lab", fanOutStarted, championId, ct);
-            synergies = await WaitForOptionalSectionAsync(synergiesTask, "synergies", fanOutStarted, championId, ct);
         }
 
         var scopedRoleGames = winRates.ByRoleTier.Where(entry => entry.Role == effectiveRole).Sum(entry => entry.Games);
@@ -141,9 +128,52 @@ public class ChampionAnalyticsController(
             BuildsComputedAtUtc = sections?.Builds.ComputedAtUtc,
             MatchupsState = sections?.Matchups.State ?? ChampionSectionState.Unavailable,
             MatchupsComputedAtUtc = sections?.Matchups.ComputedAtUtc,
-            Synergies = synergies,
-            Recommendation = recommendation
+            Synergies = optionalSections?.Synergies,
+            Recommendation = optionalSections?.Recommendation
         });
+    }
+
+    [HttpGet("{championId}/profile/sections")]
+    [ProducesResponseType(typeof(ChampionProfileOptionalSections), StatusCodes.Status200OK, Description = "")]
+    [ProducesResponseType(StatusCodes.Status400BadRequest, Description = "")]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests, Description = "")]
+    public async Task<ActionResult<ChampionProfileOptionalSections>> GetProfileSections(int championId, [FromQuery] string role,
+        [FromQuery] string patch, [FromQuery] string? rankTier = null, [FromQuery] string? region = null,
+        [FromQuery] string? queue = null, [FromQuery] bool includeRecommendation = true, CancellationToken ct = default)
+    {
+        if (championId <= 0 || NormalizeRole(role) is not { } normalizedRole || !AnalyticsQueueCatalog.IsSupported(queue))
+            return BadRequest("Invalid champion, role or queue.");
+        var normalizedQueue = AnalyticsQueueCatalog.Normalize(queue);
+        var publication = await publicationService.ResolveAsync(normalizedQueue, patch, ct, rankTier);
+        if (publication.Selection.EffectivePatch != patch || !AnalyticsQueueCatalog.HasRoles(normalizedQueue))
+            return Ok(new ChampionProfileOptionalSections(null, null));
+        return Ok(await ReadOptionalSectionsAsync(championId, normalizedRole, rankTier, region, normalizedQueue, patch,
+            includeRecommendation, ct));
+    }
+
+    private async Task<ChampionProfileOptionalSections> ReadOptionalSectionsAsync(int championId, string role, string? rankTier,
+        string? region, string queue, string patch, bool includeRecommendation, CancellationToken ct, Task? required = null)
+    {
+        var readRecommendation = includeRecommendation && queue == QueueCatalog.QueueFamilyRankedSoloDuo;
+        if (serviceScopeFactory == null)
+        {
+            var synergies = synergyService == null ? null :
+                await synergyService.ReadPublishedSynergiesAsync(championId, role, rankTier, region, queue, patch, ct);
+            var recommendation = !readRecommendation || buildLabService == null ? null :
+                await buildLabService.GetChampionRecommendationAsync(championId, role, null, patch, region, ct);
+            return new(synergies, recommendation);
+        }
+
+        var started = Stopwatch.GetTimestamp();
+        var synergiesTask = RunInSynergyScopeAsync(
+            scoped => scoped.ReadPublishedSynergiesAsync(championId, role, rankTier, region, queue, patch, ct));
+        var recommendationTask = readRecommendation
+            ? RunInBuildLabScopeAsync(scoped => scoped.GetChampionRecommendationAsync(championId, role, null, patch, region, ct))
+            : Task.FromResult<ChampionRecommendationSummary?>(null);
+        if (required != null) await required;
+        var recommendationResult = await WaitForOptionalSectionAsync(recommendationTask, "Build Lab", started, championId, ct);
+        var synergiesResult = await WaitForOptionalSectionAsync(synergiesTask, "synergies", started, championId, ct);
+        return new(synergiesResult, recommendationResult);
     }
 
     private static ChampionProfileAnalyticsResponse EmptyProfile(

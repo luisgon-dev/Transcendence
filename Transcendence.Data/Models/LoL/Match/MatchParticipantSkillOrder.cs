@@ -2,8 +2,7 @@ namespace Transcendence.Data.Models.LoL.Match;
 
 /// <summary>
 /// Per-participant skill-leveling summary derived from the match timeline
-/// <c>SKILL_LEVEL_UP</c> events. The first-three and max-order strings are precomputed at
-/// ingestion so build aggregation is a cheap string group-by.
+/// <c>SKILL_LEVEL_UP</c> events. Readers can replay Sequence to correct older summaries.
 /// </summary>
 public class MatchParticipantSkillOrder
 {
@@ -16,7 +15,7 @@ public class MatchParticipantSkillOrder
     /// <summary>The first three skill points spent as concatenated letters, e.g. "QWE".</summary>
     public string FirstThree { get; set; } = string.Empty;
 
-    /// <summary>Basic-ability max priority (R excluded) ordered by points spent, e.g. "Q&gt;E&gt;W".</summary>
+    /// <summary>Basic-ability max priority, including R for Udyr, e.g. "Q&gt;E&gt;W".</summary>
     public string MaxOrder { get; set; } = string.Empty;
 
     public required Match Match { get; set; }

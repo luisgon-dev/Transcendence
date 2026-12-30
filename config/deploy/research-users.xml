@@ -16,7 +16,10 @@
       <password hide_in_preprocessed="true" from_env="RESEARCH_READER_PASSWORD"/>
       <networks><ip>::/0</ip></networks>
       <profile>research_readonly</profile>
-      <grants><query>GRANT SELECT ON research.slices_v1</query></grants>
+      <grants>
+        <query>GRANT SELECT ON research.slices_v1</query>
+        <query>GRANT SELECT ON research.match_decisions_v1</query>
+      </grants>
     </research_reader>
     <research_publisher>
       <password hide_in_preprocessed="true" from_env="RESEARCH_PUBLISHER_PASSWORD"/>

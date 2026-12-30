@@ -134,14 +134,23 @@ public sealed class HistoricalResearchService(TranscendenceContext db, IOptions<
         }
         else
         {
-            var query = scoped.Where(s => s.Dimension == dimension);
-            ids = await query.GroupBy(s => s.DimensionId).Select(g => new { Id = g.Key, Games = g.Sum(s => s.Games) })
-                .OrderByDescending(r => r.Games).ThenBy(r => r.Id).Take(limit).Select(r => r.Id).ToListAsync(ct);
-            if (selectedId is { } id && !ids.Contains(id)) ids.Add(id);
-            if (ids.Count == 0) return [];
-            grouped = (await Summarize(query.Where(s => ids.Contains(s.DimensionId))).ToListAsync(ct))
-                .Select(s => new ResearchDimensionCount(s.Patch, (int)dimension, s.DimensionId, s.Games, s.Wins, s.LaneGames, s.GoldDiffAt15Sum))
-                .ToLookup(row => row.DimensionId);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
+            {
+                var query = scoped.Where(s => s.Dimension == dimension);
+                ids = await query.GroupBy(s => s.DimensionId).Select(g => new { Id = g.Key, Games = g.Sum(s => s.Games) })
+                    .OrderByDescending(r => r.Games).ThenBy(r => r.Id).Take(limit).Select(r => r.Id).ToListAsync(ct);
+                if (selectedId is { } id && !ids.Contains(id)) ids.Add(id);
+                if (ids.Count == 0) return [];
+                grouped = (await Summarize(query.Where(s => ids.Contains(s.DimensionId))).ToListAsync(ct))
+                    .Select(s => new ResearchDimensionCount(s.Patch, (int)dimension, s.DimensionId, s.Games, s.Wins, s.LaneGames, s.GoldDiffAt15Sum))
+                    .ToLookup(row => row.DimensionId);
+            }
+            finally
+            {
+                ResearchDimensionReader.CanonicalDuration.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds,
+                    new KeyValuePair<string, object?>("dimension", dimension.ToString()));
+            }
         }
         return ids.Select(id =>
         {

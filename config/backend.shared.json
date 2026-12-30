@@ -54,6 +54,7 @@
       "HostIoPressureHardPercent": 60
     },
     "Compute": {
+      "UseProPlayrateProjection": false,
       "MinimumGamesRequired": 100,
       "MaturingPatchMinimumGamesRequired": 70,
       "EarlyPatchMinimumGamesRequired": 40,

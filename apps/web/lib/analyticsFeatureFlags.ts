@@ -3,6 +3,7 @@ import "server-only";
 import { connection } from "next/server";
 
 export type AnalyticsFeatureFlags = {
+  splitProfileReads: boolean;
   buildLab: boolean;
   championRecommendations: boolean;
   buildReferenceLinks: boolean;
@@ -25,6 +26,7 @@ function enabled(value: string | undefined) {
 export async function analyticsFeatureFlags(): Promise<AnalyticsFeatureFlags> {
   await connection();
   return {
+    splitProfileReads: process.env.TRN_SPLIT_PROFILE_READS?.trim().toLowerCase() !== "false",
     buildLab: enabled(process.env.TRN_FEATURE_BUILD_LAB),
     championRecommendations: enabled(process.env.TRN_FEATURE_CHAMPION_RECOMMENDATIONS),
     buildReferenceLinks: enabled(process.env.TRN_FEATURE_BUILD_REFERENCE_LINKS)

@@ -170,12 +170,14 @@ public interface IChampionAnalyticsService
     /// </summary>
     Task InvalidateProAnalyticsCacheAsync(CancellationToken ct);
 
+    /// <summary>Warm available lane snapshots without starting raw match aggregation on a miss.</summary>
+    Task WarmLaneSnapshotsAsync(int championId, string role, string? rankTier, string patch, bool includeProBuilds, CancellationToken ct);
+
     /// <summary>
     /// Recomputes and OVERWRITES (gap-free, via HybridCache SetAsync) the cached analytics the
     /// default champion profile page reads: win rates (at <paramref name="rankTier"/>, region=ALL,
-    /// no role), then builds + matchups for the resolved most-played lane, and optionally the
-    /// lane-scoped pro-builds default. Lets the hourly warm job keep the default page a permanent
-    /// cache hit with ≤refresh-interval-old stats and no invalidate-then-cold window.
+    /// no role), then available build snapshots and matchups for the resolved most-played lane,
+    /// and optionally the lane-scoped pro-builds default.
     /// Returns the resolved lane, or null when there is no active patch.
     /// </summary>
     Task<string?> RefreshDefaultProfileCacheAsync(

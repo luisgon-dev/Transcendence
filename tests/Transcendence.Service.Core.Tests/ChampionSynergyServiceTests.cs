@@ -20,10 +20,12 @@ public sealed class ChampionSynergyServiceTests
     [Fact]
     public async Task TopSynergies_OnlyCountSameTeamJunglePartners()
     {
+        var commands = new RecordingCommandInterceptor();
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         var options = new DbContextOptionsBuilder<TranscendenceContext>()
             .UseSqlite(connection)
+            .AddInterceptors(commands)
             .Options;
         await using var db = new SqliteCompatibleTranscendenceContext(options);
         await db.Database.EnsureCreatedAsync();
@@ -95,8 +97,11 @@ public sealed class ChampionSynergyServiceTests
         (await service.GetSynergiesAsync(266, "TOP", null, "NA1", "solo", null)).Should().BeEquivalentTo(result);
         await db.Matches.IgnoreQueryFilters().ExecuteDeleteAsync();
         await cache.RemoveByTagAsync("analytics");
+        commands.Clear();
         (await service.GetSynergiesAsync(266, "TOP", null, "NA1", "solo", "16.14")).Should().BeEquivalentTo(result,
             "compact facts must survive deletion of the archived match details");
+        commands.CountContaining("FROM \"ChampionSynergyFacts\"").Should().Be(1,
+            "the baseline and partner counts must use the same scan and rank snapshot");
     }
 
     [Fact]

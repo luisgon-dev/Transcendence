@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { hasAdminRole } from "@/lib/authz";
 import { logEvent } from "@/lib/serverLog";
 import { getSessionMe } from "@/lib/session";
-import { getAccessTokenOrRefresh } from "@/lib/sessionToken";
+import { getRenderAccessToken } from "@/lib/sessionToken";
 
 export type AdminSession = {
   userId: string | null;
@@ -30,7 +30,7 @@ export async function requireAdminSession(): Promise<AdminSession> {
     redirect("/");
   }
 
-  const token = await getAccessTokenOrRefresh();
+  const token = await getRenderAccessToken();
   if (!token.ok) {
     redirect("/account/login");
   }

@@ -10,7 +10,10 @@ internal sealed record ColumnarFile(long Rows, long Bytes, string Sha256);
 internal sealed record ColumnarRawFile(long Rows, string Sha256, long Bytes, long ModifiedUtcTicks);
 internal sealed record ColumnarManifest(int Version, string RelativePath, string SourceManifestSha256, string Patch,
     int FrozenMatches, bool HasTimelineSource, bool HasPurchaseSource, DateTime CreatedAtUtc,
-    Dictionary<string, ColumnarRawFile> RawFiles, Dictionary<string, ColumnarFile> Files);
+    Dictionary<string, ColumnarRawFile> RawFiles, Dictionary<string, ColumnarFile> Files)
+{
+    internal long TotalBytes => Files.Values.Sum(f => f.Bytes);
+}
 
 internal sealed class ColumnarScratch : IDisposable
 {
@@ -18,16 +21,13 @@ internal sealed class ColumnarScratch : IDisposable
     public string DirectoryPath { get; }
     public string SpillPath => Path.Combine(DirectoryPath, "spill");
 
-    public void EnsureSpace(long bytes)
-    {
-        var root = Path.GetPathRoot(DirectoryPath) ?? throw new IOException("Columnar scratch volume is unavailable.");
-        if (new DriveInfo(root).AvailableFreeSpace < bytes) throw new IOException("Columnar scratch volume lacks its bounded working-space allowance.");
-    }
-
-    public ColumnarScratch()
+    public ColumnarScratch(long requiredBytes)
     {
         if (Interlocked.Exchange(ref reclaimed, 1) == 0) ReclaimStaleScratch();
         DirectoryPath = Path.Combine(Path.GetTempPath(), "trn-columnar-" + Guid.NewGuid().ToString("N"));
+        var root = Path.GetPathRoot(DirectoryPath) ?? throw new IOException("Columnar scratch volume is unavailable.");
+        if (new DriveInfo(root).AvailableFreeSpace < requiredBytes)
+            throw new IOException("Columnar scratch volume lacks its bounded working-space allowance.");
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(DirectoryPath);
         else Directory.CreateDirectory(DirectoryPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Directory.CreateDirectory(SpillPath);
@@ -106,28 +106,8 @@ internal static class ColumnarStorage
         var path = Path.Combine(directory, ManifestName);
         if (!Directory.Exists(directory) || !File.Exists(path) || File.Exists(Path.Combine(directory, InvalidName))) return null;
         var manifest = await ReadJsonAsync<ColumnarManifest>(path, ct) ?? throw new InvalidDataException("Columnar manifest missing.");
-        if (manifest.Version != Version || manifest.RelativePath != source.RelativePath || manifest.SourceManifestSha256 != source.ManifestSha256 ||
-            manifest.Patch != source.Manifest.Patch || manifest.FrozenMatches != source.Manifest.FrozenMatches ||
-            manifest.HasTimelineSource != source.Manifest.Rows.ContainsKey("MatchParticipantTimelineSnapshots") ||
-            manifest.HasPurchaseSource != source.Manifest.Rows.ContainsKey("MatchParticipantItemPurchases") ||
-            manifest.Files is null || manifest.RawFiles is null || manifest.Files.Count != ColumnarDuckDb.Tables.Length ||
-            !SameFingerprints(manifest.RawFiles, Fingerprints(source)))
-            throw new InvalidDataException("Columnar manifest no longer matches its verified raw source.");
-
-        long bytes = 0;
-        foreach (var table in ColumnarDuckDb.Tables)
-        {
-            if (!manifest.Files.TryGetValue(table.Name, out var file) || file is null || file.Rows < 0 ||
-                file.Rows > (long)source.Manifest.FrozenMatches * table.MaximumRowsPerMatch || file.Bytes <= 0 ||
-                file.Bytes > maximumBytes - bytes || !IsSha256(file.Sha256))
-                throw new InvalidDataException("Columnar manifest exceeds file or row bounds.");
-            var actual = RegularFile(Path.Combine(directory, table.FileName));
-            if (actual.Length != file.Bytes) throw new InvalidDataException("Columnar file length differs from its manifest.");
-            bytes += file.Bytes;
-        }
-        if (!manifest.HasTimelineSource && (manifest.Files["frames"].Rows != 0 || manifest.Files["anchors"].Rows != 0) ||
-            !manifest.HasPurchaseSource && manifest.Files["purchases"].Rows != 0)
-            throw new InvalidDataException("Columnar archive invents unavailable optional timeline sources.");
+        ValidateSourceIdentity(source, manifest, Fingerprints(source));
+        ValidateFiles(directory, manifest, maximumBytes, requireComplete: true);
         return manifest;
     }
 
@@ -163,8 +143,8 @@ internal static class ColumnarStorage
             {
                 var existing = await ReadJsonAsync<ColumnarManifest>(Path.Combine(directory, PartialName), ct)
                     ?? throw new InvalidDataException("Columnar partial manifest is missing.");
-                ValidatePartialIdentity(source, existing, raw);
-                await VerifyPartialFilesAsync(directory, source, existing, maximumBytes, requireComplete: false, ct);
+                ValidateSourceIdentity(source, existing, raw);
+                await VerifyPartialFilesAsync(directory, existing, maximumBytes, requireComplete: false, ct: ct);
                 return existing;
             }
             catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
@@ -177,8 +157,8 @@ internal static class ColumnarStorage
         }
         Directory.CreateDirectory(directory);
         var progress = new ColumnarManifest(Version, source.RelativePath, source.ManifestSha256, source.Manifest.Patch,
-            source.Manifest.FrozenMatches, source.Manifest.Rows.ContainsKey("MatchParticipantTimelineSnapshots"),
-            source.Manifest.Rows.ContainsKey("MatchParticipantItemPurchases"), DateTime.UtcNow, raw, new Dictionary<string, ColumnarFile>(StringComparer.Ordinal));
+            source.Manifest.FrozenMatches, source.Manifest.HasTimelineSource, source.Manifest.HasPurchaseSource,
+            DateTime.UtcNow, raw, new Dictionary<string, ColumnarFile>(StringComparer.Ordinal));
         await WriteProgressAsync(directory, progress, ct);
         return progress;
     }
@@ -189,7 +169,7 @@ internal static class ColumnarStorage
         if (!SameFingerprints(progress.RawFiles, Fingerprints(source))) throw new InvalidDataException("Raw archive changed during conversion.");
         var directory = PartialDirectory(source);
         var files = new Dictionary<string, ColumnarFile>(progress.Files, StringComparer.Ordinal);
-        var remaining = maximumBytes - files.Values.Sum(f => f.Bytes);
+        var remaining = maximumBytes - progress.TotalBytes;
         foreach (var table in ColumnarDuckDb.Tables.Where(t => rows.ContainsKey(t.Name)))
         {
             ct.ThrowIfCancellationRequested();
@@ -214,9 +194,9 @@ internal static class ColumnarStorage
     {
         var parent = Root(source.ArchiveRoot);
         var directory = PartialDirectory(source);
-        ValidatePartialIdentity(source, progress, Fingerprints(source));
+        ValidateSourceIdentity(source, progress, Fingerprints(source));
         RemoveStageTemporaries(directory);
-        await VerifyPartialFilesAsync(directory, source, progress, maximumBytes, requireComplete: true, ct);
+        await VerifyPartialFilesAsync(directory, progress, maximumBytes, requireComplete: true, ct: ct);
         var sourceManifestPath = Path.Combine(source.Directory, ManifestName);
         if (RegularFile(sourceManifestPath).Length > MaxMetadataBytes || HashText(await File.ReadAllTextAsync(sourceManifestPath, ct)) != source.ManifestSha256)
             throw new InvalidDataException("Raw archive manifest changed during conversion.");
@@ -245,32 +225,50 @@ internal static class ColumnarStorage
     private static Task WriteProgressAsync(string directory, ColumnarManifest progress, CancellationToken ct) =>
         MatchArchiveFiles.WriteAtomicAsync(Path.Combine(directory, PartialName), JsonSerializer.Serialize(progress, MatchArchiveFiles.Json), ct);
 
-    private static void ValidatePartialIdentity(HistoricalColumnarSource source, ColumnarManifest progress, Dictionary<string,ColumnarRawFile> raw)
+    private static void ValidateSourceIdentity(HistoricalColumnarSource source, ColumnarManifest progress, Dictionary<string, ColumnarRawFile> raw)
     {
         if (progress.Version != Version || progress.RelativePath != source.RelativePath || progress.SourceManifestSha256 != source.ManifestSha256 ||
             progress.Patch != source.Manifest.Patch || progress.FrozenMatches != source.Manifest.FrozenMatches || progress.Files is null || progress.RawFiles is null ||
-            progress.HasTimelineSource != source.Manifest.Rows.ContainsKey("MatchParticipantTimelineSnapshots") ||
-            progress.HasPurchaseSource != source.Manifest.Rows.ContainsKey("MatchParticipantItemPurchases") || !SameFingerprints(progress.RawFiles, raw))
-            throw new InvalidDataException("Partial columnar checkpoint no longer matches its source.");
+            progress.HasTimelineSource != source.Manifest.HasTimelineSource || progress.HasPurchaseSource != source.Manifest.HasPurchaseSource ||
+            !SameFingerprints(progress.RawFiles, raw))
+            throw new InvalidDataException("Columnar manifest no longer matches its verified raw source.");
     }
 
-    private static async Task VerifyPartialFilesAsync(string directory, HistoricalColumnarSource source, ColumnarManifest progress,
+    private static async Task VerifyPartialFilesAsync(string directory, ColumnarManifest progress,
         long maximumBytes, bool requireComplete, CancellationToken ct)
     {
-        if (progress.Files.Keys.Any(name => !ColumnarDuckDb.Tables.Any(t => t.Name == name)) ||
-            ColumnarDuckDb.Stages.Any(stage => stage.Any(progress.Files.ContainsKey) && !stage.All(progress.Files.ContainsKey)) ||
-            requireComplete && progress.Files.Count != ColumnarDuckDb.Tables.Length)
-            throw new InvalidDataException("Columnar checkpoint contains incomplete stage metadata.");
-        long remaining = maximumBytes;
+        ValidateFiles(directory, progress, maximumBytes, requireComplete);
         foreach (var table in ColumnarDuckDb.Tables.Where(t => progress.Files.ContainsKey(t.Name)))
         {
-            var expected = progress.Files[table.Name];
-            var path = Path.Combine(directory, table.FileName);
-            if (expected is null || expected.Rows < 0 || expected.Rows > (long)source.Manifest.FrozenMatches * table.MaximumRowsPerMatch || expected.Bytes <= 0 ||
-                expected.Bytes > remaining || !IsSha256(expected.Sha256) || RegularFile(path).Length != expected.Bytes ||
-                await HashFileAsync(path, ct) != expected.Sha256)
-                throw new InvalidDataException("Columnar partial checkpoint failed checksum/row validation.");
-            remaining -= expected.Bytes;
+            if (await HashFileAsync(Path.Combine(directory, table.FileName), ct) != progress.Files[table.Name].Sha256)
+                throw new InvalidDataException("Columnar partial checkpoint failed checksum verification.");
+        }
+    }
+
+    private static void ValidateFiles(string directory, ColumnarManifest manifest, long remaining, bool requireComplete)
+    {
+        var files = manifest.Files;
+        if (files.Keys.Any(name => !ColumnarDuckDb.Tables.Any(t => t.Name == name)))
+            throw new InvalidDataException("Columnar manifest contains an unknown table.");
+
+        foreach (var stage in ColumnarDuckDb.Stages)
+        {
+            if (!requireComplete && !stage.Any(t => files.ContainsKey(t.Name))) continue;
+            var hasSource = stage.Key switch
+            {
+                ColumnarStage.Timeline => manifest.HasTimelineSource,
+                ColumnarStage.Purchases => manifest.HasPurchaseSource,
+                _ => true
+            };
+            foreach (var table in stage)
+            {
+                var maxRows = hasSource ? (long)manifest.FrozenMatches * table.MaximumRowsPerMatch : 0;
+                if (!files.TryGetValue(table.Name, out var file) || file is null || file.Rows < 0 || file.Rows > maxRows ||
+                    file.Bytes <= 0 || file.Bytes > remaining || !IsSha256(file.Sha256) ||
+                    RegularFile(Path.Combine(directory, table.FileName)).Length != file.Bytes)
+                    throw new InvalidDataException($"Missing or invalid columnar file for {table.Name}.");
+                remaining -= file.Bytes;
+            }
         }
     }
 

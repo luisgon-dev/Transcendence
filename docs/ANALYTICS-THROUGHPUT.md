@@ -16,7 +16,7 @@ A pre-release 15-minute production Prometheus sample reported approximately 171 
 | `analytics-build-lab` | New detailed timelines and retained-patch build catch-up | 1 | Incremental and backfill alternate minutes |
 | `analytics-batch` | Existing expensive matchup, Build Atlas, tabular, synergy and build-snapshot calculations | 1 | Existing schedules unchanged |
 
-Each projection mode coalesces redundant queued/running ticks in Hangfire storage. Its next recurrence can resume work once the previous tick is terminal. The new worker pools are configured by `Jobs:Hangfire:Workers:Incremental`, `Backfill`, `ArchiveReplay`, and `BuildLab`. Defaults are one worker per lane; limits do not increase PostgreSQL or container resource ceilings. All disk-heavy modes still honor the existing shared storage maintenance lease; exclusive backup, restore, archive and release work can delay these schedules. Do not bypass that gate to accelerate catch-up.
+Each projection mode coalesces redundant queued/running ticks in Hangfire storage. Its next recurrence can resume work once the previous tick is terminal. The new worker pools are configured by `Jobs:Hangfire:Workers:Incremental`, `Backfill`, `ArchiveReplay`, and `BuildLab`. Defaults are one worker per lane; limits do not increase PostgreSQL or container resource ceilings. All disk-heavy modes still honor the existing shared storage maintenance lease; exclusive logical backup, restore, archive and release work can delay these schedules. Do not bypass that gate to accelerate catch-up.
 
 The WebAPI records latency of successful admitted LoL GET requests in a bounded four-interval process-local histogram. Every 15 seconds it publishes only the rolling minute's count, approximate p95 and timestamp through the existing distributed cache; no request paths, identities or individual timings are persisted. The worker samples PostgreSQL active queries, I/O waiters and lock waiters, Linux full I/O pressure when available, and recent foreground latency at bounded intervals between projection batches. `Analytics:Pressure` defaults use soft thresholds of 12 active queries, four I/O waiters, two lock waiters, 35% full I/O pressure, or sampled p95 of 1,000 ms. Incremental work has higher thresholds (24/8/4/60%/2,500 ms) to preserve freshness while discretionary work yields first. A stale/undersampled API sample is ignored; failure to sample the database defers work rather than assuming idle capacity. Pause a discretionary mode by its scheduler enable control or existing admin recurring-job controls; no manual ledger changes are required. This is admission control layered on the per-mode time/WAL limits, not guaranteed hardware isolation or a liveness dependency.
 
@@ -30,13 +30,17 @@ Build Lab uses per-patch cursors and dedicated incremental timeline-event and ov
 
 Patch-leading discovery indexes target the scan and are created concurrently. Physical repartitioning of the existing multi-gigabyte published option table is not part of this online migration: changing its storage would require independently measured shadow-generation equivalence and adoption. Evaluate the live bulk merge and indexed scans before considering that larger rewrite.
 
-Build Lab retains its existing immutable inclusion semantics: a later timeline may make an uncounted match eligible, but a match already in the counted ledger is not silently re-added or retroactively recomputed. The 30-minute incremental overlap handles delayed commits; older misses are recovered by the retained-patch sweep.
+The legacy journal retains its immutable inclusion semantics: a later timeline may make an uncounted match eligible, but a match already in the counted ledger is not silently re-added or retroactively recomputed. The 30-minute incremental overlap handles delayed commits; older misses are recovered by the retained-patch sweep.
 
 ## Operational configuration
 
 Existing `EnableRefreshCoachingFacts`, `EnableRefreshHistoricalAnalytics`, and `EnableRefreshBuildLabStats` control their feature families. Discretionary capacity additionally has `EnableRefreshCoachingBackfill`, `EnableRefreshHistoricalBackfill`, `EnableReplayHistoricalArchives`, and `EnableRefreshBuildLabBackfill`. Corresponding `*Cron` settings are in `Jobs:Schedule`. The respective `Analytics:Coaching`, `Analytics:Historical`, and `Analytics:BuildLab` options control batch sizes, scans, overlap, time and WAL limits. Build Lab adaptive backfill uses an initial 25 and ceiling 100 matches per transaction by default, with a 15-second target; these are policy bounds, not a promised execution time.
 
 Monitor the [competitive intelligence dashboard](../config/monitoring/grafana/dashboards/competitive-intelligence.json). The mode-tagged committed match counters distinguish real work from a successful empty tick; mode success/progress timestamps distinguish fresh processing from archive/backfill. Use coaching frontier sweep completion and oldest ready priority age to recognize a stalled fresh lane. Read `transcendence_buildlab_backlog_matches` with `transcendence_buildlab_backlog_sample_unixtime_seconds` for an exact as-of measurement and `transcendence_analytics_pressure_deferred_total` for pressure reasons. Queue age, storage maintenance and foreground API p95 remain necessary context.
+
+### Admission, freshness and compaction
+
+`transcendence_buildlab_committed_matches_total` splits durable commits across the fresh, overlap, incremental and backfill cursors. `transcendence_buildlab_source_to_count_seconds_bucket` measures elapsed time from timeline success to commit for the three recent-source lanes. Read it alongside the age and coverage of pending samples. A short latency for completed matches alone cannot detect starvation. `transcendence_buildlab_journal_admission_total` counts blocked, retried and deferred admissions by incremental or backfill mode. `transcendence_buildlab_compaction_rows_total` distinguishes tail publication, merge and retired-cell cleanup, including relief inside refresh runs. Cleanup source rows count deletions.
 
 ## Acceptance and rollout
 
@@ -47,3 +51,12 @@ Monitor the [competitive intelligence dashboard](../config/monitoring/grafana/da
 * Archive and raw old history continue even with a steady fresh stream; archive verified/complete counts and age must progress without corrupting storage. Foreground reads remain within the established budgets. No duplicate or lost statistical contribution is acceptable.
 
 Deploy the signed complete release bundle through the existing controller. The migration expands checkpoint/priority state and concurrently builds hot-table indexes; preserve previous images for rollback, and monitor PostgreSQL index build progress and validity before promoting. Keep the existing archive/backup/restore maintenance lock, manifests, compact history, and signed host adoption. New nullable source-watermark fields cause conservative verification/repair of older coaching rows; they do not change old-image compatibility or authorize raw pruning ahead of repair.
+
+
+## Match revision handoff
+
+The fact pipeline preserves separate fresh and historical admission while the journal continues serving its existing population.
+Each patch switches once the old ledger is covered and a live readback matches the canonical per-match payloads.
+The new pipeline replaces corrected match contributions and repairs missing ClickHouse publications from PostgreSQL.
+
+A read-only PostgreSQL 18 comparison on December 7 used the same 48 live match IDs and returned 2,652 team-minute totals. Joining the full participant relation probed the participant index 13,260 times, with 70,605 shared buffer hits under the join. Materializing the 480-player roster first used a hash join, with 350 shared hits for the complete aggregate. Warm execution times were 72.4 ms and 22.8 ms. These numbers describe the gold query only.

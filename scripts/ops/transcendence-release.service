@@ -10,5 +10,5 @@ EnvironmentFile=-/etc/transcendence-release.conf
 Environment=TRN_RELEASE_TEXTFILE_DIR=/var/lib/transcendence-perf/textfile
 ExecStart=/usr/bin/python3 /root/deploy/release_bootstrap.py
 UMask=0077
-TimeoutStartSec=45min
+TimeoutStartSec=3h
 TimeoutStopSec=30min

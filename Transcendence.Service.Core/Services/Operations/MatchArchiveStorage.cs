@@ -80,7 +80,11 @@ public sealed class NetworkMatchArchiveDestination : IMatchArchiveDestination
 
 internal sealed record ArchiveTable(string Name, string SelectSql);
 internal sealed record ArchiveFile(long Count, string Sha256);
-internal sealed record ArchiveManifest(string Patch, int FrozenMatches, Dictionary<string, ArchiveFile> Rows);
+internal sealed record ArchiveManifest(string Patch, int FrozenMatches, Dictionary<string, ArchiveFile> Rows)
+{
+    internal bool HasTimelineSource => Rows.ContainsKey("MatchParticipantTimelineSnapshots");
+    internal bool HasPurchaseSource => Rows.ContainsKey("MatchParticipantItemPurchases");
+}
 
 /// <summary>Derive the raw-match cascade from EF metadata, including newly added child tables.</summary>
 internal static class MatchArchiveCatalog
@@ -103,6 +107,7 @@ internal static class MatchArchiveCatalog
             foreach (var fk in entity.GetReferencingForeignKeys().Where(fk => fk.DeleteBehavior == DeleteBehavior.Cascade))
             {
                 var child = fk.DeclaringEntityType;
+                if (child.ClrType == typeof(TimelineDiscoveryWork)) continue;
                 var childTable = StoreObjectIdentifier.Table(child.GetTableName()!, child.GetSchema());
                 var childAlias = "t" + (depth + 1);
                 var conditions = fk.Properties.Select((property, i) =>

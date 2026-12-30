@@ -231,6 +231,105 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
     private sealed record LiveAggregate(string Tier, int ChampionId, string Role, int Opponent, int Games, int Wins,
         int TimelineGames, long Gold, long Xp, DateTime? Latest);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_fast_run_can_cross_the_old_rank_and_champion_caps_without_another_scheduled_tick(bool lateFact)
+    {
+        var patch = $"budget-{Guid.NewGuid():N}"[..20];
+        await using var db = NewDb();
+        var now = DateTime.UtcNow;
+        var generation = new ChampionMatchupSnapshot
+        {
+            Id = Guid.NewGuid(), Patch = patch, StartedAtUtc = now, SourceCutoffUtc = now
+        };
+        db.ChampionMatchupSnapshots.Add(generation);
+        db.ChampionMatchupFacts.AddRange(Enumerable.Range(1, 32).Select(champion => new ChampionMatchupFact
+        {
+            Id = Guid.NewGuid(), MatchId = Guid.NewGuid(), SummonerId = Guid.NewGuid(), Patch = patch,
+            ChampionId = champion, Role = "TOP", OpponentChampionId = 99, CreatedAtUtc = now, UpdatedAtUtc = now
+        }));
+        if (lateFact)
+            db.ChampionMatchupFacts.Add(new ChampionMatchupFact
+            {
+                Id = Guid.NewGuid(), MatchId = Guid.NewGuid(), SummonerId = Guid.Empty, Patch = patch,
+                ChampionId = 1, Role = "TOP", OpponentChampionId = 99, CreatedAtUtc = now, UpdatedAtUtc = now.AddMinutes(1)
+            });
+        await db.SaveChangesAsync();
+        var gate = new DeferralGate();
+        await AdvanceAsync(patch, gate, new PrecomputedAnalyticsOptions { MatchupRankBatchSize = 1 });
+
+        await db.Entry(generation).ReloadAsync();
+        gate.RankPages.Should().HaveCount(33).And.OnlyContain(sql => sql.Contains("\"UpdatedAtUtc\"") == lateFact);
+        (await db.ChampionMatchupRankSnapshots.CountAsync(r => r.SnapshotId == generation.Id)).Should().Be(32);
+        generation.IsActive.Should().BeTrue();
+        generation.AttemptCount.Should().Be(1);
+        generation.SourceFactCount.Should().Be(32);
+        generation.ProcessedChampionCount.Should().Be(32);
+    }
+
+    [Fact]
+    public async Task CleanupPrunesOnlyOneBoundedPageOfTheObsoleteGeneration()
+    {
+        var patch = $"cleanup-{Guid.NewGuid():N}"[..20];
+        await using var db = NewDb();
+        var now = DateTime.UtcNow;
+        var generations = Enumerable.Range(0, 3).Select(i => new ChampionMatchupSnapshot
+        {
+            Id = Guid.NewGuid(), Patch = patch, IsActive = i == 0, CompletedAtUtc = now.AddHours(-i),
+            Status = i == 0 ? ChampionMatchupSnapshotStatus.Ready : ChampionMatchupSnapshotStatus.Retired,
+            StartedAtUtc = now.AddHours(-i - 1), SourceCutoffUtc = now.AddHours(-i - 1)
+        }).ToArray();
+        db.ChampionMatchupSnapshots.AddRange(generations);
+        await db.SaveChangesAsync();
+        foreach (var generation in generations)
+        {
+            var count = generation == generations[2] ? 10001 : 1;
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "ChampionMatchupStats" ("Id", "SnapshotId", "Patch", "RankTier", "ChampionId", "Role",
+                    "OpponentChampionId", "Games", "Wins", "TimelineGames", "SumGoldDiffAt15", "SumXpDiffAt15", "ComputedAtUtc")
+                SELECT gen_random_uuid(), {generation.Id}, {patch}, 'MASTER', n, 'TOP', 1, 1, 1, 0, 0, 0, {now}
+                FROM generate_series({count}, 1, -1) n
+                """);
+        }
+        var obsolete = generations[2].Id;
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "ChampionMatchupRankSnapshots" ("SnapshotId","SummonerId","RankTier")
+            SELECT {obsolete}, lpad(n::text, 32, '0')::uuid, 'MASTER' FROM generate_series(20001, 1, -1) n
+            """);
+        var ranks = db.ChampionMatchupRankSnapshots.Where(row => row.SnapshotId == obsolete);
+        var options = new PrecomputedAnalyticsOptions { RetainedMatchupGenerations = 1, MatchupMinimumRefreshMinutes = 45 };
+        await AdvanceAsync(patch, new DeferralGate(), options, new TestAnalyticsPressure(hard: true));
+        (await ranks.CountAsync()).Should().Be(20001);
+        await AdvanceAsync(patch, new DeferralGate(), options);
+        (await ranks.Select(row => row.SummonerId).SingleAsync()).Should().Be(Guid.Parse("00000000-0000-0000-0000-000000020001"));
+        var rows = db.ChampionMatchupStats.Where(row => row.Patch == patch);
+        (await rows.Where(row => row.SnapshotId == obsolete).Select(row => row.ChampionId).SingleAsync()).Should().Be(10001);
+        (await rows.Select(row => row.SnapshotId).ToArrayAsync()).Should().BeEquivalentTo(generations.Select(g => (Guid?)g.Id));
+        await AdvanceAsync(patch, new DeferralGate(), options);
+        (await ranks.AnyAsync()).Should().BeFalse();
+        (await rows.Select(row => row.SnapshotId).ToArrayAsync()).Should().BeEquivalentTo(generations.Take(2).Select(g => (Guid?)g.Id));
+    }
+
+    [Fact]
+    public async Task Matchup_source_preserves_pending_rows_under_hard_pressure_and_limits_soft_pressure_writes()
+    {
+        var patch = $"matchup-{Guid.NewGuid():N}"[..20];
+        await using var db = NewDb();
+        for (var i = 0; i < 26; i++) AddMatch(db, patch, i, DateTime.UtcNow.AddMinutes(-5));
+        await db.SaveChangesAsync();
+
+        var gate = new DeferralGate();
+        var options = new PrecomputedAnalyticsOptions { MatchupMaxSourcePagesPerRun = 1 };
+        var sources = db.ChampionMatchupSourceMatches.Where(row => row.Patch == patch);
+        await AdvanceAsync(patch, gate, options, new TestAnalyticsPressure(hard: true));
+        (await sources.CountAsync()).Should().Be(0);
+        await AdvanceAsync(patch, gate, options, new TestAnalyticsPressure(hard: false));
+        (await sources.CountAsync()).Should().Be(25);
+        await AdvanceAsync(patch, gate, options);
+        (await sources.CountAsync()).Should().Be(26);
+    }
+
     [Fact]
     public async Task Committed_source_rank_and_champion_pages_resume_and_publish_complete_corrected_generations()
     {
@@ -267,8 +366,10 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             break;
         }
 
+        await AdvanceAsync(patch, gate, pressure: new TestAnalyticsPressure(hard: true));
         await using (var db = NewDb())
         {
+            (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == generationId)).Should().Be(2);
             var corrected = await db.Matches.SingleAsync(row => row.Id == correctedMatchId);
             var capturedAt = DateTime.UtcNow;
             db.MatchTimelineFetchStates.Add(new MatchTimelineFetchState
@@ -300,6 +401,10 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         await using (var db = NewDb())
         {
             (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == first.Id)).Should().Be(12);
+            (await db.ChampionMatchupFacts.Where(row => row.Patch == patch).Select(row => row.Id).ToArrayAsync())
+                .Should().OnlyContain(id => id.Version == 7);
+            (await db.ChampionMatchupStats.Where(row => row.SnapshotId == first.Id).Select(row => row.Id).ToArrayAsync())
+                .Should().OnlyContain(id => id.Version == 7);
             (await db.ChampionMatchupStats.Where(row => row.SnapshotId == first.Id).SumAsync(row => row.TimelineGames)).Should().Be(0);
             (await db.Set<ChampionMatchupPendingStat>().CountAsync(row => row.SnapshotId == first.Id)).Should().Be(0);
         }
@@ -352,7 +457,8 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         throw new InvalidOperationException("Bounded generation did not finish.");
     }
 
-    private async Task AdvanceAsync(string patch, IStorageMaintenanceSliceGate gate, PrecomputedAnalyticsOptions? options = null)
+    private async Task AdvanceAsync(string patch, IStorageMaintenanceSliceGate gate, PrecomputedAnalyticsOptions? options = null,
+        IAnalyticsPressureGate? pressure = null)
     {
         await using var db = NewDb(gate is DeferralGate deferral ? deferral : null);
         var computeOptions = Options.Create(new ChampionAnalyticsComputeOptions());
@@ -366,7 +472,7 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
                 MatchupRankBatchSize = 2, MatchupMaxRankBatchesPerRun = 1,
                 MatchupChampionBatchSize = 1, MatchupMaxChampionBatchesPerRun = 1,
                 MatchupChampionFactPageSize = 1, MaxGenerationResumeAttempts = 1, MatchupMinimumRefreshMinutes = 0
-            }), storageGate: gate);
+            }), storageGate: gate, buildPressure: pressure);
         await refresher.RefreshMatchupsAsync(patch, CancellationToken.None);
     }
 
@@ -415,6 +521,7 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         public int Denied { get; private set; }
         public int Timeouts { get; set; }
         public int PagedSlices { get; private set; }
+        public List<string> RankPages { get; } = [];
         public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken cancellationToken, int? maximumSeconds = null)
         {
             if (DenyNextChampion && workload == "matchup-champion")
@@ -433,6 +540,9 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
+            if (command.CommandText.Contains("SELECT DISTINCT") && command.CommandText.Contains("\"ChampionMatchupFacts\"") &&
+                command.CommandText.Contains("\"SummonerId\""))
+                gate.RankPages.Add(command.CommandText);
             if (gate.TimeoutNextChampion && command.CommandText.Contains("\"ChampionMatchupRankSnapshots\"", StringComparison.Ordinal) &&
                 command.CommandText.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase))
             {

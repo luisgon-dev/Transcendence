@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Analytics;
@@ -454,8 +455,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
 
         var selectedPatch = patchContext.Patch!;
 
-        var cacheKey = BuildBuildsKey(
-            championId, normalizedRole, normalizedTier, normalizedRegion, normalizedQueue, selectedPatch);
+        var cacheKey = await BuildBuildsKeyAsync(_context, championId, normalizedRole, normalizedTier, normalizedRegion, normalizedQueue, selectedPatch, ct);
         var tags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(selectedPatch), "builds" };
 
         var response = await _cache.GetOrCreateAsync(
@@ -748,6 +748,34 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         await _cache.RemoveByTagAsync("proroster", ct);
     }
 
+    public async Task WarmLaneSnapshotsAsync(int championId, string role, string? rankTier, string patch,
+        bool includeProBuilds, CancellationToken ct)
+    {
+        var tier = NormalizeRankTier(rankTier);
+        var lane = role.ToUpperInvariant();
+        const string queue = QueueCatalog.QueueFamilyRankedSoloDuo;
+        const string region = AnalyticsRegionCatalog.GlobalRegionCode;
+        // Read the revision first so a concurrent publication can't put an old payload under the new key.
+        var key = await BuildBuildsKeyAsync(_context, championId, lane, tier, region, queue, patch, ct);
+        var scope = new ChampionSectionScope(patch, queue, region, tier, lane, championId);
+        var snapshot = await _buildService.ReadBuildsSnapshotAsync(scope, ct);
+        if (snapshot is { State: ChampionSectionState.Ready, Data: { } builds })
+            await _cache.SetAsync(key, builds, AnalyticsCacheOptions,
+                new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "builds" }, ct);
+
+        var matchups = await _matchupService.ReadMatchupsSnapshotAsync(scope, ct);
+        if (matchups is { State: ChampionSectionState.Ready, Data: { } data })
+            await _cache.SetAsync(BuildMatchupsKey(championId, lane, tier, region, queue, patch), data, AnalyticsCacheOptions,
+                new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "matchups" }, ct);
+
+        if (!includeProBuilds) return;
+        var proScope = ChampionProComputeService.NormalizeProScope(null);
+        var pro = await _proService.ReadProBuildsSnapshotAsync(championId, lane, proScope, patch, ct);
+        if (pro != null)
+            await _cache.SetAsync(BuildProBuildsKey(championId, region, lane, proScope, patch), pro, AnalyticsCacheOptions,
+                new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "probuilds" }, ct);
+    }
+
     public async Task<string?> RefreshDefaultProfileCacheAsync(
         int championId,
         string? rankTier,
@@ -797,35 +825,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
 
         effectiveRole ??= "MIDDLE"; // mirror GetProfile's final fallback so the key always matches
 
-        // ── Builds + matchups for the resolved lane (region=ALL, given tier) ──
-        var buildsKey = BuildBuildsKey(
-            championId, effectiveRole, normalizedTier, normalizedRegion,
-            QueueCatalog.QueueFamilyRankedSoloDuo, currentPatch);
-        var buildsTags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(currentPatch), "builds" };
-        var builds = await _buildService.ComputeBuildsFromStatsAsync(
-            championId, effectiveRole, tierForCompute, normalizedRegion, currentPatch, ct);
-        await _cache.SetAsync(buildsKey, builds, AnalyticsCacheOptions, buildsTags, ct);
-
-        var matchupsKey = BuildMatchupsKey(
-            championId, effectiveRole, normalizedTier, normalizedRegion,
-            QueueCatalog.QueueFamilyRankedSoloDuo, currentPatch);
-        var matchupsTags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(currentPatch), "matchups" };
-        var matchups = await _matchupService.ComputeMatchupsFromStatsAsync(
-            championId, effectiveRole, tierForCompute, normalizedRegion, currentPatch, ct);
-        await _cache.SetAsync(matchupsKey, matchups, AnalyticsCacheOptions, matchupsTags, ct);
-
-        // ── Pro-builds default (most-played lane, region=ALL, scope=pro) ──
-        if (includeProBuilds)
-        {
-            var proScope = ChampionProComputeService.NormalizeProScope(null); // "pro"
-            const string proRegion = "ALL";
-            var proKey = BuildProBuildsKey(championId, proRegion, effectiveRole, proScope, currentPatch);
-            var proTags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(currentPatch), "probuilds" };
-            var proBuilds = await _proService.ComputeProBuildsFromStatsAsync(
-                championId, proRegion, effectiveRole, proScope, currentPatch, ct);
-            await _cache.SetAsync(proKey, proBuilds, AnalyticsCacheOptions, proTags, ct);
-        }
-
+        await WarmLaneSnapshotsAsync(championId, effectiveRole, tierForCompute, currentPatch, includeProBuilds, ct);
         return effectiveRole;
     }
 
@@ -891,9 +891,19 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     // Shared cache-key builders — the reader path (GetBuildsAsync/GetProBuildsAsync/GetMatchupsAsync)
     // and the warm writer (RefreshDefaultProfileCacheAsync) MUST produce byte-identical keys or the
     // warmed entry never gets hit. Keep these as the single source of truth.
-    private static string BuildBuildsKey(
-        int championId, string role, string tier, string region, string queueFamily, string patch)
-        => $"{BuildsCacheKeyPrefix}{championId}:{role}:{tier}:{region}:{queueFamily}:{patch}";
+    internal static async Task<string> BuildBuildsKeyAsync(TranscendenceContext context, int championId, string role, string tier,
+        string region, string queueFamily, string patch, CancellationToken ct)
+    {
+        var key = $"{BuildsCacheKeyPrefix}{championId}:{role}:{tier}:{region}:{queueFamily}:{patch}";
+        var scope = RankTierCatalog.NormalizeScopeToken(tier);
+        if (queueFamily != QueueCatalog.QueueFamilyRankedSoloDuo || region != AnalyticsRegionCatalog.GlobalRegionCode ||
+            scope is not (RankTierCatalog.AllScope or RankTierCatalog.EmeraldPlusScope)) return key;
+        var revision = await context.ChampionBuildSnapshots.Where(s => s.Patch == patch && s.ChampionId == championId &&
+                s.Role == role && s.RankScope == scope).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(ct) ??
+            await context.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == patch && s.ChampionId == championId && s.Role == role)
+                .Select(s => s.PublishedRevision).FirstOrDefaultAsync(ct);
+        return $"{key}:{revision:N}";
+    }
 
     private static string BuildMatchupsKey(
         int championId, string role, string tier, string region, string queueFamily, string patch)

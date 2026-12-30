@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130060806_MatchupPatchDiscoveryIndex";
+    public override string LastMigrationId => "20261228050308_CoverSummonerSearchCandidates";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -649,6 +649,72 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.ToTable("Ranks");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Account.RankedRefreshCandidate", b =>
+            {
+                b.Property<Guid>("SummonerId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<bool>("Active")
+                    .HasColumnType("boolean");
+
+                b.Property<string>("PlatformRegion")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Tier")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTime>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("SummonerId");
+
+                b.HasIndex("Tier", "Active", "UpdatedAt", "SummonerId")
+                    .HasDatabaseName("IX_RankedRefresh_TierDue");
+
+                b.HasIndex("PlatformRegion", "Tier", "Active", "UpdatedAt", "SummonerId")
+                    .HasDatabaseName("IX_RankedRefresh_RegionTierDue");
+
+                b.ToTable("RankedRefreshCandidates");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Account.RankedRefreshChange", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<Guid>("SummonerId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.ToTable("RankedRefreshChanges");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Account.RankedRefreshCursor", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<DateTime?>("CompletedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("LastSummonerId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.ToTable("RankedRefreshCursors");
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Account.RankedSeason", b =>
             {
                 b.Property<string>("SeasonKey")
@@ -751,6 +817,14 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.HasIndex("PlatformRegion", "GameName", "TagLine")
                     .HasDatabaseName("IX_Summoners_LegacyRiotId")
                     .HasFilter("\"GameNameNormalized\" IS NULL");
+
+                var index = b.HasIndex("PlatformRegion", "GameNameNormalized", "Id")
+                    .HasDatabaseName("IX_Summoners_SearchCandidates")
+                    .HasFilter("\"GameNameNormalized\" IS NOT NULL AND \"TagLineNormalized\" IS NOT NULL AND \"GameName\" IS NOT NULL AND \"TagLine\" IS NOT NULL")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "GameName", "TagLine", "TagLineNormalized", "ProfileIconId" });
+                NpgsqlIndexBuilderExtensions.HasOperators(index, new[] { null, "text_pattern_ops", null });
 
                 b.HasIndex("PlatformRegion", "GameNameNormalized", "TagLineNormalized")
                     .HasDatabaseName("IX_Summoners_SearchPrefix")
@@ -1445,6 +1519,67 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.ToTable("BuildLabJournalCells");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.BuildLabMatchFact", b =>
+            {
+                b.Property<string>("Patch")
+                    .HasColumnType("text");
+
+                b.Property<Guid>("MatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime?>("CapturedRevision")
+                    .HasColumnType("timestamp with time zone");
+
+                b.PrimitiveCollection<int[]>("Champions")
+                    .IsRequired()
+                    .HasColumnType("integer[]");
+
+                b.Property<string[]>("ChangedScopes")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("text[]")
+                    .HasDefaultValue(new string[0]);
+
+                b.Property<bool>("Fresh")
+                    .HasColumnType("boolean");
+
+                b.Property<bool>("NeedsCapture")
+                    .HasColumnType("boolean");
+
+                b.Property<bool>("NeedsInvalidation")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false);
+
+                b.Property<bool>("NeedsPublication")
+                    .HasColumnType("boolean");
+
+                b.Property<byte[]>("Payload")
+                    .HasColumnType("bytea");
+
+                b.Property<DateTime?>("PublishedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("PublishedRevision")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime>("SourceRevision")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Patch", "MatchId");
+
+                b.HasIndex("PublishedAtUtc")
+                    .HasFilter("\"NeedsInvalidation\"");
+
+                b.HasIndex("Fresh", "CapturedRevision", "MatchId")
+                    .HasFilter("\"NeedsPublication\"");
+
+                b.HasIndex("Fresh", "SourceRevision", "MatchId")
+                    .HasFilter("\"NeedsCapture\"");
+
+                b.ToTable("BuildLabMatchFacts");
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.BuildLabMergeWork", b =>
             {
                 b.Property<string>("Patch")
@@ -2008,6 +2143,37 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.ToTable("ChampionBanScopeStats");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildRefreshScope", b =>
+            {
+                b.Property<string>("Patch")
+                    .HasColumnType("text");
+
+                b.Property<int>("ChampionId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Role")
+                    .HasColumnType("text");
+
+                b.Property<Guid>("AttemptId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime>("AttemptedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("CompletedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("EligibleGames")
+                    .HasColumnType("integer");
+
+                b.Property<Guid>("PublishedRevision")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Patch", "ChampionId", "Role");
+
+                b.ToTable("ChampionBuildRefreshScope");
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildSnapshot", b =>
             {
                 b.Property<Guid>("Id")
@@ -2045,6 +2211,60 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("ChampionBuildSnapshots");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildWork", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<int>("Buckets")
+                    .HasColumnType("integer");
+
+                b.Property<int>("ChampionId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Patch")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Role")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Patch", "ChampionId", "Role")
+                    .IsUnique();
+
+                b.ToTable("ChampionBuildWork");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildWorkPage", b =>
+            {
+                b.Property<Guid>("WorkId")
+                    .HasColumnType("uuid");
+
+                b.Property<int>("Bucket")
+                    .HasColumnType("integer");
+
+                b.Property<int>("Number")
+                    .HasColumnType("integer");
+
+                b.Property<byte[]>("Inputs")
+                    .HasColumnType("bytea");
+
+                b.Property<byte[]>("Members")
+                    .IsRequired()
+                    .HasColumnType("bytea");
+
+                b.Property<string>("Revision")
+                    .HasColumnType("text");
+
+                b.HasKey("WorkId", "Bucket", "Number");
+
+                b.ToTable("ChampionBuildWorkPage");
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionMatchupFact", b =>
@@ -2108,7 +2328,19 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("Patch", "ChampionId", "UpdatedAtUtc");
 
+                var index = b.HasIndex("Patch", "ChampionId", "UpdatedAtUtc", "Id")
+                    .HasDatabaseName("IX_ChampionMatchupFacts_Aggregation")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "SummonerId", "Role", "OpponentChampionId", "Win", "HasTimeline", "GoldDiffAt15", "XpDiffAt15", "TimelineDerivedAtUtc" });
+
                 b.ToTable("ChampionMatchupFacts");
+
+                b
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_analyze_scale_factor", 0.01)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_scale_factor", 0)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_threshold", 25000)
+                    .HasAnnotation("Npgsql:StorageParameter:vacuum_max_eager_freeze_failure_rate", 0);
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionMatchupPendingStat", b =>
@@ -2577,6 +2809,12 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "SummonerId", "Win", "PartnerParticipantId", "PartnerChampionId", "PartnerRole" });
 
                 b.ToTable("ChampionSynergyFacts");
+
+                b
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_analyze_scale_factor", 0.01)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_scale_factor", 0)
+                    .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_threshold", 25000)
+                    .HasAnnotation("Npgsql:StorageParameter:vacuum_max_eager_freeze_failure_rate", 0);
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionSynergySourceMatch", b =>
@@ -3243,6 +3481,12 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("SchemaVersion", "Patch", "PlatformRegion", "RankTier", "Role");
 
+                var index = b.HasIndex("SchemaVersion", "ChampionId", "Role", "Patch", "PlatformRegion", "RankTier", "RankProvenance")
+                    .HasDatabaseName("IX_ParticipantFacts_RollupVerification")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "Win", "GoldDiffAt15", "XpDiffAt15", "CsDiffAt15" });
+
                 b.ToTable("ParticipantFacts", "historical");
             });
 
@@ -3456,6 +3700,46 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.HasIndex("SummonerId", "QueueType", "ObservedAtUtc");
 
                 b.ToTable("RankObservations", "historical");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ProPlayrateChange", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("MatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Players")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("RemovedPatch")
+                    .HasColumnType("text");
+
+                b.Property<bool>("ResolveParticipants")
+                    .HasColumnType("boolean");
+
+                b.HasKey("Id");
+
+                b.ToTable("ProPlayrateChanges");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ProPlayratePlayer", b =>
+            {
+                b.Property<string>("Patch")
+                    .HasColumnType("text");
+
+                b.Property<string>("Puuid")
+                    .HasColumnType("text");
+
+                b.Property<string>("Counts")
+                    .HasColumnType("text");
+
+                b.HasKey("Patch", "Puuid");
+
+                b.ToTable("ProPlayratePlayers");
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ScopeMatchCountStat", b =>
@@ -3692,12 +3976,22 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("Puuid")
+                    .HasFilter("\"Puuid\" IS NOT NULL")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                 b.HasIndex("SummonerId");
 
                 b.HasIndex("MatchId", "ParticipantId");
 
                 b.HasIndex("MatchId", "SummonerId")
                     .IsUnique();
+
+                var index = b.HasIndex("ChampionId", "TeamPosition", "MatchId")
+                    .HasDatabaseName("IX_MatchParticipants_BuildMembership")
+                    .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "Id" });
 
                 b.HasIndex(new[] { "ChampionId" }, "IX_MatchParticipants_ChampionId_Covering");
 
@@ -4025,6 +4319,53 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                 b.ToTable("MatchTimelineFetchStates");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Match.TimelineDiscoveryCursor", b =>
+            {
+                b.Property<bool>("Fresh")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTime?>("LastDispatchAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime>("LastFetchedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("LastId")
+                    .HasColumnType("uuid");
+
+                b.Property<long>("LastMatchDate")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Scope")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Fresh");
+
+                b.ToTable("TimelineDiscoveryCursor");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Match.TimelineDiscoveryWork", b =>
+            {
+                b.Property<Guid>("MatchId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTime>("DueAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("Fresh")
+                    .HasColumnType("boolean");
+
+                b.Property<Guid?>("Token")
+                    .HasColumnType("uuid");
+
+                b.HasKey("MatchId");
+
+                b.HasIndex("Fresh", "DueAtUtc", "MatchId");
+
+                b.ToTable("TimelineDiscoveryWork");
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Static.ChampionVersion", b =>
@@ -4377,6 +4718,53 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.ToTable("UnitWinPercent");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.Service.MaintenanceWriteBudgetState", b =>
+            {
+                b.Property<int>("Id")
+                    .HasColumnType("integer");
+
+                b.Property<double>("ArchiveBytes")
+                    .HasColumnType("double precision");
+
+                b.Property<double>("ArchiveBytesPerRow")
+                    .HasColumnType("double precision");
+
+                b.Property<double>("JournalBytesPerRow")
+                    .HasColumnType("double precision");
+
+                b.Property<long>("PendingEstimate")
+                    .HasColumnType("bigint");
+
+                b.Property<bool>("PendingReserveOnly")
+                    .HasColumnType("boolean");
+
+                b.Property<long>("PendingWalPosition")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("PendingWorkload")
+                    .HasColumnType("text");
+
+                b.Property<double>("ReliefBytes")
+                    .HasColumnType("double precision");
+
+                b.Property<Guid>("Revision")
+                    .IsConcurrencyToken()
+                    .HasColumnType("uuid");
+
+                b.Property<double>("SharedBytes")
+                    .HasColumnType("double precision");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.ToTable("MaintenanceWriteBudgets", t =>
+                    {
+                        t.HasCheckConstraint("CK_MaintenanceWriteBudgets_Singleton", "\"Id\" = 1");
+                    });
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.Service.MatchArchiveChunk", b =>
             {
                 b.Property<Guid>("Id")
@@ -4698,6 +5086,24 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.Navigation("Snapshot");
             });
 
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildWork", b =>
+            {
+                b.HasOne("Transcendence.Data.Models.LoL.Analytics.ChampionBuildRefreshScope", null)
+                    .WithMany()
+                    .HasForeignKey("Patch", "ChampionId", "Role")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionBuildWorkPage", b =>
+            {
+                b.HasOne("Transcendence.Data.Models.LoL.Analytics.ChampionBuildWork", null)
+                    .WithMany()
+                    .HasForeignKey("WorkId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Analytics.ChampionMatchupPendingStat", b =>
             {
                 b.HasOne("Transcendence.Data.Models.LoL.Analytics.ChampionMatchupSnapshot", null)
@@ -4855,6 +5261,15 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("Match");
+            });
+
+        modelBuilder.Entity("Transcendence.Data.Models.LoL.Match.TimelineDiscoveryWork", b =>
+            {
+                b.HasOne("Transcendence.Data.Models.LoL.Match.Match", null)
+                    .WithMany()
+                    .HasForeignKey("MatchId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Static.ChampionVersion", b =>

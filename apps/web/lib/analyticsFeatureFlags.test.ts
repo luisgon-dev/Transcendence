@@ -24,22 +24,26 @@ describe("analyticsFeatureFlags", () => {
 
   it("treats only an explicit true as enabled", async () => {
     vi.stubEnv("TRN_FEATURE_BUILD_LAB", " TRUE ");
+    vi.stubEnv("TRN_SPLIT_PROFILE_READS", " FALSE ");
     vi.stubEnv("TRN_FEATURE_CHAMPION_RECOMMENDATIONS", "1");
     vi.stubEnv("TRN_FEATURE_BUILD_REFERENCE_LINKS", "");
 
     expect(await analyticsFeatureFlags()).toEqual({
+      splitProfileReads: false,
       buildLab: true,
       championRecommendations: false,
       buildReferenceLinks: false
     });
   });
 
-  it("keeps every surface off when nothing is configured", async () => {
+  it("uses split profile reads and keeps opt-in analytics surfaces off by default", async () => {
     vi.stubEnv("TRN_FEATURE_BUILD_LAB", undefined);
+    vi.stubEnv("TRN_SPLIT_PROFILE_READS", undefined);
     vi.stubEnv("TRN_FEATURE_CHAMPION_RECOMMENDATIONS", undefined);
     vi.stubEnv("TRN_FEATURE_BUILD_REFERENCE_LINKS", undefined);
 
     expect(await analyticsFeatureFlags()).toEqual({
+      splitProfileReads: true,
       buildLab: false,
       championRecommendations: false,
       buildReferenceLinks: false

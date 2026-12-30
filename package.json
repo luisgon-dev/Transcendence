@@ -5,22 +5,25 @@
   "pnpm": {
     "overrides": {
       "@next/eslint-plugin-next>fast-glob": "npm:tinyglobby@0.2.15",
+      "eslint>cross-spawn": "7.1.1",
       "esbuild@>=0.27.3 <0.28.1": "0.28.1",
       "brace-expansion@<1.1.21": "1.1.21",
       "brace-expansion@>=2.0.0 <2.1.7": "2.1.7",
       "undici@>=7.0.0 <7.30.2": "7.30.2",
       "fast-uri@>=3.0.0 <3.1.9": "3.1.9",
-      "@typescript-eslint/typescript-estree>minimatch": "11.0.9"
+      "@typescript-eslint/typescript-estree>minimatch": "11.0.31",
+      "minimatch@>=11.0.0 <11.0.31": "11.0.31"
     },
     "onlyBuiltDependencies": [
       "esbuild",
       "unrs-resolver"
     ],
     "patchedDependencies": {
-      "next@16.4.6": "apps/web/patches/next@16.4.6.patch"
+      "next@16.5.3": "apps/web/patches/next@16.5.3.patch"
     }
   },
   "scripts": {
+    "verify:champions": "python3 -I scripts/ops/check_champion_coverage.py",
     "backend:test": "dotnet test tests/Transcendence.Service.Core.Tests/Transcendence.Service.Core.Tests.csproj -v minimal && dotnet test tests/Transcendence.WebAPI.Tests/Transcendence.WebAPI.Tests.csproj -v minimal && dotnet test tests/Transcendence.IntegrationTests/Transcendence.IntegrationTests.csproj -v minimal",
     "dev:stack:up": "docker compose up --build -d",
     "dev:stack:down": "docker compose down",

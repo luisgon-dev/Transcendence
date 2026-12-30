@@ -310,6 +310,8 @@ pushgateway, and no credentials in the pipeline.
 
 The sweep writes `web_lab.prom` into a host directory that node-exporter mounts read-only as its
 textfile collector directory. Metrics arrive on node-exporter's existing scrape under `job="node"`.
+The timer starts between 01:40 and 02:00 host time, leaving the full 30-minute window before
+the 03:00 backup. The service uses best-effort I/O priority 7 so busy disks can still serve it.
 
 Why both this and the CI gate exist: the gate runs on seeded, fixed data, so a change in a number
 is attributable to a commit. This runs on production data, so it tells the truth about what users
@@ -383,6 +385,7 @@ priority can starve the probe's own executable/file reads on a saturated HDD and
 75-second service deadline even when the HTTP/database checks are individually bounded.
 
 ```bash
+install -D -m 0644 build-lab-capacity.sql /root/deploy/build-lab-capacity.sql
 install -D -m 0755 data-health-sweep.sh /root/deploy/data-health-sweep.sh
 install -D -m 0644 transcendence-data-health.service /etc/systemd/system/transcendence-data-health.service
 install -D -m 0644 transcendence-data-health.timer /etc/systemd/system/transcendence-data-health.timer

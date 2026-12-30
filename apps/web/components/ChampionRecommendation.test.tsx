@@ -54,6 +54,9 @@ function renderRecommendation(recommendation: ChampionRecommendationSummary, pag
   return render(
     <ChampionRecommendation
       recommendation={recommendation}
+      skillOrder={{ firstThree: "QEW", maxOrder: "Q>W>E", games: 32, winRate: 0.5, pickRate: 0.8 }}
+      observedItems={[6672]}
+      sampledGames={40}
       championId={103}
       role="MIDDLE"
       patch="26.14"
@@ -69,16 +72,24 @@ function renderRecommendation(recommendation: ChampionRecommendationSummary, pag
 }
 
 describe("ChampionRecommendation", () => {
+  it("keeps scoped items and skill orders visible if the optional recommendation is unavailable", () => {
+    renderRecommendation(summary({ available: false, summary: null }), "EMERALD_PLUS");
+    expect(screen.getByText(/Sample of 40 games/)).toBeTruthy();
+    expect(screen.getByAltText("Kraken Slayer")).toBeTruthy();
+    expect(screen.getByText("Max order")).toBeTruthy();
+  });
+
   it("shows each choice with its adjusted win rate, lift, pick rate and games", () => {
     renderRecommendation(summary());
 
     // The core build is the item path, read in order; its numbers are the first item's.
     expect(screen.getByText("Core build")).toBeTruthy();
     expect(screen.getByText("Kraken Slayer → Infinity Edge")).toBeTruthy();
-    expect(screen.getAllByText("51.7%")).toHaveLength(4);
-    expect(screen.getAllByText("+1.4 pp")).toHaveLength(4);
-    expect(screen.getAllByText("1,240 games")).toHaveLength(4);
-    expect(screen.getByText("Q › E › W")).toBeTruthy();
+    expect(screen.getAllByText("51.7%")).toHaveLength(3);
+    expect(screen.getAllByText("+1.4 pp")).toHaveLength(3);
+    expect(screen.getAllByText("1,240 games")).toHaveLength(3);
+    expect(screen.getByText("Levels 1–3").parentElement?.textContent).toContain("Q › E › W");
+    expect(screen.getByText("Max order").parentElement?.textContent).toContain("Q › W › E");
     // A rune page is named for its keystone, not a list of every rune on it.
     expect(screen.getByText("Press the Attack")).toBeTruthy();
     expect(screen.getByText("Flash + Heal")).toBeTruthy();
@@ -94,7 +105,7 @@ describe("ChampionRecommendation", () => {
     renderRecommendation(summary(), "GOLD");
 
     expect(screen.getByText("All tracked ranks")).toBeTruthy();
-    expect(screen.getByText(/The Gold filter applies to the champion stats above/)).toBeTruthy();
+    expect(screen.getByText(/The Gold filter applies to the champion stats and skills/)).toBeTruthy();
   });
 
   it("says nothing about rank when the page is not filtered", () => {

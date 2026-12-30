@@ -75,6 +75,7 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     public DbSet<BackgroundOperation> BackgroundOperations { get; set; }
     public DbSet<BackgroundOperationRequest> BackgroundOperationRequests { get; set; }
     public DbSet<MatchArchiveChunk> MatchArchiveChunks { get; set; }
+    public DbSet<MaintenanceWriteBudgetState> MaintenanceWriteBudgets { get; set; }
     public DbSet<MatchArchiveEntry> MatchArchiveEntries { get; set; }
     public DbSet<ApiClientKey> ApiClientKeys { get; set; }
     public DbSet<UserAccount> UserAccounts { get; set; }
@@ -87,11 +88,18 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
     public DbSet<AdminAuditEvent> AdminAuditEvents { get; set; }
     public DbSet<LiveGameSnapshot> LiveGameSnapshots { get; set; }
 
-    public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        CaptureProjectionChanges();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        CaptureProjectionChanges();
         try
         {
-            return await base.SaveChangesAsync(cancellationToken);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
         catch (DbUpdateConcurrencyException exception)
         {
@@ -100,11 +108,19 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
             // One bounded retry: a second collision is allowed to fail fast and be retried by the
             // surrounding job. Only LastActiveAtUtc is mergeable; profile fields never silently win.
-            return await base.SaveChangesAsync(cancellationToken);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
     }
 
-    private static async Task<bool> TryMergeMonotonicSummonerActivityAsync(
+    private void CaptureProjectionChanges()
+    {
+        if (Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return;
+        var changed = ChangeTracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList();
+        ProPlayrateChanges.Capture(changed, Set<ProPlayrateChange>());
+        RankedRefreshChanges.Capture(changed, Set<RankedRefreshChange>());
+    }
+
+    private async Task<bool> TryMergeMonotonicSummonerActivityAsync(
         DbUpdateConcurrencyException exception,
         CancellationToken cancellationToken)
     {
@@ -114,36 +130,29 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
         if (exception.InnerException != null || exception.Entries.Count == 0)
             return false;
 
-        const string activityProperty = nameof(Summoner.LastActiveAtUtc);
-        foreach (var entry in exception.Entries)
+        // Npgsql can report only the first stale player in a match batch. Reconcile the
+        // other activity-only updates in one read before spending our single retry.
+        var updates = ChangeTracker.Entries<Summoner>()
+            .Where(e => e.State == EntityState.Modified && e.Property(s => s.LastActiveAtUtc).IsModified &&
+                        e.Properties.Count(p => p.IsModified) == 1)
+            .ToDictionary(e => e.Entity.Id);
+        if (exception.Entries.Any(e => e.Entity is not Summoner player || !updates.ContainsKey(player.Id)))
+            return false;
+
+        var ids = updates.Keys.ToArray();
+        var current = await Summoners.AsNoTracking().Where(s => ids.Contains(s.Id)).ToListAsync(cancellationToken);
+        if (current.Count != updates.Count)
+            return false;
+
+        foreach (var player in current)
         {
-            if (entry.Entity is not Summoner || entry.State != EntityState.Modified)
-                return false;
-
-            var modifiedProperties = entry.Properties
-                .Where(property => property.IsModified)
-                .Select(property => property.Metadata.Name)
-                .ToList();
-            if (modifiedProperties.Count != 1 || modifiedProperties[0] != activityProperty)
-                return false;
-        }
-
-        foreach (var entry in exception.Entries)
-        {
-            var databaseValues = await entry.GetDatabaseValuesAsync(cancellationToken);
-            if (databaseValues == null)
-                return false;
-
-            var proposedActivity = entry.CurrentValues.GetValue<DateTime?>(activityProperty);
-            var databaseActivity = databaseValues.GetValue<DateTime?>(activityProperty);
-            var shouldAdvance = proposedActivity.HasValue
-                                && (!databaseActivity.HasValue || proposedActivity.Value > databaseActivity.Value);
-            var mergedActivity = shouldAdvance ? proposedActivity : databaseActivity;
-
-            entry.OriginalValues.SetValues(databaseValues);
-            entry.CurrentValues.SetValues(databaseValues);
-            entry.CurrentValues[activityProperty] = mergedActivity;
-            entry.Property(activityProperty).IsModified = shouldAdvance;
+            var entry = updates[player.Id];
+            var proposed = entry.Entity.LastActiveAtUtc;
+            var advance = proposed.HasValue && (!player.LastActiveAtUtc.HasValue || proposed > player.LastActiveAtUtc);
+            entry.OriginalValues.SetValues(player);
+            entry.CurrentValues.SetValues(player);
+            if (advance) entry.Entity.LastActiveAtUtc = proposed;
+            entry.Property(s => s.LastActiveAtUtc).IsModified = advance;
         }
 
         return true;
@@ -151,12 +160,44 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<ProPlayrateChange>().ToTable("ProPlayrateChanges").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshChange>().ToTable("RankedRefreshChanges").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshCursor>().ToTable("RankedRefreshCursors").HasKey(x => x.Id);
+        modelBuilder.Entity<RankedRefreshCandidate>(entity =>
+        {
+            entity.ToTable("RankedRefreshCandidates");
+            entity.HasKey(x => x.SummonerId);
+            entity.HasIndex(x => new { x.PlatformRegion, x.Tier, x.Active, x.UpdatedAt, x.SummonerId })
+                .HasDatabaseName("IX_RankedRefresh_RegionTierDue");
+            entity.HasIndex(x => new { x.Tier, x.Active, x.UpdatedAt, x.SummonerId })
+                .HasDatabaseName("IX_RankedRefresh_TierDue");
+        });
+        modelBuilder.Entity<ProPlayratePlayer>().ToTable("ProPlayratePlayers").HasKey(x => new { x.Patch, x.Puuid });
+        modelBuilder.Entity<MatchParticipant>().HasIndex(p => p.Puuid)
+            .HasFilter("\"Puuid\" IS NOT NULL")
+            .HasAnnotation("Npgsql:CreatedConcurrently", true);
         CoachingModelConfiguration.ConfigureCoaching(modelBuilder);
         HistoricalAnalyticsModelConfiguration.ConfigureHistoricalAnalytics(modelBuilder);
         modelBuilder.ConfigureBuildLabThroughput();
+        modelBuilder.Entity<TimelineDiscoveryCursor>(entity =>
+        {
+            entity.HasKey(x => x.Fresh);
+            entity.Property(x => x.Fresh).ValueGeneratedNever();
+        });
+        modelBuilder.Entity<TimelineDiscoveryWork>(entity =>
+        {
+            entity.HasKey(x => x.MatchId);
+            entity.HasOne<Match>().WithMany().HasForeignKey(x => x.MatchId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.Fresh, x.DueAtUtc, x.MatchId });
+        });
         modelBuilder.ConfigureMatchupThroughput();
         modelBuilder.ConfigureDraft();
 
+        modelBuilder.Entity<MaintenanceWriteBudgetState>(entity =>
+        {
+            entity.ToTable("MaintenanceWriteBudgets", table => table.HasCheckConstraint("CK_MaintenanceWriteBudgets_Singleton", "\"Id\" = 1"));
+            entity.Property(x => x.Id).ValueGeneratedNever();
+        });
         modelBuilder.Entity<MatchArchiveChunk>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -281,6 +322,18 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             .HasDatabaseName("IX_Summoners_SearchNamePattern")
             .HasFilter("\"GameNameNormalized\" IS NOT NULL AND \"TagLineNormalized\" IS NOT NULL");
 
+        // Sort broad prefixes without visiting the player heap for every candidate.
+        modelBuilder.Entity<Summoner>()
+            .HasIndex(s => new { s.PlatformRegion, s.GameNameNormalized, s.Id })
+            .HasDatabaseName("IX_Summoners_SearchCandidates")
+            .HasFilter("\"GameNameNormalized\" IS NOT NULL AND \"TagLineNormalized\" IS NOT NULL AND \"GameName\" IS NOT NULL AND \"TagLine\" IS NOT NULL")
+            .HasAnnotation("Npgsql:IndexOperators", new string?[] { null, "text_pattern_ops", null })
+            .HasAnnotation("Npgsql:IndexInclude", new[]
+            {
+                nameof(Summoner.GameName), nameof(Summoner.TagLine), nameof(Summoner.TagLineNormalized), nameof(Summoner.ProfileIconId)
+            })
+            .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
         // The Riot ID lookup's fallbacks for legacy rows written before the normalized keys existed
         // (~235K of 4.75M on 2026-09-27). Without these, every lookup that missed the normalized path
         // -- any summoner not stored yet -- walked the region's (PlatformRegion, UpdatedAt) index
@@ -361,6 +414,11 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             // raw-SQL migration. Replaces the plain non-covering (ChampionId, TeamPosition) index.
             entity.HasIndex(p => new { p.ChampionId, p.TeamPosition },
                 "IX_MatchParticipants_ChampionId_TeamPosition_Covering");
+            // Build checkpoints need the participant UUID, not the in-game slot in the matchup index.
+            entity.HasIndex(p => new { p.ChampionId, p.TeamPosition, p.MatchId })
+                .HasDatabaseName("IX_MatchParticipants_BuildMembership")
+                .HasAnnotation("Npgsql:IndexInclude", new[] { nameof(MatchParticipant.Id) })
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
             // Covering index for the lane-pairs self-join of the matchup query (the opponent lookup):
             // seek by MatchId and read TeamPosition/TeamId/ChampionId/ParticipantId from the leaf so the
             // self-join is index-only (prod EXPLAIN: the single biggest cost, ~+72k of heap fetches).
@@ -960,6 +1018,16 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             entity.Property(x => x.Role).HasMaxLength(32);
             entity.HasIndex(x => new { x.MatchId, x.ChampionParticipantId }).IsUnique();
             entity.HasIndex(x => new { x.Patch, x.ChampionId, x.UpdatedAtUtc });
+            entity.HasIndex(x => new { x.Patch, x.ChampionId, x.UpdatedAtUtc, x.Id })
+                .HasDatabaseName("IX_ChampionMatchupFacts_Aggregation")
+                .HasAnnotation("Npgsql:IndexInclude", new[]
+                {
+                    nameof(ChampionMatchupFact.SummonerId), nameof(ChampionMatchupFact.Role),
+                    nameof(ChampionMatchupFact.OpponentChampionId), nameof(ChampionMatchupFact.Win),
+                    nameof(ChampionMatchupFact.HasTimeline), nameof(ChampionMatchupFact.GoldDiffAt15),
+                    nameof(ChampionMatchupFact.XpDiffAt15), nameof(ChampionMatchupFact.TimelineDerivedAtUtc)
+                })
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
             entity.HasIndex(x => new { x.Patch, x.SummonerId });
         });
 
@@ -997,6 +1065,17 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<ChampionBuildRefreshScope>().HasKey(x => new { x.Patch, x.ChampionId, x.Role });
+        modelBuilder.Entity<ChampionBuildWork>(entity =>
+        {
+            entity.HasIndex(w => new { w.Patch, w.ChampionId, w.Role }).IsUnique();
+            entity.HasOne<ChampionBuildRefreshScope>().WithMany().HasForeignKey(w => new { w.Patch, w.ChampionId, w.Role });
+        });
+        modelBuilder.Entity<ChampionBuildWorkPage>(entity =>
+        {
+            entity.HasKey(p => new { p.WorkId, p.Bucket, p.Number });
+            entity.HasOne<ChampionBuildWork>().WithMany().HasForeignKey(p => p.WorkId);
+        });
         modelBuilder.Entity<ChampionBuildSnapshot>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -1150,5 +1229,13 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             entity.Property(x => x.Patch).HasMaxLength(32);
             entity.HasIndex(x => x.Patch);
         });
+
+        // Keep new pages eligible for index-only reads without revisiting already visible pages on every pass.
+        foreach (var fact in new[] { typeof(ChampionMatchupFact), typeof(ChampionSynergyFact) })
+            modelBuilder.Entity(fact)
+                .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_threshold", 25000)
+                .HasAnnotation("Npgsql:StorageParameter:autovacuum_vacuum_insert_scale_factor", 0)
+                .HasAnnotation("Npgsql:StorageParameter:vacuum_max_eager_freeze_failure_rate", 0)
+                .HasAnnotation("Npgsql:StorageParameter:autovacuum_analyze_scale_factor", 0.01);
     }
 }

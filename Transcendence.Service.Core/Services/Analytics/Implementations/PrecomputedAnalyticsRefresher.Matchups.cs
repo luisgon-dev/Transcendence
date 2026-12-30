@@ -72,9 +72,15 @@ public partial class PrecomputedAnalyticsRefresher
 
             if (!snapshot.RankSnapshotComplete)
             {
+                // The patch lock excludes fact writers. Recheck on resume so clean pages can use just (Patch, SummonerId).
+                bool? needsCutoff = null;
                 for (var batch = 0; batch < Math.Clamp(_precomputedOptions.MatchupMaxRankBatchesPerRun, 1, 200); batch++)
                 {
-                    if (await Slice("matchup-rank", token => EnsureRankSnapshotSliceAsync(snapshot, token))) break;
+                    if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                        throw new StorageMaintenanceDeferredException("matchup-rank-pressure");
+                    needsCutoff ??= !IsMatchupPostgres || await Slice("matchup-metadata", token =>
+                        _context.ChampionMatchupFacts.AnyAsync(f => f.Patch == patch && f.UpdatedAtUtc > snapshot.SourceCutoffUtc, token));
+                    if (await Slice("matchup-rank", token => EnsureRankSnapshotSliceAsync(snapshot, token, needsCutoff.Value))) break;
                 }
                 if (!snapshot.RankSnapshotComplete) throw new StorageMaintenanceDeferredException("matchup-rank-budget");
             }
@@ -115,6 +121,8 @@ public partial class PrecomputedAnalyticsRefresher
             {
                 for (var step = 0; step < maxChampionBatches && processed.Count < championIds.Count; step++)
                 {
+                    if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                        throw new StorageMaintenanceDeferredException("matchup-champion-pressure");
                     if (snapshot.PendingChampionId is { } champion)
                     {
                         if (await Slice("matchup-champion-page", token => AggregateMatchupChampionPageAsync(snapshot, champion, token)))
@@ -431,6 +439,14 @@ public partial class PrecomputedAnalyticsRefresher
     private async Task<int> MaterializeSourcePointsAsync(string patch, List<MatchupSourcePoint> points, CancellationToken ct)
     {
         if (points.Count == 0) return 0;
+        var batchSize = Math.Clamp(_precomputedOptions.MatchupSourceMatchBatchSize, 1, 100);
+        if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Backfill, ct))
+        {
+            if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct))
+                throw new StorageMaintenanceDeferredException("matchup-source-pressure");
+            batchSize = Math.Min(batchSize, 25);
+        }
+
         var ids = points.Where(point => point.MatchDate != long.MinValue).Select(point => point.MatchId).ToArray();
         var ledgers = await _context.ChampionMatchupSourceMatches.AsNoTracking().Where(row => ids.Contains(row.MatchId))
             .ToDictionaryAsync(row => row.MatchId, ct);
@@ -449,7 +465,6 @@ public partial class PrecomputedAnalyticsRefresher
 
         var candidates = new List<Guid>();
         var consumed = points.Count;
-        var batchSize = Math.Clamp(_precomputedOptions.MatchupSourceMatchBatchSize, 1, 100);
         for (var i = 0; i < points.Count; i++)
         {
             var point = points[i];
@@ -532,9 +547,10 @@ public partial class PrecomputedAnalyticsRefresher
                     (opponent.MatchId, opponent.ParticipantId),
                     out var opponentTimeline);
                 var hasTimeline = hasChampionTimeline && hasOpponentTimeline;
+                // Keep new facts and aggregates clustered in their large primary-key indexes.
                 facts.Add(new ChampionMatchupFact
                 {
-                    Id = Guid.NewGuid(),
+                    Id = Guid.CreateVersion7(),
                     MatchId = champion.MatchId,
                     ChampionParticipantId = champion.ParticipantId,
                     SummonerId = champion.SummonerId,
@@ -618,36 +634,22 @@ public partial class PrecomputedAnalyticsRefresher
         while (!await EnsureRankSnapshotSliceAsync(snapshot, ct)) ct.ThrowIfCancellationRequested();
     }
 
-    private async Task<bool> EnsureRankSnapshotSliceAsync(ChampionMatchupSnapshot snapshot, CancellationToken ct)
+    private async Task<bool> EnsureRankSnapshotSliceAsync(ChampionMatchupSnapshot snapshot, CancellationToken ct, bool needsCutoff = true)
     {
         var checkpoint = await _context.ChampionMatchupSnapshots.AsNoTracking().Where(row => row.Id == snapshot.Id)
             .Select(row => new { row.LastRankSummonerId, row.RankSnapshotComplete }).SingleAsync(ct);
         if (checkpoint.RankSnapshotComplete) { snapshot.RankSnapshotComplete = true; return true; }
         var size = Math.Clamp(_precomputedOptions.MatchupRankBatchSize, 1, 2000);
-        List<Guid> ids;
-        if (IsMatchupPostgres && checkpoint.LastRankSummonerId is { } last)
-            ids = await _context.Database.SqlQuery<Guid>($"""
-                SELECT DISTINCT f."SummonerId" AS "Value" FROM "ChampionMatchupFacts" f
-                WHERE f."Patch" = {snapshot.Patch} AND f."UpdatedAtUtc" <= {snapshot.SourceCutoffUtc}
-                    AND f."SummonerId" > {last}
-                ORDER BY f."SummonerId" LIMIT {size}
-                """).ToListAsync(ct);
-        else
-        {
-            var query = _context.ChampionMatchupFacts.AsNoTracking().Where(fact => fact.Patch == snapshot.Patch &&
-                fact.UpdatedAtUtc <= snapshot.SourceCutoffUtc);
-            if (checkpoint.LastRankSummonerId is { } id) query = query.Where(fact => fact.SummonerId.CompareTo(id) > 0);
-            ids = await query.Select(fact => fact.SummonerId).Distinct().OrderBy(id => id).Take(size).ToListAsync(ct);
-        }
+        var query = _context.ChampionMatchupFacts.AsNoTracking().Where(fact => fact.Patch == snapshot.Patch);
+        if (needsCutoff) query = query.Where(fact => fact.UpdatedAtUtc <= snapshot.SourceCutoffUtc);
+        if (checkpoint.LastRankSummonerId is { } last) query = query.Where(fact => fact.SummonerId > last);
+        var ids = await query.Select(fact => fact.SummonerId).Distinct().OrderBy(id => id).Take(size).ToListAsync(ct);
         var complete = ids.Count < size;
-        var existing = (await _context.ChampionMatchupRankSnapshots.AsNoTracking().Where(row => row.SnapshotId == snapshot.Id && ids.Contains(row.SummonerId))
-            .Select(row => row.SummonerId).ToListAsync(ct)).ToHashSet();
-        var missing = ids.Where(id => !existing.Contains(id)).ToArray();
         await ExecuteInTransactionIfNeededAsync(async () =>
         {
-            if (missing.Length > 0) await InsertMatchupRanksAsync(snapshot.Id, missing, ct);
             if (ids.Count > 0)
             {
+                await InsertMatchupRanksAsync(snapshot.Id, ids.ToArray(), ct);
                 var lastId = ids[^1];
                 await _context.ChampionMatchupSnapshots.Where(row => row.Id == snapshot.Id &&
                         (row.LastRankSummonerId == null || row.LastRankSummonerId.Value.CompareTo(lastId) < 0))
@@ -664,6 +666,20 @@ public partial class PrecomputedAnalyticsRefresher
 
     private async Task InsertMatchupRanksAsync(Guid snapshotId, Guid[] summonerBatch, CancellationToken ct)
     {
+        if (IsMatchupPostgres)
+        {
+            // The unique solo rank lookup and the frozen-page insert share one database statement.
+            await _context.Database.ExecuteSqlAsync($"""
+                INSERT INTO "ChampionMatchupRankSnapshots" ("SnapshotId", "SummonerId", "RankTier")
+                SELECT {snapshotId}, p.id, COALESCE(r."Tier", {RankTierCatalog.Unranked})
+                FROM unnest({summonerBatch}) AS p(id)
+                LEFT JOIN "Ranks" r ON r."SummonerId" = p.id AND r."QueueType" = {RankedSoloQueueType}
+                ORDER BY p.id
+                ON CONFLICT ("SnapshotId", "SummonerId") DO NOTHING
+                """, ct);
+            return;
+        }
+
         var ranks = await _context.Ranks.AsNoTracking().Where(rank => rank.QueueType == RankedSoloQueueType &&
                 summonerBatch.Contains(rank.SummonerId)).Select(rank => new { rank.SummonerId, rank.Tier })
             .ToDictionaryAsync(rank => rank.SummonerId, rank => rank.Tier, ct);
@@ -729,7 +745,12 @@ public partial class PrecomputedAnalyticsRefresher
             query = IsMatchupPostgres
                 ? query.Where(row => EF.Functions.GreaterThan(ValueTuple.Create(row.UpdatedAtUtc, row.Id), ValueTuple.Create(date, id)))
                 : query.Where(row => row.UpdatedAtUtc > date || (row.UpdatedAtUtc == date && row.Id.CompareTo(id) > 0));
-        var facts = await query.OrderBy(row => row.UpdatedAtUtc).ThenBy(row => row.Id).Take(pageSize).ToListAsync(ct);
+        var facts = await query.OrderBy(row => row.UpdatedAtUtc).ThenBy(row => row.Id).Take(pageSize)
+            .Select(row => new
+            {
+                row.UpdatedAtUtc, row.Id, row.SummonerId, row.Role, row.OpponentChampionId, row.Win,
+                row.HasTimeline, row.GoldDiffAt15, row.XpDiffAt15, row.TimelineDerivedAtUtc
+            }).ToListAsync(ct);
         var summonerIds = facts.Select(row => row.SummonerId).Distinct().ToArray();
         var ranks = await _context.ChampionMatchupRankSnapshots.AsNoTracking()
             .Where(row => row.SnapshotId == snapshot.Id && summonerIds.Contains(row.SummonerId))
@@ -771,7 +792,7 @@ public partial class PrecomputedAnalyticsRefresher
                 var computedAt = DateTime.UtcNow;
                 _context.ChampionMatchupStats.AddRange(rows.Values.Select(row => new ChampionMatchupStat
                 {
-                    Id = Guid.NewGuid(), SnapshotId = snapshot.Id, Patch = snapshot.Patch, ChampionId = row.ChampionId,
+                    Id = Guid.CreateVersion7(), SnapshotId = snapshot.Id, Patch = snapshot.Patch, ChampionId = row.ChampionId,
                     RankTier = row.RankTier, Role = row.Role, OpponentChampionId = row.OpponentChampionId,
                     Games = row.Games, Wins = row.Wins, TimelineGames = row.TimelineGames,
                     SumGoldDiffAt15 = row.SumGoldDiffAt15, SumXpDiffAt15 = row.SumXpDiffAt15,
@@ -847,7 +868,7 @@ public partial class PrecomputedAnalyticsRefresher
             var computedAt = DateTime.UtcNow;
             var rows = grouped.Select(group => new ChampionMatchupStat
             {
-                Id = Guid.NewGuid(),
+                Id = Guid.CreateVersion7(),
                 SnapshotId = snapshot.Id,
                 Patch = snapshot.Patch,
                 RankTier = group.RankTier,
@@ -986,6 +1007,7 @@ public partial class PrecomputedAnalyticsRefresher
 
     private async Task CleanupMatchupSnapshotsAsync(string patch, Guid activeSnapshotId, CancellationToken ct)
     {
+        if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Incremental, ct)) return;
         var legacy = _context.ChampionMatchupStats.Where(row => row.Patch == patch && row.SnapshotId == null);
         await legacy.Where(row => legacy.OrderBy(candidate => candidate.Id).Select(candidate => candidate.Id).Take(10_000).Contains(row.Id))
             .ExecuteDeleteAsync(ct);
@@ -1001,11 +1023,30 @@ public partial class PrecomputedAnalyticsRefresher
             .Select(row => (Guid?)row.Id).FirstOrDefaultAsync(ct);
         if (obsoleteId is not { } id) return;
         var rows = _context.ChampionMatchupStats.Where(row => row.SnapshotId == id);
-        await rows.Where(row => rows.OrderBy(candidate => candidate.Id).Select(candidate => candidate.Id).Take(10_000).Contains(row.Id))
-            .ExecuteDeleteAsync(ct);
         var ranks = _context.ChampionMatchupRankSnapshots.Where(row => row.SnapshotId == id);
-        await ranks.Where(row => ranks.OrderBy(candidate => candidate.SummonerId).Select(candidate => candidate.SummonerId)
-            .Take(20_000).Contains(row.SummonerId)).ExecuteDeleteAsync(ct);
+        if (IsMatchupPostgres)
+        {
+            // Follow each snapshot index so finding the next page need not scan unrelated generations.
+            await _context.Database.ExecuteSqlAsync($"""
+                DELETE FROM "ChampionMatchupStats" WHERE "SnapshotId" = {id} AND ctid = ANY(ARRAY(
+                    SELECT ctid FROM "ChampionMatchupStats" WHERE "SnapshotId" = {id}
+                    ORDER BY "Patch", "ChampionId", "Role" LIMIT 10000
+                ))
+                """, ct);
+            await _context.Database.ExecuteSqlAsync($"""
+                DELETE FROM "ChampionMatchupRankSnapshots" WHERE "SnapshotId" = {id} AND ctid = ANY(ARRAY(
+                    SELECT ctid FROM "ChampionMatchupRankSnapshots" WHERE "SnapshotId" = {id}
+                    ORDER BY "SummonerId" LIMIT 20000
+                ))
+                """, ct);
+        }
+        else
+        {
+            await rows.Where(row => rows.OrderBy(candidate => candidate.Id).Select(candidate => candidate.Id).Take(10_000).Contains(row.Id))
+                .ExecuteDeleteAsync(ct);
+            await ranks.Where(row => ranks.OrderBy(candidate => candidate.SummonerId).Select(candidate => candidate.SummonerId)
+                .Take(20_000).Contains(row.SummonerId)).ExecuteDeleteAsync(ct);
+        }
         if (!await rows.AnyAsync(ct) && !await ranks.AnyAsync(ct))
             await _context.ChampionMatchupSnapshots.Where(row => row.Id == id && !row.IsActive && row.Status != ChampionMatchupSnapshotStatus.Building)
                 .ExecuteDeleteAsync(ct);

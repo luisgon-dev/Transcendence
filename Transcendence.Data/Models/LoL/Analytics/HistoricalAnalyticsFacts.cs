@@ -187,6 +187,11 @@ public sealed class HistoricalAnalyticsModelConfiguration
             entity.Property(x => x.PlatformRegion).HasMaxLength(8);
             entity.Property(x => x.RankTier).HasMaxLength(16);
             entity.HasIndex(x => new { x.SchemaVersion, x.ChampionId, x.Role, x.Patch });
+            // Reconciliation reads one exact rollup without fetching every region's fact rows.
+            entity.HasIndex(x => new { x.SchemaVersion, x.ChampionId, x.Role, x.Patch, x.PlatformRegion, x.RankTier, x.RankProvenance })
+                .HasDatabaseName("IX_ParticipantFacts_RollupVerification")
+                .HasAnnotation("Npgsql:IndexInclude", new[] { "Win", "GoldDiffAt15", "XpDiffAt15", "CsDiffAt15" })
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
             entity.HasIndex(x => new { x.SchemaVersion, x.Patch, x.PlatformRegion, x.RankTier, x.Role });
         });
         modelBuilder.Entity<HistoricalMatchManifest>(entity =>

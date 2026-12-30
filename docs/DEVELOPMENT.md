@@ -14,11 +14,11 @@ This repo contains a .NET 11 backend (API + background worker) and a Next.js web
 
 ## Prerequisites
 
-- .NET SDK 11.0.100 (see `global.json`; stable patches within this SDK feature band are allowed)
+- .NET SDK 11.0.101 (see `global.json`; stable patches within this SDK feature band are allowed)
 - Docker Desktop (recommended) or local:
   - PostgreSQL 18 (Compose pins the Docker Official PostgreSQL 18.7 Alpine image by OCI index, retaining `/var/lib/postgresql/18/docker`)
   - Redis 8 (Compose uses `redis:8-alpine`, retaining append-only data and Data Protection keys)
-- Node.js 26 (`.nvmrc`; matches the `node:26-bookworm-slim` web image and CI)
+- Node.js 26.15.1 (`.nvmrc`; matches the `node:26.15.1-bookworm-slim` web image and CI)
 - pnpm (repo pins `pnpm@10.22.0` in root `package.json`)
 
 ## Quick Start (Recommended)
@@ -224,6 +224,8 @@ Automatic migrations on startup (`Database:AutoMigrate`):
 Large, continuously written tables cannot tolerate a blocking index build. Configure each new hot-table index in the EF model with `.HasAnnotation("Npgsql:CreatedConcurrently", true)`, then generate the migration using the EF CLI. Do not hand-edit migration files or insert rows into `__EFMigrationsHistory` to bypass migration execution.
 
 Generate the upgrade SQL with `dotnet ef migrations script <FromMigration> <ToMigration> --project Transcendence.Service --startup-project Transcendence.Service`. Verify that the provider emits `CREATE INDEX CONCURRENTLY` outside an explicit transaction. The migration-safety lint recognizes the provider annotation on the specific generated index operation; it still rejects ordinary blocking indexes and SQL-defaulted columns on hot tables. The signed release migration phase applies the generated operations, with a 30-minute command timeout. Never pre-build the same index while the migration is running.
+
+The `CoverChampionBuildMembership` migration creates `IX_MatchParticipants_BuildMembership` concurrently. Check free space for a new participant index and its temporary sort files before deployment. The existing matchup index supplies the in-game slot. Build membership needs the participant UUID as well.
 
 Monitor active index builds and verify validity after migration completes:
 
@@ -504,6 +506,19 @@ Do not collapse them.
 | **Gate** | `performance` CI job | seeded, hermetic stack | a change in the number means a change in the code, so it is attributable to a commit |
 | **Trend** | `transcendence-web-perf.timer` on prod | the live deployment | what users actually get; moves with data growth as well as code |
 
+### Live champion coverage
+
+Run `pnpm verify:champions --patch 16.24` with the current patch number, or omit `--patch` to
+discover it. The Champion coverage workflow also runs Tuesdays at 16:17 UTC and on manual dispatch.
+It reads the public homepage, LoL landing page and tier list, follows each distinct champion URL,
+and checks the role-free default profile for every tier entry. It checks the active patch, Solo/Duo
+global Emerald+ scope, grade, win rates, trend, items, skill orders, matchups and rendered setup.
+It also checks for starting items and verifies that observed Health Potions and their quantities render.
+The check spaces requests and reports affected URLs together. Use `--web` for another web origin
+and `--api` for its corresponding analytics base ending in `/api/lol/analytics`.
+Fixture tests run in CI without production access. The live check waits until after the early
+patch window and runs independently of PR and deployment checks.
+
 ### The gate
 
 One CI job (`performance`) stands up Postgres, Redis, migrations, `seed-leaderboard.sql` and the
@@ -538,7 +553,7 @@ Budgets are in `scripts/perf/web-budgets.json`. Keys are ceilings on the median 
 
 ### The trend
 
-`transcendence-web-perf.timer` runs the same runner nightly on the prod box against
+`transcendence-web-perf.timer` runs the same runner between 01:40 and 02:00 host time against
 `https://transcend.kronic.one`, and writes Prometheus exposition to a textfile that node-exporter
 serves. **CI never writes to Prometheus** — no receiver, no pushgateway, no exposed port, no
 credentials in CI. See `scripts/ops/README.md` for the runbook.
@@ -655,8 +670,12 @@ Host-level concurrency is configurable without rebuilding:
 
 Tune worker pools against observed database/Riot capacity rather than host CPU alone. Production
 Compose separately caps WebAPI connections at 20 and worker connections at 35, leaving 45 connections
-of a 100-connection PostgreSQL server for migrations, exporters, and operations. The same Compose file
-sets CPU/memory/PID guardrails for web (2 CPU/1 GiB), API (4 CPU/2 GiB), and worker (8 CPU/6 GiB).
+of a 100-connection PostgreSQL server for migrations, exporters, and operations.
+
+The main and release-edge Compose files do not impose per-container CPU, memory, or task caps.
+Production services share the enclosing host allocation. ClickHouse uses its default server-wide
+resource detection; query, connection, and job budgets still govern individual workloads.
+Staging, performance tests, and recovery jobs retain their separate resource budgets.
 
 Production defaults in `Transcendence.Service/appsettings.json` are coverage-first for LoL:
 - `stable` keeps adaptive refresh (self-paced, ramp-aware), champion analytics ingestion, summoner maintenance, high-elo profile refresh, pro-roster discovery, and low-frequency timeline backfill enabled.
@@ -768,7 +787,12 @@ Environment variables Compose supplies:
 | Variable | Consumed by |
 | --- | --- |
 | `BUILD_LAB_ENABLED` | `Analytics__BuildLab__Enabled` on the **worker** (the refresh, timeline extras + the effective timeline schema version) *and* the **WebAPI** (serving — without it the API answers "not enabled" even while the worker counts) — one switch |
+| `BUILD_LAB_CAPACITY_AWARE_SCHEDULING` | Worker switch for the five-minute fresh lane, multi-champion capacity relief and early compaction priority. Defaults to `true`. Set to `false` to use the prior discovery and single-shard relief policy. |
+| `RANKED_REFRESH_INDEX_ENABLED` | Enables indexed high-elo selection for ingestion and maintenance, per-tier coverage sampling and keyset reconciliation. Set to `false` for canonical reads. The dispatcher continues draining committed source changes while disabled. |
+| `MAINTENANCE_WRITE_BUDGET_ENABLED` | Enables shared PostgreSQL WAL accounting for journal compaction and verified archive pruning on the worker. Defaults to `true`. |
+| `MAINTENANCE_WRITE_WINDOW_MIB`, `MAINTENANCE_WRITE_WINDOW_SECONDS` | The worker replenishes 64 MiB of maintenance credit per 60 seconds by default. An expensive individual batch can spend into the next window. |
 | `BUILD_LAB_RETRY_ON_PRESSURE` | Set to `false` on the worker to suppress new and pending pressure retries. Regular refreshes keep their normal schedule. |
+| `TRN_SPLIT_PROFILE_READS` | Web profile reads default to `true`. Set `false` and recreate the web container to serve full summoner and champion profile responses, including their embedded sections. |
 | `TRN_FEATURE_BUILD_LAB`, `TRN_FEATURE_CHAMPION_RECOMMENDATIONS`, `TRN_FEATURE_BUILD_REFERENCE_LINKS` | web; independently expose each consumer surface once the active patch has been counted |
 
 Compose also supplies `BUILD_LAB_MATCH_BATCH_SIZE`, `BUILD_LAB_MAX_MATCHES_PER_RUN`,
@@ -837,17 +861,19 @@ Champion analytics surfaces have independent recurring-job ownership. Heavy aggr
 one-worker `analytics-batch` pool; response warming has a separate one-worker `analytics-warm` pool:
 
 - `refresh-precomputed-analytics` publishes only the tabular core
-  (`Jobs:Schedule:RefreshPrecomputedAnalyticsCron`, default `30 * * * *`).
+  (`Jobs:Schedule:RefreshPrecomputedAnalyticsCron`, default `37 * * * *`). This staggers it
+  between the quarter-hour archive runs that can take the exclusive storage lock.
   A committed active-patch transition also queues the first tabular rollup.
 - `refresh-champion-matchups` advances the incremental/resumable matchup generation
-  (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `*/5 * * * *`).
+  (`Jobs:Schedule:RefreshChampionMatchupsCron`, default `* * * * *`). The one-minute schedule
+  resumes unfinished work on the existing batch worker. Overlapping ticks coalesce. A completed
+  generation stays active for at least 45 minutes before the next refresh starts.
   It uses the concurrently built `IX_Matches_MatchupDiscovery` for all successful Solo/Duo games,
   including remakes. During migration adoption, monitor `pg_stat_progress_create_index` and verify
   `pg_index.indisready` and `pg_index.indisvalid` for this index. The concurrent build still consumes
   I/O and WAL on the retained match table; measure source-page throughput and foreground latency
   after it finishes rather than treating DDL pressure as a steady-state analytics regression.
-- `refresh-champion-build-snapshots` atomically replaces serialized champion build responses
-  (`Jobs:Schedule:RefreshChampionBuildSnapshotsCron`, default `10 */6 * * *`).
+- `refresh-champion-build-snapshots` advances due scopes each minute on its existing Hangfire schedule. Each champion and role publishes all-region ALL and EMERALD_PLUS responses in one transaction. Successful scopes become due again after six hours. A failed scope retains its prior responses and moves behind older work.
 - `refresh-build-resource-analytics` retains its independent schedule on `analytics-batch`.
 - `refresh-pro-analytics` retains its independent schedule on `analytics-warm`.
 - `refresh-requested-champion-sections` runs on `analytics-warm` every minute by default.
@@ -855,7 +881,8 @@ one-worker `analytics-batch` pool; response warming has a separate one-worker `a
   Configure `Jobs:Schedule:EnableRefreshRequestedChampionSections` consistently on the API and worker
   so admission and processing agree. The worker processes up to four exact-scope sections per run,
   with a maximum of 96 outstanding requests and 256 retained responses per section. Active scopes
-  can request refresh after two hours. Historical scopes can request an initial result while their
+  can request refresh after two hours unless the matching snapshot already has an enabled scheduled
+  publisher. Historical scopes can request an initial result while their
   source is retained. Results are retained for up to 60 days within the row limit.
   A scoped request can return unavailable when its input exceeds the worker's 5,000-participant
   build limit or 20,000-pair matchup limit. Any previously published result stays readable.
@@ -869,7 +896,10 @@ generation, and champion batches commit independently. An interrupted generation
 persisted rank/champion progress; a timed-out multi-champion batch recursively splits. Only a complete
 Ready generation is visible to reads.
 
-- `Analytics:Precompute:MatchupSourceMatchBatchSize` (default `250`, clamped to 10–2,000)
+- `Analytics:Precompute:MatchupMaxRunSeconds` (default `90`, clamped to 5–1,800)
+- `Analytics:Precompute:MatchupMaxRankBatchesPerRun` (default `80`, each page defaults to 1,000 summoners)
+- `Analytics:Precompute:MatchupMaxChampionBatchesPerRun` (default `48`, each step handles one champion or a recovery page on the worker)
+- `Analytics:Precompute:MatchupSourceMatchBatchSize` (default `250`, clamped to 1–100, at most 25 under soft pressure)
 - `Analytics:Precompute:MatchupChampionBatchSize` (default `8`, clamped to 1–100)
 - `Analytics:Precompute:CommandTimeoutSeconds` (default `45`, clamped to 15–600)
 - `Analytics:Precompute:MaxGenerationResumeAttempts` (default `3`, clamped to 1–20)
@@ -1081,6 +1111,8 @@ Operational monitoring baseline:
 
 Timeline ingestion persists ranked @15 snapshots and fetch status for matchup depth analytics.
 
+The existing timeline feeder shares its queue budget between newly fetched matches and a historical sweep. Each pass reads up to four source pages per lane under normal load and one per lane under soft analytics pressure. Hard pressure and an exclusive storage-maintenance lease defer discovery until a later recurrence. Page size is `BackfillBatchSize`, capped at 1,500 rows. The feeder advances past fully captured pages. `BackfillReattemptCooldownMinutes` applies to missing anchors, schema upgrades and coaching capture, including matches that entered the queue without a fetch-state row. `BackfillQueueSoftCap` and `BackfillQueueHardCap` limit new dispatches. A patch, target schema, anchor or coaching version change restarts both scans.
+
 ### Rune Selection Integrity Backfill
 
 `Jobs:Schedule` now supports:
@@ -1188,8 +1220,9 @@ chunks get priority, and pruning waits for their source ledger.
 
 Profile warming runs every five minutes, with `Jobs:WarmDefaultChampionProfiles:MaxChampionsPerRun=20`,
 `MaxRunSeconds=120`, `MaxConcurrency=1`, and oldest successful coverage first. Successful coverage
-survives worker restarts. Candidate eligibility retains its hourly cadence through a one-hour cached
-roster; a short tick does not rescan raw participants. Target complete default-profile coverage within two hours; verify coverage
+survives worker restarts. A one-hour cached roster sums published ranked solo role totals by champion.
+Only patches with complete synergy facts can warm under soft pressure. Hard pressure stops each
+new batch. Target complete default-profile coverage within two hours. Verify coverage
 and age rather than assuming every champion warmed. Synergy snapshots refresh at six hours; target
 age under eight hours. Regional leaderboard snapshots refresh up to eight scopes every five minutes;
 target age under thirty minutes. Both retain the previous successful snapshot on refresh failure;
@@ -1259,8 +1292,10 @@ If a change affects any of the following, update docs in the same PR:
   Unknown/missing/divergent Git objects hold API rollout. The migration-only
   worker remains the sole schema writer.
 - `Operations:Retention` supports `CompletedDays=7`, `ExpiredTokenDays=1`,
-  `BatchSize=500` and `IntervalMinutes=60` (environment keys use `__`). Cleanup
-  preserves active work, parents with children and unexpired token replay hashes.
+  `BatchSize=500` and `IntervalMinutes=1` (environment keys use `__`). Each pass
+  runs under the shared maintenance gate. Cleanup preserves active work, parents with
+  children and unexpired token replay hashes. It also checks one bounded page of older
+  live snapshots, retaining each player’s latest observation on each platform.
   Recovery ciphertext is scrubbed after ten seconds when visited by cleanup.
   Terminal operation responses include `expiresAtUtc`; after cleanup the owned
   endpoint returns 404. See `docs/DATA-SLOS.md` for metrics and operating targets.
@@ -1298,9 +1333,13 @@ once listeners are ready, with cancel/reopen coverage.
 ## .NET 11 runtime and tooling
 
 All backend and test projects target `net11.0`, and API/worker containers use pinned
-.NET 11 images. CI selects SDK 11.0.100 from `global.json`; prerelease and future
+.NET 11 images. CI selects SDK 11.0.101 from `global.json`; prerelease and future
 major SDKs are excluded. Hosting, authentication, Data Protection, and Extensions
 packages use 11.0.0.
+The API and worker base images run .NET 11.0.1. The shared backend project pins
+Microsoft.Bcl.Cryptography 11.0.1 to override the affected IdentityModel dependency
+for CVE-2026-128145. Remove the explicit reference once IdentityModel resolves a
+patched version without it.
 
 EF Core, `dotnet-ef`, the Npgsql driver and provider, and the SQLite/InMemory test
 providers are paired at stable 11.0.0. Upgrade these together to keep the runtime,
@@ -1339,6 +1378,13 @@ For encrypted NAS recovery of application credentials, opt in with
 `TRN_BACKUP_APP_ENV_FILE=/root/transcendence/.env` in the private backup configuration.
 The file must have no group/other permissions and is included in each encrypted database snapshot;
 keep the restic password separately. The backup CI fixture verifies byte-for-byte recovery.
+
+Native backups keep a copy of each verified PostgreSQL tools image in the backup
+state directory under `source-images/`. The offline CI fixture also exercises
+Docker image eviction and reloads the matching tools from this directory.
+On a busy disk, use the signed backup and performance report units with
+best-effort I/O priority 7. Size the incremental transfer limit and timeout
+for the changed data since the last verified backup. See `docs/DEPLOYMENT.md`.
 
 `TRUSTED_PROXY_NETWORK_1` defaults to loopback and can name the TLS proxy's exact
 private CIDR when it is outside the application Docker network.
@@ -1421,3 +1467,41 @@ The one-shot command publishes one bounded pass from an already migrated Postgre
 `BUILD_LAB_USE_JOURNAL` defaults to true in Compose. Once the worker commits the first journal batch, the database records activation. The reader always includes published and pending counts. `compact-build-lab-journal` runs on the Build Lab queue each minute. The writer yields if a champion has 50,000 pending cells or 128 batches. Compaction and counting share the existing pressure controls.
 
 `HISTORICAL_COLUMNAR_ENABLED` controls worker-side Parquet conversion and reads. The managed job `refresh-historical-columnar` converts verified source chunks. The default DuckDB budget uses one thread, 256 MiB memory and 1 GiB temporary disk. The worker keeps derived files under `_historical-columnar/v1` on the archive volume. Originals retain their existing manifest, digest and retention rules.
+
+
+### Production-derived Build Lab replay
+
+The backend suite copies the versioned patch 16.23 aggregate fixture into the integration-test output. Use `dotnet test tests/Transcendence.IntegrationTests --filter Category=LiveReplay` with Docker running. The 425 rows were sampled from published champion 103 and 81 cells on December 2, 2026 UTC. They contain public gameplay aggregate dimensions and counts. The pressure replay uses production host full-I/O observations of 63.90%, 45.24% and 10.99% to cover hard, soft and normal conditions. The source-parity test also accepts an explicit `TRANSCENDENCE_BUILDLAB_LIVE_REPLAY_CSV` path. Missing input fails the test.
+
+### Verify public analytics against live data
+
+Run the bounded six-feature check for a published patch against the normal API. It checks tier ranks and low-sample filtering, pro cohort sizes and ordering, observed draft roles, historical rank provenance, build-stage scopes, and the coaching dashboard and captured timeline for the selected public profile.
+
+```sh
+python3 scripts/ops/release_analytics_checks.py --api https://api.kronic.one/api/lol --patch 16.23
+```
+
+For candidate/reference parity, point both instances at identical isolated source data and add `--reference-api http://127.0.0.1:8081/api/lol`. The command returns a nonzero exit code for different evidence or a failed invariant. Each feature reports its observation count and a digest. The CLI accepts `--profile REGION NAME TAG` and `--champion ID`. The independent seeded release probe checks expected counts, wins, cohort overlap, draft partners, build actions, tier ranks and coaching frame times.
+
+## Pro play-rate and champion-build rollout
+
+Set `PRO_PLAYRATE_PROJECTION_ENABLED=true` for the API and worker after migration. For the bounded ClickHouse canary, set `CHAMPION_BUILD_PARTITION_ID=98`, `CHAMPION_BUILD_PARTITION_ROLE=MIDDLE` and `CHAMPION_BUILD_PARTITION_MAX_ROWS=2500` on the worker. The defaults use canonical reads. The two switches are independent. A snapshot with more eligible rows than the configured limit uses canonical computation for that generation.
+
+Use the worker's normal migrate-only command to build `IX_MatchParticipants_Puuid` concurrently. The tables and index have separate EF migrations. The index migration receives a two-hour database command budget. Inspect `pg_stat_progress_create_index` for progress. If a build is interrupted, rerunning migrate-only detects an unrecorded index on the participant table, removes it concurrently and retries the index migration. The previously committed tables and their data survive. If the index becomes invalid after the migration is recorded, repair it with `REINDEX INDEX CONCURRENTLY public."IX_MatchParticipants_Puuid"` and confirm `pg_index.indisvalid` before promotion.
+
+The minutely historical publication job drains the transactional pro change inbox. Keep its schedule active while match writers are running. Bootstrap prepares up to 16 players per pass under normal pressure. Pressure, ingestion and maintenance windows affect the elapsed time. Compare deltas in PostgreSQL shared blocks, hits and WAL during both bootstrap and normal publication. Include source capture, inbox acknowledgement and player recomputation. Use `transcendence_pro_playrate_publications_total` grouped by `source` to count completed publications. Compare ClickHouse replacement and merge I/O separately.
+
+Switching the projection flag off or the champion ID back to zero restores canonical reads while retaining checkpoints. Before reactivating after a **binary rollback** to a writer that predates transactional change capture, pause projection reads and clear the cached counts with `UPDATE "ProPlayratePlayers" SET "Counts"=NULL WHERE "Counts" IS NOT NULL`. The worker then rebuilds from canonical participants. Champion build publication checks the actual canonical content hash at every scheduled refresh and replaces any stale generation.
+
+The data-platform integration test replays anonymized patch 16.23 production records from seven tracked accounts and 48 Shen middle games against PostgreSQL 18 and the pinned ClickHouse release. It covers roster and regional changes, the legacy ranked queue representation, early surrender eligibility, a corrected win, item replacement, overlapping membership, partition loss and an interrupted online index migration.
+
+The pro projection admits one indexed player rebuild per pass under soft pressure and defers rebuilding under hard pressure. It rebuilds up to 16 players per pass when the backfill gate admits normal work. All admissions share the storage maintenance lease.
+
+The build worker admits up to eight scopes per invocation (`Analytics:Precompute:BuildPairsPerRun`). It accepts new scopes for 45 seconds and aims to refresh published pairs every 360 minutes. Above 2,500 games, `BuildLargePairMaxSeconds` allows up to 600 seconds for the current pair. `BuildCheckpointPagesPerRun` allows up to 16 new pages per scope under normal pressure. Soft pressure admits one scope and one new page. After capturing a page for a small pair, the worker yields when 30 seconds or the configured run budget has elapsed. New pages hold up to 128 participants. The worker reads older 256-member pages in two queries and verifies the original page hash. Durable inputs survive interruption. To replay the largest measured cohort size, set `BUILD_VOLUME_REPLAY_ROWS=68172` and run the `CapturedRankedCohortMatchesBothStoresAcrossCorrections` integration test. The test expands anonymized production templates to that size.
+
+
+With Build Lab enabled, the signed Compose stack uses `BUILD_LAB_CAPTURE_MATCH_FACTS` and `BUILD_LAB_SERVE_MATCH_FACTS` (both default to true).
+A configured ClickHouse publisher and reader are required for fact publication and serving. Set the serving switch to false for a shadow run.
+`CHAMPION_BUILD_RETAIN_INPUTS` controls reuse of verified champion input pages. Run the PostgreSQL and ClickHouse replay with
+`dotnet test tests/Transcendence.IntegrationTests --filter FullyQualifiedName~MatchFacts_Replay`.
+`BUILD_LAB_FACT_REPLAY_REPETITIONS` can repeat the captured workload up to 16 times for an isolated WAL comparison.

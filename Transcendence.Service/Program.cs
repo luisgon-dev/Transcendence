@@ -7,6 +7,8 @@ using Microsoft.Extensions.Configuration.Json;
 using Transcendence.Data;
 using Transcendence.Data.Extensions;
 using Transcendence.Service.Core.Services.Analytics.Models;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Cache;
 using Transcendence.Service.Core.Services.Database;
@@ -188,8 +190,7 @@ builder.Services.AddHybridCache(options =>
     // instead of being silently dropped, which re-runs DB-bound compute on every cold read.
     options.MaximumPayloadBytes = 8 * 1024 * 1024; // 8 MiB
 });
-// Cache fills run on the caller's DbContext, so they must not be abandoned by a cancelled caller.
-builder.Services.FillCacheEntriesToCompletion();
+builder.Services.FillCacheEntriesToCompletion(cancelFactories: true);
 
 builder.Services.Configure<WorkerJobScheduleOptions>(builder.Configuration.GetSection("Jobs:Schedule"));
 builder.Services.Configure<AnalyticsPressureOptions>(builder.Configuration.GetSection("Analytics:Pressure"));
@@ -305,12 +306,9 @@ builder.Services.AddTranscendenceLeagueRiot(builder.Configuration);
 // add data repositories
 builder.Services.AddProjectSyndraRepositories();
 
+builder.Services.AddHostedService<BuildLabFactWorker>();
 var host = builder.Build();
 
-// The Build Lab refresh job is the only consumer of BuildLabTelemetry, so nothing would construct the
-// lazily-resolved singleton before its first run and its series would be missing rather than zero.
-// Resolving it here creates the meter at startup, so a feature-off worker reports a defined 0.
-//
 // The MeterProvider is resolved FIRST. It is otherwise built when the host starts, after this line, and
 // a counter's seeding Add(0) made before any listener exists is simply dropped: on prod the gauges
 // (read by callback, later) exported and both counters were missing, so the error alert's increase()
@@ -344,6 +342,22 @@ if (builder.Configuration.GetValue("Analytics:ClickHouse:PublishOnce", false))
     using var scope = host.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<Transcendence.Service.Core.Services.Analytics.Historical.HistoricalResearchPublisher>()
         .RunAsync(CancellationToken.None);
+    var patch = builder.Configuration["Analytics:Compute:PublishOncePatch"];
+    if (!string.IsNullOrWhiteSpace(patch))
+    {
+        if (builder.Configuration.GetValue("Analytics:BuildLab:VerifyFactsOnce", false))
+        {
+            var pipeline = scope.ServiceProvider.GetRequiredService<BuildLabFactPipeline>();
+            if (await pipeline.CaptureAsync(true, CancellationToken.None) != 3 ||
+                await pipeline.PublishAsync(true, CancellationToken.None) != 3 ||
+                !await pipeline.VerifySampleAsync(patch, CancellationToken.None))
+                throw new InvalidOperationException("Staged Build Lab match decisions failed publication verification.");
+        }
+        await scope.ServiceProvider.GetRequiredService<ProPlayrateProjection>().RefreshAsync(CancellationToken.None);
+        var snapshots = scope.ServiceProvider.GetRequiredService<IPrecomputedAnalyticsRefresher>();
+        await snapshots.RefreshBuildsAsync(patch, CancellationToken.None);
+        await snapshots.RefreshProSurfacesAsync(patch, CancellationToken.None);
+    }
     return;
 }
 

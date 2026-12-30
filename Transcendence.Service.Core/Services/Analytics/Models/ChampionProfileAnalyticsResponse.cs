@@ -20,3 +20,7 @@ public record ChampionProfileAnalyticsResponse(
     ChampionSectionState MatchupsState = ChampionSectionState.Unavailable,
     DateTime? MatchupsComputedAtUtc = null
 );
+
+public sealed record ChampionProfileOptionalSections(
+    ChampionSynergiesResponse? Synergies,
+    ChampionRecommendationSummary? Recommendation);

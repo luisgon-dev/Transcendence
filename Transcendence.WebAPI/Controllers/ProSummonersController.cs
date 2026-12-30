@@ -149,6 +149,7 @@ public class ProSummonersController(
             "Accepted. Poll the owned durable refresh operation.")]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> Refresh([FromRoute] Guid id, CancellationToken ct = default)
     {
         var entity = await trackedProSummonerService.GetByIdAsync(id, ct);

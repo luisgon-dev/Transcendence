@@ -6,6 +6,7 @@ using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.Service;
 using Transcendence.Data.Repositories.Interfaces;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
@@ -26,7 +27,8 @@ public class SummonerMaintenanceJob(
     IOptions<SummonerMaintenanceJobOptions> options,
     IOptions<ChampionAnalyticsIngestionJobOptions> analyticsOptions,
     IOptions<MultiRegionIngestionOptions> multiRegionOptions,
-    ILogger<SummonerMaintenanceJob> logger)
+    ILogger<SummonerMaintenanceJob> logger,
+    IAnalyticsPressureGate? pressure = null)
 {
     private static readonly TimeSpan QueueFailureLockReleaseTimeout = TimeSpan.FromSeconds(5);
     private const string ProducerKeyBase = nameof(SummonerMaintenanceJob);
@@ -47,6 +49,7 @@ public class SummonerMaintenanceJob(
 
     [Queue(HangfireQueues.RefreshLow)]
     [DisableConcurrentExecution(timeoutInSeconds: 10 * 60)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public async Task ExecuteAsync(CancellationToken ct = default)
     {
         // Self-pacing: one fast heartbeat cron fires this dispatcher; the pacing slot decides whether
@@ -598,40 +601,11 @@ public class SummonerMaintenanceJob(
 
         if (options.PrioritizeRankedHighEloSummoners && highEloTiers.Count > 0)
         {
-            var highEloQuery =
-                from s in db.Summoners.AsNoTracking()
-                join r in db.Ranks.AsNoTracking().Where(r => r.QueueType == "RANKED_SOLO_5x5")
-                    on s.Id equals r.SummonerId
-                where s.GameName != null
-                      && s.TagLine != null
-                      && s.PlatformRegion != null
-                      && s.UpdatedAt <= staleCutoffUtc
-                      && highEloTiers.Contains((r.Tier ?? string.Empty).ToUpper())
-                select new
-                {
-                    s.PlatformRegion,
-                    s.GameName,
-                    s.TagLine,
-                    s.UpdatedAt,
-                    RankTier = r.Tier
-                };
-
-            if (region != null)
-                highEloQuery = highEloQuery.Where(x => x.PlatformRegion == region);
-
-            var highEloCandidates = await highEloQuery
-                .OrderBy(x => x.UpdatedAt)
-                .Take(maxCandidates)
-                .ToListAsync(ct);
+            var highEloCandidates = await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
+                staleCutoffUtc, maxCandidates, ct, analyticsOptions.Value.RankedRefreshIndexEnabled, pressure);
 
             combined.AddRange(highEloCandidates.Select(x => new CandidateSummoner(
-                x.PlatformRegion!,
-                x.GameName!,
-                x.TagLine!,
-                x.UpdatedAt,
-                IsFavorite: false,
-                IsTrackedHighValue: false,
-                x.RankTier)));
+                x.PlatformRegion, x.GameName, x.TagLine, x.UpdatedAt, IsFavorite: false, IsTrackedHighValue: false, x.Tier)));
         }
 
         var trackedSummonerQuery = db.Summoners

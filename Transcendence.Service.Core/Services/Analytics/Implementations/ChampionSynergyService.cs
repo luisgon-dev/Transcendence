@@ -131,8 +131,7 @@ public sealed class ChampionSynergyService(
         string patch,
         CancellationToken ct)
     {
-        if (await context.AnalyticsResponseSnapshots.AsNoTracking().AnyAsync(row =>
-                row.Feature == ChampionSynergyFactMaterializer.CoverageFeature && row.ScopeKey == "global" && row.Patch == patch, ct))
+        if (await ChampionSynergyFactMaterializer.HasCoverageAsync(context, patch, ct))
             return await ComputeFromFactsAsync(championId, role, rankScope, region, queueFamily, patch, ct);
 
         var focalQuery = context.MatchParticipants
@@ -206,19 +205,21 @@ public sealed class ChampionSynergyService(
             var ranks = context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily);
             query = query.Where(fact => ranks.Any(rank => rank.SummonerId == fact.SummonerId && tiers.Contains(rank.Tier)));
         }
-        var baseline = await query.Where(fact => fact.PartnerParticipantId == 0).GroupBy(_ => 1)
-            .Select(group => new BaselineRow { Games = group.Count(), Wins = group.Count(fact => fact.Win) })
-            .FirstOrDefaultAsync(ct);
-        if (baseline == null || baseline.Games == 0)
-            return Empty(championId, role, rankScope.CacheToken, region, patch, queueFamily);
-        var pairs = await query.Where(fact => fact.PartnerParticipantId != 0)
-            .GroupBy(fact => new { fact.PartnerChampionId, fact.PartnerRole })
+        // Read the baseline and partners from the same rank snapshot in one index scan.
+        var pairs = await query
+            .GroupBy(fact => new { Baseline = fact.PartnerParticipantId == 0, fact.PartnerChampionId, fact.PartnerRole })
             .Select(group => new PairAggregateRow
             {
+                Baseline = group.Key.Baseline,
                 PartnerChampionId = group.Key.PartnerChampionId, PartnerRole = group.Key.PartnerRole,
                 Games = group.Count(), Wins = group.Count(fact => fact.Win)
             }).ToListAsync(ct);
-        return BuildResponse(championId, role, rankScope.CacheToken, region, queueFamily, patch, baseline, pairs);
+        var baseline = pairs.Find(row => row.Baseline);
+        if (baseline == null)
+            return Empty(championId, role, rankScope.CacheToken, region, patch, queueFamily);
+        pairs.Remove(baseline);
+        return BuildResponse(championId, role, rankScope.CacheToken, region, queueFamily, patch,
+            new BaselineRow { Games = baseline.Games, Wins = baseline.Wins }, pairs);
     }
 
     private static ChampionSynergiesResponse BuildResponse(
@@ -293,6 +294,7 @@ public sealed class ChampionSynergyService(
 
     private sealed class PairAggregateRow
     {
+        public bool Baseline { get; init; }
         public int PartnerChampionId { get; init; }
         public string PartnerRole { get; init; } = string.Empty;
         public int Games { get; init; }

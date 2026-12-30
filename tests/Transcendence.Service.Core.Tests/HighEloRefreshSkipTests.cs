@@ -43,10 +43,16 @@ public class HighEloRefreshSkipTests
             ["new"] = new("new", "MASTER", "I", 90, 40, 38)
         };
 
+        for (var i = 0; i < 250; i++)
+            ladder.Add($"new{i}", ladder["new"] with { Puuid = $"new{i}" });
+        Add(db, "next-page", Now.AddHours(-2), solo: ("CHALLENGER", "I", 1200, 300, 250));
+        ladder.Add("next-page", ladder["unchanged"] with { Puuid = "next-page" });
+        await db.SaveChangesAsync();
+
         var skipped = await AddOrUpdateHighEloProfiles.FindUnchangedSinceLastRefreshAsync(
             db, ladder, Now, CancellationToken.None);
 
-        skipped.Should().BeEquivalentTo(["unchanged"],
+        skipped.Should().BeEquivalentTo(["unchanged", "next-page"],
             "a game changes the entry, an unknown or day-old profile is always re-fetched");
     }
 

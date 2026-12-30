@@ -66,6 +66,13 @@ export async function refreshAccessToken(
   }
 }
 
+// Server component renders cannot persist a rotated refresh token.
+export async function getRenderAccessToken(): Promise<AccessTokenResult> {
+  const { accessToken, refreshToken } = await getAuthCookies();
+  if (accessToken) return { ok: true, accessToken };
+  return { ok: false, reason: refreshToken ? "unavailable" : "unauthenticated" };
+}
+
 export async function getAccessTokenOrRefresh(
   options?: { requestId?: string }
 ): Promise<AccessTokenResult> {

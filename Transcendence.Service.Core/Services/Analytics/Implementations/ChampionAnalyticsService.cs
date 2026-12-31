@@ -23,8 +23,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     // v2: ordered, timing-aware sectioned builds (Build Analysis Overhaul). Bumped so stale
     // pre-overhaul payloads are not served from cache.
     private const string BuildsCacheKeyPrefix = "analytics:builds:v2:";
-    private const string ProBuildsCacheKeyPrefix = "analytics:probuilds:v2:";
-    private const string ProPlayrateCacheKeyPrefix = "analytics:proplayrate:";
+    private const string ProBuildsCacheKeyPrefix = "analytics:probuilds:v3:";
+    private const string ProPlayrateCacheKeyPrefix = "analytics:proplayrate:v2:";
     private const string ProRosterCacheKeyPrefix = "analytics:proroster:";
     private const string MatchupsCacheKeyPrefix = "analytics:matchups:v3:";
     private const string AnalyticsCacheTag = "analytics";
@@ -576,10 +576,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
             AnalyticsCacheOptions,
             tags,
             cancellationToken: ct);
-        var sampleSize = Math.Max(
-            response.CommonBuilds.Sum(x => Math.Max(0, x.Games)),
-            response.RecentProMatches.Count);
-        return response with { Sample = BuildSampleMetadata(sampleSize, patchContext) };
+        return response with { Sample = BuildSampleMetadata(response.ObservedGames, patchContext) };
     }
 
     public async Task<ProChampionPlayrateResponse> GetProChampionPlayrateAsync(

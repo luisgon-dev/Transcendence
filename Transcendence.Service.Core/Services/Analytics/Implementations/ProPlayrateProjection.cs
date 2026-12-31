@@ -13,9 +13,10 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
     IAnalyticsPressureGate? pressure = null, IStorageMaintenanceSliceGate? gate = null)
 {
     private const int PlayerPage = 16;
-    internal sealed record PlayerCount(int ChampionId, string? Role, int Games, int Wins);
+    internal sealed record PlayerCount(string Platform, int ChampionId, string? Role, int Games, int Wins);
+    private sealed record PlatformCounts(PlayerCount[] Games);
     internal sealed record Player(string Puuid, string Platform, bool Pro, bool HighElo, IReadOnlyList<PlayerCount> Counts);
-    private sealed record PlayerSnapshot(string Puuid, string PlatformRegion, bool IsPro, bool IsHighEloOtp, string? Counts);
+    private sealed record PlayerSnapshot(string Puuid, string? Counts);
 
     public async Task RefreshAsync(CancellationToken ct)
     {
@@ -70,20 +71,22 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
             """, ct);
         var keys = await db.Database.SqlQuery<string>($"""
             SELECT p."Puuid" AS "Value" FROM "ProPlayratePlayers" p
-            WHERE p."Patch"={patch} AND p."Counts" IS NULL AND EXISTS (
+            WHERE p."Patch"={patch} AND (p."Counts" IS NULL OR left(p."Counts",1)='[') AND EXISTS (
                 SELECT 1 FROM "TrackedProSummoners" r WHERE r."Puuid"=p."Puuid" AND r."IsActive" AND (r."IsPro" OR r."IsHighEloOtp"))
             ORDER BY age(p.xmin) DESC,p."Puuid" LIMIT {pageSize}
             """).ToArrayAsync(ct);
         if (keys.Length > 0)
         {
-            var counts = await db.MatchParticipants.AsNoTracking().OnPatch(patch).FromSuccessfulMatches().InRankedSoloQueue()
-                .Where(p => p.Puuid != null && keys.Contains(p.Puuid))
-                .GroupBy(p => new { p.Puuid, p.ChampionId, p.TeamPosition })
-                .Select(g => new { g.Key.Puuid, g.Key.ChampionId, g.Key.TeamPosition, Games = g.Count(), Wins = g.Count(p => p.Win) })
+            var counts = await db.MatchParticipants.AsNoTracking().OnPatch(patch).FromCompletedRankedSoloGames()
+                .Where(p => p.Puuid != null && keys.Contains(p.Puuid) && p.ChampionId > 0 && p.Match.PlatformRegion != null)
+                .GroupBy(p => new { p.Puuid, p.Match.PlatformRegion, p.ChampionId, p.TeamPosition })
+                .Select(g => new { g.Key.Puuid, g.Key.PlatformRegion, g.Key.ChampionId, g.Key.TeamPosition, Games = g.Count(), Wins = g.Count(p => p.Win) })
                 .ToListAsync(ct);
             var byPlayer = counts.ToLookup(p => p.Puuid);
-            var payloads = keys.Select(key => JsonSerializer.Serialize(byPlayer[key].Select(p => new PlayerCount(
-                p.ChampionId, p.TeamPosition, p.Games, p.Wins)).OrderBy(p => p.ChampionId).ThenBy(p => p.Role, StringComparer.Ordinal))).ToArray();
+            var payloads = keys.Select(key => JsonSerializer.Serialize(new PlatformCounts(
+                byPlayer[key].Select(p => new PlayerCount(p.PlatformRegion!, p.ChampionId, p.TeamPosition, p.Games, p.Wins))
+                    .OrderBy(p => p.Platform, StringComparer.Ordinal).ThenBy(p => p.ChampionId)
+                    .ThenBy(p => p.Role, StringComparer.Ordinal).ToArray()))).ToArray();
             await db.Database.ExecuteSqlAsync($"""
                 UPDATE "ProPlayratePlayers" p SET "Counts"=v.counts FROM unnest({keys}::text[],{payloads}::text[]) AS v(puuid,counts)
                 WHERE p."Patch"={patch} AND p."Puuid"=v.puuid
@@ -95,9 +98,9 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
     internal async Task<List<Player>?> ReadAsync(string patch, CancellationToken ct)
     {
         if (!configuration.Value.UseProPlayrateProjection || db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return null;
-        var members = await db.Database.SqlQuery<PlayerSnapshot>($"""
+        var evidence = db.Database.SqlQuery<PlayerSnapshot>($"""
             WITH roster AS MATERIALIZED (
-                SELECT "Puuid","PlatformRegion","IsPro","IsHighEloOtp" FROM "TrackedProSummoners"
+                SELECT DISTINCT "Puuid" FROM "TrackedProSummoners"
                 WHERE "IsActive" AND ("IsPro" OR "IsHighEloOtp") AND trim("Puuid")<>''
             ), page AS MATERIALIZED (SELECT * FROM "ProPlayrateChanges" ORDER BY "Id" LIMIT 2049),
             dirty AS (
@@ -106,14 +109,20 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
                     JOIN roster r ON r."Puuid"=mp."Puuid" WHERE page."ResolveParticipants"
                 UNION ALL SELECT 1 WHERE (SELECT count(*) FROM page)>2048
             )
-            SELECT r."Puuid",r."PlatformRegion",r."IsPro",r."IsHighEloOtp",
+            SELECT r."Puuid",
                    CASE WHEN NOT EXISTS (SELECT 1 FROM dirty) THEN p."Counts" END AS "Counts"
             FROM roster r LEFT JOIN "ProPlayratePlayers" p ON p."Patch"={patch} AND p."Puuid"=r."Puuid"
-            """).ToListAsync(ct);
-        members.RemoveAll(m => string.IsNullOrWhiteSpace(m.Puuid));
-        if (members.Any(m => m.Counts == null)) return null;
-        return members.Select(m => new Player(m.Puuid, m.PlatformRegion, m.IsPro, m.IsHighEloOtp,
-            JsonSerializer.Deserialize<PlayerCount[]>(m.Counts!)!)).ToList();
+            """);
+        var members = await (
+            from member in ProRosterSource.Members(db, patch, "ALL", "all")
+            join counts in evidence on member.Puuid equals counts.Puuid
+            select new { member.Puuid, member.Platform, member.Pro, member.HighElo, counts.Counts }
+        ).ToListAsync(ct);
+        // Old array payloads have no platform evidence. Return to the canonical query
+        // until each eligible player's bounded refresh has written the new envelope.
+        if (members.Any(m => m.Counts == null || !m.Counts.StartsWith('{'))) return null;
+        return members.Select(m => new Player(m.Puuid, m.Platform, m.Pro, m.HighElo,
+            JsonSerializer.Deserialize<PlatformCounts>(m.Counts!)!.Games.Where(c => c.Platform == m.Platform).ToArray())).ToList();
     }
 
     internal static ProChampionPlayrateResponse Aggregate(IEnumerable<Player> roster, string? region, string scope, string patch)
@@ -123,7 +132,7 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
         scope = ChampionProComputeService.NormalizeProScope(scope);
         var counts = roster.Where(p => (normalized == "ALL" || platforms.Contains(p.Platform.ToUpperInvariant())) &&
                 (scope == "all" || (scope == "pro" ? p.Pro : p.HighElo)))
-            .DistinctBy(p => p.Puuid, StringComparer.Ordinal)
+            .DistinctBy(p => (p.Puuid, p.Platform))
             .SelectMany(p => p.Counts.Select(c => new { p.Puuid, Count = c }))
             .GroupBy(p => p.Count.ChampionId)
             .Select(g =>

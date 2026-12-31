@@ -298,6 +298,7 @@ public class ChampionAnalyticsComputeServiceTests
             PlatformRegion = "NA1",
             IsPro = false,
             IsHighEloOtp = true,
+            OtpSampleSize = 50, OtpGames = 30, OtpChampionId = 266, OtpEvaluatedAtUtc = DateTime.UtcNow,
             IsActive = true
         });
 
@@ -367,6 +368,7 @@ public class ChampionAnalyticsComputeServiceTests
             PlatformRegion = "NA1",
             IsPro = false,
             IsHighEloOtp = true,
+            OtpSampleSize = 50, OtpGames = 30, OtpChampionId = 266, OtpEvaluatedAtUtc = DateTime.UtcNow,
             IsActive = true
         });
 
@@ -563,6 +565,7 @@ public class ChampionAnalyticsComputeServiceTests
             QueueFamily = "RANKED_SOLO_DUO",
             QueueType = "420",
             Status = FetchStatus.Success,
+            EndOfGameResult = "GameComplete",
             PlatformRegion = summoner.PlatformRegion,
             FetchedAt = DateTime.UtcNow
         };

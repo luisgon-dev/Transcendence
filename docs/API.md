@@ -507,13 +507,16 @@ Additional analytics fields:
 - `scope`: `pro` (reviewed professional accounts, `IsPro`), `highelo` (verified Master+ one-tricks, `IsHighEloOtp`), or `all` (either). Defaults to `pro`.
 - `patch`
 
-The cross-role aggregate (no resolvable lane) bounds its participant scan to the most-recent `Analytics:Compute:ProBuildMaxParticipantRows` rows (default 1500) so the wide `role=ALL` + `scope=all` + `region=ALL` pool cannot command-timeout.
+Both pro-build and pro-champion counts use completed Ranked Solo/Duo matches on the tracked account's platform and exclude early surrenders. One-trick eligibility requires at least 30 games on one champion in the latest 50 completed games, evaluated since the selected patch began. This selects **accounts**. It includes their games on other champions as well. Professional membership is independent of that qualification.
+
+Every pro-build query uses the most recent `Analytics:Compute:ProBuildMaxParticipantRows` qualifying observations (default 1500). Counts describe recorded games from this roster, with no extrapolation to the general population.
 
 Response includes:
 - `scope`
-- `recentProMatches[]` — items are returned in **purchase order** (timeline-derived, final inventory as fallback); each match also carries `spell1Id`/`spell2Id` and an optional `skillOrder`
-- `topPlayers[]`
-- `commonBuilds[]` — non-empty item sets in purchase order, ranked by games and then win rate (empty inventories remain available only on their raw `recentProMatches[]` rows)
+- `observedGames` (also `sample.sampleSize`) and `observedPlayers` count the games and distinct tracked accounts before display limits. `isTruncated` indicates that older games fell outside this window.
+- `recentProMatches[]` contains the latest 25. `hasPurchaseOrder` indicates a timeline-derived sequence. Other rows show completed items from the final inventory, if available. Each game carries `spell1Id`, `spell2Id` and optional `skillOrder`.
+- `topPlayers[]` contains up to ten accounts by games, then win rate. Both lists provide `player` context with platform, nullable Riot ID components, `isPro`, and the qualifying `oneTrickChampionId` when applicable.
+- `commonBuilds[]` contains up to ten non-empty item sets grouped independently of order, ranked by games and then win rate. Each set shows one observed ordering.
 
 `GET /api/lol/analytics/pro/champions` (public) returns champions ranked by pick/play frequency among tracked pro / high-elo players (the "Pro Solo Queue Builds" home ranking). These are ranked solo-queue observations, not tournament drafts, esports schedules, or official match results. Optional filters:
 - `region` (`ALL` or supported platform-region token such as `NA1|EUW1|EUN1|KR`)

@@ -9955,6 +9955,9 @@
         "required": [
           "championId",
           "commonBuilds",
+          "isTruncated",
+          "observedGames",
+          "observedPlayers",
           "patch",
           "recentProMatches",
           "region",
@@ -10005,6 +10008,17 @@
               }
             ],
             "nullable": true
+          },
+          "observedGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "observedPlayers": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "isTruncated": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -15020,6 +15034,7 @@
       },
       "ProMatchBuildDto": {
         "required": [
+          "hasPurchaseOrder",
           "items",
           "matchId",
           "playedAt",
@@ -15102,6 +15117,46 @@
                 "$ref": "#/components/schemas/SkillOrderDto"
               }
             ],
+            "nullable": true
+          },
+          "player": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProPlayerContextDto"
+              }
+            ],
+            "nullable": true
+          },
+          "hasPurchaseOrder": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProPlayerContextDto": {
+        "required": [
+          "isPro",
+          "platformRegion"
+        ],
+        "type": "object",
+        "properties": {
+          "platformRegion": {
+            "type": "string"
+          },
+          "gameName": {
+            "type": "string",
+            "nullable": true
+          },
+          "tagLine": {
+            "type": "string",
+            "nullable": true
+          },
+          "isPro": {
+            "type": "boolean"
+          },
+          "oneTrickChampionId": {
+            "type": "integer",
+            "format": "int32",
             "nullable": true
           }
         },
@@ -15218,6 +15273,14 @@
           "winRate": {
             "type": "number",
             "format": "double"
+          },
+          "player": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProPlayerContextDto"
+              }
+            ],
+            "nullable": true
           }
         },
         "additionalProperties": false

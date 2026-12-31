@@ -75,7 +75,7 @@ Transcendence is a backend + web monorepo:
 - Frontend analysis routes:
   - `/lol/tierlist`
   - `/lol/champions/*` is the unified champion surface: win rates, builds (with the full rune tree), confidence-ranked same-team partner synergy, inline matchups summary, a sortable "All Matchups" table (`?sort=winRate|games`, anchored at `#matchups`), and a quick link to pro builds. The page reads `/api/lol/analytics/champions/{championId}/profile` so the role selection, cached build, synergy, and matchup aggregates arrive through one backend request instead of a client-side analytics waterfall. The standalone `/lol/matchups` surface was removed; `/lol/matchups` and `/lol/matchups/:championId` now 308-redirect into `/lol/champions/*` (preserving query state) via `next.config.mjs` `redirects()`.
-  - `/lol/pro-builds/*`: the **Pro Solo Queue Builds** surface is explicitly scoped to ranked solo-queue observations from tracked pros and verified high-elo one-tricks; it is not an esports schedule, tournament draft, or official-results feed. The default scope is reviewed pros only, with one switch to include one-tricks, plus a public "Tracked Pros" roster panel. The toolbar, playrate table, roster, and champion search render from the first fetch batch; the fan-out recent-match feed and its item map stream independently behind `<Suspense>` with a stable row skeleton.
+  - `/lol/pro-builds/*` shows ranked solo-queue observations from reviewed pros (default), verified high-elo one-tricks or both. The toolbar, playrate table, roster and champion search render from the first fetch batch. The recent-match feed and its item map stream independently behind `<Suspense>`. The feed uses each champion's most-played lane on the board's patch.
   - `/lol/items/*` and `/lol/runes/*` are the Build Atlas: searchable index and detail pages for
     resource pick rate, win rate, sample size, and champion-role fit, under one "Items" nav entry.
     An item page adds "When it's bought" (completion slot, timing, gold-adjusted edge) from Build
@@ -776,6 +776,13 @@ The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. 
   every region can outlast its schedule, so one run holds the `high-elo-refresh` lock (a 30-minute
   lease renewed every save batch) and later ticks skip while it runs. Overlapping runs once filled all
   eight main-pool workers and starved the `default` queue, including the ingestion dispatcher.
+- The pro-build and playrate readers share a roster query. They require matching PUUID and platform,
+  completed Ranked Solo/Duo games and no early surrender. One-trick evidence must meet the 30-of-50
+  rule and be evaluated since the requested patch began. The scope includes all of these accounts'
+  picks. A reviewed pro retains independent membership when their one-trick evidence expires.
+  Snapshots and cache keys are versioned. The projection stores the platform alongside champion
+  counts and falls back to the live query until older rows are rebuilt. The build window counts
+  distinct accounts and observations before applying the latest-25 and top-ten display limits.
 - The same roster table is also used as a high-value analytics seed source. Pro-build analytics can
   select `pro`, `highelo`, or `all`; missing/invalid scope defaults to `pro`.
 - Admin API (`/api/admin/pro-summoners`) allows manual curation, candidate approval/rejection, and updates.

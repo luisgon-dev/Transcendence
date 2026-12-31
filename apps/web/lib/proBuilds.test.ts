@@ -4,6 +4,8 @@ import {
   buildProBuildFilterParams,
   buildProBuildPageHref,
   mostCommon,
+  proProfileHref,
+  proRunePageKey,
   normalizeProBuildPatch,
   normalizeProBuildRole,
   normalizeProBuildScope
@@ -99,5 +101,30 @@ describe("buildProBuildPageHref", () => {
     expect(buildProBuildPageHref(222, { role: "ALL", region: "ALL", patch: null })).toBe(
       "/lol/pro-builds/222"
     );
+  });
+});
+
+describe("pro profile links", () => {
+  const player = { platformRegion: "EUN1", gameName: "Q + W", tagLine: "123" };
+
+  it("uses the account platform and escapes Riot IDs", () => {
+    expect(proProfileHref(player)).toBe("/lol/summoners/eune/Q%20%2B%20W-123");
+    expect(proProfileHref({ ...player, platformRegion: "EUW1" })).toContain("/euw/");
+  });
+
+  it("does not invent a profile for unknown platforms or missing account data", () => {
+    expect(proProfileHref({ ...player, platformRegion: "UNKNOWN" })).toBeNull();
+    expect(proProfileHref({ ...player, tagLine: " " })).toBeNull();
+    expect(proProfileHref(null)).toBeNull();
+  });
+});
+
+describe("pro rune counts", () => {
+  const runes = { primaryRunes: [10, 20, 31, 41], subRunes: [50, 60], subStyleId: 90 };
+  it("counts the visible selections together, independent of input ordering", () => {
+    expect(proRunePageKey(runes)).toEqual(proRunePageKey({ ...runes, subRunes: [60, 50] }));
+    expect(proRunePageKey(runes)).not.toEqual(proRunePageKey({ ...runes, subRunes: [60, 51] }));
+    expect(proRunePageKey({ ...runes, subRunes: [50] })).toBeNull();
+    expect(proRunePageKey({ ...runes, subRunes: [50, 50] })).toBeNull();
   });
 });

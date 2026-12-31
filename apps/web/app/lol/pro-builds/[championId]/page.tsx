@@ -7,7 +7,7 @@ import { BackendErrorCard } from "@/components/BackendErrorCard";
 import { AnalyticsPatchFilter } from "@/components/AnalyticsPatchFilter";
 import { AnalyticsRegionFilter } from "@/components/AnalyticsRegionFilter";
 import { ItemStrip, keystoneId, RunePair, SpellPair, cleanItemIds } from "@/components/ProBuildBits";
-import { ProScopeToggle } from "@/components/ProScopeToggle";
+import { OneTrickCriteria, ProScopeFilter } from "@/components/ProScopeFilter";
 import { RoleFilterTabs } from "@/components/RoleFilterTabs";
 import { sortRuneSelections } from "@/components/lol-profile/shared";
 import { buttonClassName } from "@/components/ui/buttonStyles";
@@ -28,6 +28,8 @@ import {
   normalizeProBuildPatch,
   normalizeProBuildRole,
   normalizeProBuildScope,
+  proProfileHref,
+  proRunePageKey,
   type ProBuildScope
 } from "@/lib/proBuilds";
 import { LANE_ROLES, roleDisplayLabel } from "@/lib/roles";
@@ -222,7 +224,7 @@ export default async function ProBuildsChampionPage({
   // from one "representative" match, so each choice carries how many of those games made it.
   const runeChoice = mostCommon(recentMatches, (match) => {
     const keystone = keystoneId(match.primaryRunes, runeStatic);
-    return keystone ? `${keystone}:${match.subStyleId ?? 0}` : null;
+    return keystone ? proRunePageKey(match) : null;
   });
   const spellChoice = mostCommon(recentMatches, (match) => {
     const ids = [match.spell1Id ?? 0, match.spell2Id ?? 0].filter((id) => id > 0).sort((a, b) => a - b);
@@ -238,13 +240,15 @@ export default async function ProBuildsChampionPage({
   // back as proBuilds.role; drive the active tab and the scope/patch links off that.
   const effectiveRole = normalizeProBuildRole(proBuilds?.role ?? roleFilter);
   const effectiveScope = normalizeProBuildScope(proBuilds?.scope ?? scopeFilter);
-  const includeOneTricks = scopeFilter !== "pro";
+  const observed = proBuilds?.observedGames ?? 0;
+  const players = proBuilds?.observedPlayers ?? 0;
+  const recommended = proBuilds?.sample?.minimumRecommendedSampleSize ?? 0;
   const roleExtraParams: Record<string, string> = {};
   if (activeRegion !== "ALL") roleExtraParams.region = activeRegion;
   if (scopeFilter !== "pro") roleExtraParams.scope = scopeFilter;
   if (patchFilter) roleExtraParams.patch = patchFilter;
   if (rankTier) roleExtraParams.rankTier = rankTier;
-  const boardParams = buildProBuildFilterParams({ role: "ALL", region: activeRegion, scope: scopeFilter, patch: null });
+  const boardParams = buildProBuildFilterParams({ role: "ALL", region: activeRegion, scope: scopeFilter, patch: patchFilter });
 
   return (
     <div className="grid grid-cols-1 gap-4">
@@ -284,8 +288,9 @@ export default async function ProBuildsChampionPage({
               <span>{activeRegionLabel}</span>
               {recentMatches.length > 0 ? (
                 <span className="type-tabular tabular-nums">
-                  {formatGames(recentMatches.length)} recent {plural(recentMatches.length, "game")} from{" "}
-                  {topPlayers.length} {SCOPE_NOUN[effectiveScope]}
+                  {observed >= recentMatches.length && players > 0
+                    ? `${proBuilds?.isTruncated ? "Latest " : ""}${formatGames(observed)} ${plural(observed, "game")} from ${formatGames(players)} ${plural(players, "player")}`
+                    : `${formatGames(recentMatches.length)} recent ${plural(recentMatches.length, "game")}`}
                 </span>
               ) : null}
             </p>
@@ -299,6 +304,7 @@ export default async function ProBuildsChampionPage({
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
           <RoleFilterTabs
+            className="max-sm:w-full max-sm:justify-between max-sm:gap-x-0 max-sm:[&>a]:min-w-11 max-sm:[&>a]:px-1"
             roles={LANE_ROLES}
             activeRole={effectiveRole}
             baseHref={`/lol/pro-builds/${championId}`}
@@ -307,18 +313,24 @@ export default async function ProBuildsChampionPage({
           <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
             <AnalyticsRegionFilter options={regionOptions} activeRegion={activeRegion} variant="select" />
             <AnalyticsPatchFilter patches={patchOptions} activePatch={patchFilter} />
-            <ProScopeToggle
-              checked={includeOneTricks}
-              href={buildProBuildPageHref(championId, {
+            <ProScopeFilter
+              scope={effectiveScope}
+              hrefFor={(value) => buildProBuildPageHref(championId, {
                 role: effectiveRole,
                 region: activeRegion,
-                scope: includeOneTricks ? "pro" : "all",
+                scope: value,
                 rankTier,
                 patch: patchFilter
               })}
             />
           </div>
         </div>
+        {observed > 0 && observed < recommended ? (
+          <p className="type-caption mt-2 text-muted">
+            Small sample · Fewer than {formatGames(recommended)} recorded games.
+          </p>
+        ) : null}
+        {effectiveScope !== "pro" ? <OneTrickCriteria /> : null}
       </header>
 
       {!proBuildsRes.ok ? (
@@ -336,9 +348,9 @@ export default async function ProBuildsChampionPage({
         <section className="page-panel p-5">
           <h2 className="type-section">No tracked games yet</h2>
           <p className="type-ui mt-2 text-muted">
-            No tracked {SCOPE_NOUN[effectiveScope]} have played {championName}
+            No qualifying games from tracked {SCOPE_NOUN[effectiveScope]} were recorded for {championName}
             {effectiveRole !== "ALL" ? ` ${roleDisplayLabel(effectiveRole).toLowerCase()}` : ""} with these filters.
-            {includeOneTricks ? " Try another role or region." : " Include one-tricks or try another role."}
+            {" "}Try another role, region or patch.
           </p>
         </section>
       ) : (
@@ -348,17 +360,18 @@ export default async function ProBuildsChampionPage({
               <h2 id="pro-build-heading" className="type-title text-fg">
                 Common builds
               </h2>
-              <p className="type-caption text-muted">Most frequent item, rune, spell, and skill choices</p>
+              <p className="type-caption text-muted">Item sets use the full sample. Runes, spells and skill order use the latest{" "}
+                {formatGames(recentMatches.length)} {plural(recentMatches.length, "game")}.</p>
             </div>
             <div className="grid gap-px border-t border-border bg-border sm:grid-cols-2 xl:grid-cols-[1.4fr_1.2fr_1fr_1fr]">
               <BuildCell
-                label="Core items"
+                label="Most common item set"
                 footer={coreBuild ? gamesLine(coreBuild.games, coreBuild.winRate) : null}
               >
                 {coreBuild ? (
                   <ItemStrip itemIds={coreBuild.items} itemStatic={itemStatic} size={40} className="gap-1.5" />
                 ) : (
-                  <p className="type-ui text-muted">No item path appears often enough yet.</p>
+                  <p className="type-ui text-muted">No completed items recorded.</p>
                 )}
               </BuildCell>
 
@@ -427,6 +440,7 @@ export default async function ProBuildsChampionPage({
                     <RecentGameRow
                       key={`${match.matchId ?? "match"}-${match.playerName ?? "player"}-${idx}`}
                       match={match}
+                      champions={champions}
                       itemStatic={itemStatic}
                       runeStatic={runeStatic}
                       spellStatic={spellStatic}
@@ -439,7 +453,7 @@ export default async function ProBuildsChampionPage({
             <aside className="grid gap-4">
               <section aria-labelledby="pro-players-heading" className="page-panel overflow-hidden">
                 <h2 id="pro-players-heading" className="type-section px-4 py-3.5 text-fg sm:px-5">
-                  Players on this champion
+                  Most games on this champion
                 </h2>
                 {topPlayers.length === 0 ? (
                   <p className="border-t border-border px-5 py-4 text-sm text-muted">No tracked players yet.</p>
@@ -451,11 +465,10 @@ export default async function ProBuildsChampionPage({
                         className="flex max-w-none items-center justify-between gap-3 border-b border-border/50 px-4 py-2.5 last:border-b-0 sm:px-5"
                       >
                         <span className="grid min-w-0">
-                          <span className="truncate font-semibold text-fg">
-                            {player.playerName ?? "Unknown player"}
-                          </span>
+                          <PlayerName name={player.playerName} player={player.player} />
                           <span className="type-caption truncate text-muted">
                             {formatGames(player.games)} {plural(player.games, "game")}
+                            {player.player?.platformRegion ? ` · ${player.player.platformRegion}` : ""}
                             {player.teamName ? ` · ${player.teamName}` : ""}
                           </span>
                         </span>
@@ -469,7 +482,7 @@ export default async function ProBuildsChampionPage({
               {otherBuilds.length > 0 ? (
                 <section aria-labelledby="pro-other-builds-heading" className="page-panel overflow-hidden">
                   <h2 id="pro-other-builds-heading" className="type-section px-4 py-3.5 text-fg sm:px-5">
-                    Other item paths
+                    Other item sets
                   </h2>
                   <ul className="border-t border-border">
                     {otherBuilds.slice(0, 5).map((build) => (
@@ -528,17 +541,33 @@ function RuneSummary({ match, runeStatic }: { match: ProMatchBuildDto; runeStati
   );
 }
 
+function PlayerName({ name, player }: {
+  name?: string | null;
+  player?: ProMatchBuildDto["player"];
+}) {
+  const href = proProfileHref(player);
+  const label = name || "Unknown player";
+  return href ? (
+    <Link href={href} prefetch={false} className="truncate font-semibold text-fg underline decoration-border underline-offset-4 hover:decoration-current">
+      {label}
+    </Link>
+  ) : <span className="truncate font-semibold text-fg">{label}</span>;
+}
+
 function RecentGameRow({
   match,
+  champions,
   itemStatic,
   runeStatic,
   spellStatic
 }: {
   match: ProMatchBuildDto;
+  champions: Awaited<ReturnType<typeof fetchChampionMap>>["champions"];
   itemStatic: Awaited<ReturnType<typeof fetchItemMap>>;
   runeStatic: RuneStaticData;
   spellStatic: Awaited<ReturnType<typeof fetchSummonerSpellMap>>;
 }) {
+  const specialist = match.player?.oneTrickChampionId ? champions[String(match.player.oneTrickChampionId)] : null;
   const playedAt = match.playedAt ?? 0;
   const hasTimestamp = Number.isFinite(playedAt) && playedAt > 0;
   return (
@@ -548,10 +577,12 @@ function RecentGameRow({
       </span>
       <span className="grid min-w-0 flex-1 basis-36">
         <span className="flex min-w-0 items-baseline gap-1.5">
-          <span className="truncate font-semibold text-fg">{match.playerName ?? "Unknown player"}</span>
+          <PlayerName name={match.playerName} player={match.player} />
           {match.teamName ? <span className="type-caption truncate text-muted">{match.teamName}</span> : null}
         </span>
         <span className="type-caption text-muted">
+          {match.player?.platformRegion ? `${match.player.platformRegion} · ` : ""}
+          {specialist ? `${specialist.name} one-trick · ` : ""}
           {hasTimestamp ? (
             <time title={formatDateTimeMs(playedAt)}>{formatRelativeTime(playedAt)}</time>
           ) : (
@@ -564,10 +595,13 @@ function RecentGameRow({
         <SpellPair spellIds={[match.spell1Id, match.spell2Id]} spellStatic={spellStatic} size={24} />
       </span>
       {/* A fixed slot for six items keeps the skill column aligned row to row. */}
-      <span className="shrink-0 sm:w-[11.75rem]">
+      <span className="grid min-w-0 gap-1 sm:w-[11.75rem]">
         <ItemStrip itemIds={match.items} itemStatic={itemStatic} size={28} />
+        {match.items?.length ? (
+          <span className="type-caption text-muted">{match.hasPurchaseOrder ? "Purchase order" : "Final inventory"}</span>
+        ) : null}
       </span>
-      <span className="hidden shrink-0 xl:block">
+      <span className="shrink-0">
         <SkillOrder maxOrder={match.skillOrder?.maxOrder} size="sm" />
       </span>
     </li>

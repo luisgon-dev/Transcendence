@@ -31,6 +31,12 @@ export function normalizeLolRegionSlug(value: string | null | undefined): string
   return LOL_REGION_OPTIONS.some((option) => option.value === candidate) ? candidate : "na";
 }
 
+export function knownLolRegionSlug(platformRegion: string): string | null {
+  const code = platformRegion.trim().toUpperCase();
+  if (Object.hasOwn(PLATFORM_TO_SLUG, code)) return PLATFORM_TO_SLUG[code];
+  return LOL_REGION_OPTIONS.find((option) => option.value === code.toLowerCase())?.value ?? null;
+}
+
 export function platformRegionToSlug(platformRegion: string): string {
-  return PLATFORM_TO_SLUG[platformRegion.trim().toUpperCase()] ?? normalizeLolRegionSlug(platformRegion);
+  return knownLolRegionSlug(platformRegion) ?? "na";
 }

@@ -10,8 +10,8 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 internal static class AnalyticsSnapshotSerialization
 {
     /// <summary><c>AnalyticsResponseSnapshot.Feature</c> values.</summary>
-    public const string ProBuildsFeature = "probuilds";
-    public const string ProPlayrateFeature = "proplayrate";
+    public const string ProBuildsFeature = "probuilds-v2";
+    public const string ProPlayrateFeature = "proplayrate-v2";
     public const string DatasetStatsFeature = "dataset-stats";
 
     /// <summary><c>ScopeKey</c> of the single dataset-stats row.</summary>

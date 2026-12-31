@@ -53,6 +53,12 @@ public class ProSurfaceSnapshotTests
         }
 
         var allBuilds = await pro.ComputeProBuildsAsync(266, null, "TOP", "all", Patch, CancellationToken.None);
+        allBuilds.ObservedGames.Should().Be(2);
+        allBuilds.ObservedPlayers.Should().Be(2);
+        allBuilds.IsTruncated.Should().BeFalse();
+        allBuilds.RecentProMatches[0].HasPurchaseOrder.Should().BeFalse();
+        allBuilds.RecentProMatches[0].Player.Should().Be(new ProPlayerContextDto("NA1", "Pro", "NA1", true, null));
+        allBuilds.RecentProMatches[1].Player.Should().Be(new ProPlayerContextDto("NA1", "Otp", "NA1", false, 266));
         allBuilds.CommonBuilds.Should().ContainSingle();
         allBuilds.CommonBuilds[0].Items.Should().Equal(3078);
 
@@ -75,6 +81,91 @@ public class ProSurfaceSnapshotTests
         var raw = await pro.ComputeProBuildsAsync(266, null, "TOP", "all", Patch, CancellationToken.None);
         var stats = await pro.ComputeProBuildsFromStatsAsync(266, null, "TOP", "all", Patch, CancellationToken.None);
         stats.Should().BeEquivalentTo(raw);
+    }
+
+    [Fact]
+    public async Task SampleCountsUseTheBoundedWindowBeforeDisplayLimitsAndPreserveDistinctPlayers()
+    {
+        await using var ctx = await SeededAsync();
+        var db = ctx.Db;
+        for (var i = 0; i < 101; i++)
+        {
+            var puuid = $"player{i}";
+            db.TrackedProSummoners.Add(new TrackedProSummoner
+            {
+                Id = Guid.NewGuid(), Puuid = puuid, ProName = "Shared", PlatformRegion = "NA1",
+                IsPro = true, IsActive = true
+            });
+            SeedProMatch(db, puuid, $"Player{i}", $"NA1_{i}", 266, "TOP", 3000 + i, []);
+        }
+        await db.SaveChangesAsync();
+
+        var service = new ChampionProComputeService(db,
+            Options.Create(new ChampionAnalyticsComputeOptions { ProBuildMaxParticipantRows = 100 }));
+        var sample = await service.ComputeProBuildsAsync(266, "NA1", "TOP", "pro", Patch, default);
+        sample.ObservedGames.Should().Be(100);
+        sample.ObservedPlayers.Should().Be(100);
+        sample.IsTruncated.Should().BeTrue();
+        sample.TopPlayers.Should().HaveCount(10).And.OnlyContain(p => p.Games == 1 && p.PlayerName == "Shared");
+        sample.TopPlayers.Select(p => p.Player!.GameName).Distinct().Should().HaveCount(10);
+        sample.RecentProMatches.Should().HaveCount(25);
+        sample.RecentProMatches[0].Player!.GameName.Should().Be("Player100");
+        sample.CommonBuilds.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("transferred")]
+    [InlineData("early")]
+    [InlineData("incomplete")]
+    [InlineData("wrong-owner")]
+    [InlineData("old-proof")]
+    [InlineData("under-threshold")]
+    [InlineData("missing-evidence")]
+    public async Task IneligibleGamesAndStaleSpecialistsAreExcludedFromBothSurfaces(string change)
+    {
+        await using var ctx = await SeededAsync();
+        var db = ctx.Db;
+        var service = ProService(db);
+        var member = await db.TrackedProSummoners.SingleAsync(r => r.IsHighEloOtp);
+        var match = await db.MatchParticipants.Include(p => p.Match).SingleAsync(p => p.Puuid == member.Puuid);
+        (await service.ComputeProChampionPlayrateAsync("NA1", "highelo", Patch, default))
+            .Champions.Single().Games.Should().Be(1);
+        switch (change)
+        {
+            case "transferred": match.Match.PlatformRegion = "EUW1"; break;
+            case "early": match.GameEndedInEarlySurrender = true; break;
+            case "incomplete": match.Match.EndOfGameResult = "Abort"; break;
+            case "wrong-owner": match.Puuid = "other"; break;
+            case "old-proof": member.OtpEvaluatedAtUtc = DateTime.UtcNow.AddMonths(-1); break;
+            case "under-threshold": member.OtpGames = 29; break;
+            case "missing-evidence": member.OtpChampionId = null; break;
+        }
+        await db.SaveChangesAsync();
+
+        var refresher = new PrecomputedAnalyticsRefresher(db, BuildService(db), service, Options.Create(new TieringOptions()),
+            NullLogger<PrecomputedAnalyticsRefresher>.Instance);
+        await refresher.RefreshProSurfacesAsync(Patch, default);
+        foreach (var region in new[] { "ALL", "NA1" })
+        {
+            var builds = await service.ComputeProBuildsFromStatsAsync(266, region, "TOP", "highelo", Patch, default);
+            builds.RecentProMatches.Should().BeEmpty();
+            (await service.ComputeProChampionPlayrateFromStatsAsync(region, "highelo", Patch, default)).Champions.Should().BeEmpty();
+            var all = await service.ComputeProChampionPlayrateFromStatsAsync(region, "all", Patch, default);
+            all.Champions.Single().Games.Should().Be(1);
+        }
+    }
+
+    [Fact]
+    public async Task ProfessionalStatusSurvivesExpiredSpecialistQualification()
+    {
+        await using var ctx = await SeededAsync();
+        var pro = ProService(ctx.Db);
+        var player = await ctx.Db.TrackedProSummoners.SingleAsync(x => x.IsHighEloOtp);
+        player.IsPro = true;
+        player.OtpEvaluatedAtUtc = DateTime.UtcNow.AddYears(-1);
+        await ctx.Db.SaveChangesAsync();
+        (await pro.ComputeProBuildsAsync(266, "NA1", "TOP", "pro", Patch, default)).RecentProMatches.Should().HaveCount(2);
+        (await pro.ComputeProBuildsAsync(266, "NA1", "TOP", "highelo", Patch, default)).RecentProMatches.Should().BeEmpty();
     }
 
     [Fact]
@@ -141,7 +232,8 @@ public class ProSurfaceSnapshotTests
         });
 
         db.TrackedProSummoners.Add(new TrackedProSummoner { Id = Guid.NewGuid(), Puuid = "pro-puuid", PlatformRegion = "NA1", ProName = "Pro", TeamName = "Team", IsPro = true, IsHighEloOtp = false, IsActive = true });
-        db.TrackedProSummoners.Add(new TrackedProSummoner { Id = Guid.NewGuid(), Puuid = "otp-puuid", PlatformRegion = "NA1", IsPro = false, IsHighEloOtp = true, IsActive = true });
+        db.TrackedProSummoners.Add(new TrackedProSummoner { Id = Guid.NewGuid(), Puuid = "otp-puuid", PlatformRegion = "NA1", IsPro = false, IsHighEloOtp = true, IsActive = true,
+            OtpEvaluatedAtUtc = DateTime.UtcNow, OtpSampleSize = 50, OtpGames = 30, OtpChampionId = 266 });
 
         SeedProMatch(db, "pro-puuid", "Pro", "NA1_PRO", championId: 266, role: "TOP", matchDate: 2_000, finalItems: [3078]);
         SeedProMatch(db, "otp-puuid", "Otp", "NA1_OTP", championId: 266, role: "TOP", matchDate: 1_000, finalItems: []);
@@ -177,6 +269,7 @@ public class ProSurfaceSnapshotTests
             MatchId = matchId,
             MatchDate = matchDate,
             Duration = 1800,
+            EndOfGameResult = "GameComplete",
             Patch = Patch,
             QueueId = 420,
             QueueFamily = "RANKED_SOLO_DUO",

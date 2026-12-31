@@ -611,6 +611,7 @@ public partial class SummonerRefreshJobTests
     [InlineData(450)]
     [InlineData(1700)]
     [InlineData(1710)]
+    [InlineData(2400)]
     public async Task QueueSampleIsOneFilteredPageAfterRankedAndStaysInsideItsOwnCohort(int queueId)
     {
         await using var harness = await SummonerRefreshJobHarness.CreateAsync(timelines: true);
@@ -823,7 +824,8 @@ public partial class SummonerRefreshJobTests
         var result = await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 450, default);
         result.Should().Equal("puuid-eligible");
         (await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 440, default)).Should().BeEmpty();
-        (await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 2400, default)).Should().BeEmpty();
+        (await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 2400, default)).Should().Equal("puuid-wrong-mode");
+        (await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 2410, default)).Should().BeEmpty();
     }
 
     [Theory]

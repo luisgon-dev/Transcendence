@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { analyticsQueueOption, analyticsRank, normalizeAnalyticsQueue } from "./analyticsQueues";
 
 describe("analytics queues", () => {
-  it.each(["solo", "aram", "arena", "flex"])("accepts %s", (queue) => {
+  it.each(["solo", "aram", "mayhem", "arena", "flex"])("accepts %s", (queue) => {
     expect(normalizeAnalyticsQueue(queue)).toBe(queue);
   });
 
@@ -14,7 +14,7 @@ describe("analytics queues", () => {
   it("uses all ranks outside Solo/Duo unless a specific rank was requested", () => {
     expect(analyticsRank("solo", undefined)).toBe("EMERALD_PLUS");
     expect(analyticsRank("solo", "all")).toBeNull();
-    for (const queue of ["aram", "arena", "flex"] as const) {
+    for (const queue of ["aram", "mayhem", "arena", "flex"] as const) {
       expect(analyticsRank(queue, undefined)).toBeNull();
       expect(analyticsRank(queue, "  ")).toBeNull();
       expect(analyticsRank(queue, "diamond")).toBe("DIAMOND");
@@ -23,6 +23,7 @@ describe("analytics queues", () => {
 
   it("marks modes without lane roles", () => {
     expect(analyticsQueueOption("aram").hasRoles).toBe(false);
+    expect(analyticsQueueOption("mayhem")).toMatchObject({ family: "ARAM_MAYHEM", hasRoles: false });
     expect(analyticsQueueOption("flex").hasRoles).toBe(true);
   });
 });

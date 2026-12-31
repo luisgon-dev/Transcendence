@@ -136,9 +136,10 @@ public class AnalyticsControllerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GetTierList_ReturnsRankedBoardForRequestedPatchAndQueue(bool includeLowSample)
+    [InlineData(false, "aram", "ARAM")]
+    [InlineData(true, "aram", "ARAM")]
+    [InlineData(false, "mayhem", "ARAM_MAYHEM")]
+    public async Task GetTierList_ReturnsRankedBoardForRequestedPatchAndQueue(bool includeLowSample, string queue, string family)
     {
         await using var db = CreateDbContext();
         var service = new Mock<IChampionAnalyticsService>(MockBehavior.Strict);
@@ -153,12 +154,12 @@ public class AnalyticsControllerTests
                 new(1, "ALL", TierGrade.S, 0.01, 0.56, 0.1, 0.05, 200, null, null),
                 new(3, "ALL", TierGrade.C, -0.01, 0.49, 0.05, 0.02, 120, null, null)
             ],
-            sample, QueueFamily: "ARAM", Confidence: TierScopeConfidence.RESOLVED, PatchSelection: publication.Selection,
+            sample, QueueFamily: family, Confidence: TierScopeConfidence.RESOLVED, PatchSelection: publication.Selection,
             RankSamples: [new("MASTER", 500), new("EMERALD", 28)]);
-        publicationService.Setup(x => x.ResolveBoardAsync("aram", "15.1", It.IsAny<CancellationToken>(), "EMERALD_PLUS"))
+        publicationService.Setup(x => x.ResolveBoardAsync(queue, "15.1", It.IsAny<CancellationToken>(), "EMERALD_PLUS"))
             .ReturnsAsync(publication);
         service
-            .Setup(x => x.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", "aram", publication, It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", queue, publication, It.IsAny<CancellationToken>()))
             .ReturnsAsync(scope);
         var controller = new AnalyticsController(
             service.Object,
@@ -167,12 +168,13 @@ public class AnalyticsControllerTests
             publicationService.Object);
 
         var result = includeLowSample
-            ? await controller.GetTierList("TOP", "EMERALD_PLUS", "KR", "aram", "15.1", includeLowSample: true)
-            : await controller.GetTierList("TOP", "EMERALD_PLUS", "KR", "aram", "15.1");
+            ? await controller.GetTierList("TOP", "EMERALD_PLUS", "KR", queue, "15.1", includeLowSample: true)
+            : await controller.GetTierList("TOP", "EMERALD_PLUS", "KR", queue, "15.1");
 
         var payload = result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeOfType<TierListBoardResponse>().Subject;
         payload.PatchSelection.Should().Be(publication.Selection);
+        payload.QueueFamily.Should().Be(family);
         payload.Sample.Should().Be(sample);
         payload.RankSamples.Should().Equal(scope.RankSamples!);
         payload.LowSampleCount.Should().Be(1);
@@ -188,7 +190,7 @@ public class AnalyticsControllerTests
         lastRow.GetProperty("grade").GetString().Should().Be("C");
         lastRow.GetProperty("rank").GetInt32().Should().Be(includeLowSample ? 4 : 3);
         scope.Entries.Select(entry => entry.ChampionId).Should().Equal(4, 2, 1, 3);
-        service.Verify(x => x.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", "aram", publication, It.IsAny<CancellationToken>()), Times.Once);
+        service.Verify(x => x.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", queue, publication, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

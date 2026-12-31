@@ -35,7 +35,9 @@ public sealed class QueueDiscoveryTests(PostgresIntegrationFixture fixture)
         var result = await RecentQueueSample.FindLocalAsync(db, platform, 440, new HashSet<string> { players[4].Puuid }, now.AddDays(-7), default);
         result.First().Should().Be(players[5].Puuid);
         result.Should().BeEquivalentTo(players[2].Puuid, players[3].Puuid, players[5].Puuid);
-        (await RecentQueueSample.FindLocalAsync(db, platform, 2400, new HashSet<string> { players[4].Puuid }, now.AddDays(-7), default)).Should().BeEmpty();
+        (await RecentQueueSample.FindLocalAsync(db, platform, 2410, new HashSet<string> { players[4].Puuid }, now.AddDays(-7), default)).Should().BeEmpty();
+        (await RecentQueueSample.FindLocalAsync(db, platform, 2400, new HashSet<string> { players[4].Puuid }, now.AddDays(-7), default))
+            .Should().BeEquivalentTo(result);
         await tx.RollbackAsync();
     }
 

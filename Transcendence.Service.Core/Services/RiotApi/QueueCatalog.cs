@@ -4,6 +4,7 @@ public static class QueueCatalog
 {
     public const int RankedSoloDuoQueueId = 420;
     public const int RankedFlexQueueId = 440;
+    public const int AramMayhemQueueId = 2400;
 
     public const string QueueFamilyAll = "ALL";
     public const string QueueFamilyRankedSoloDuo = "RANKED_SOLO_DUO";
@@ -34,7 +35,7 @@ public static class QueueCatalog
         [QueueFamilyRotating] =
         [
             76, 78, 83, 98, 100, 310, 313, 315, 317, 318, 325, 600, 610, 900, 920, 940, 1020, 1300,
-            1400, 1810, 1820, 1830, 1840, 1900, 2300, 2400, 2410
+            1400, 1810, 1820, 1830, 1840, 1900, 2300, AramMayhemQueueId, 2410
         ],
         [QueueFamilyBot] = [800, 801, 810, 820, 830, 831, 832, 840, 841, 842, 850, 851, 852, 860, 870, 880, 890, 893],
         [QueueFamilyCustom] = [0]
@@ -103,7 +104,7 @@ public static class QueueCatalog
             1700 or 1710 => "Arena",
             1810 or 1820 or 1830 or 1840 => "Swarm",
             2300 => "Brawl",
-            2400 => "ARAM Mayhem",
+            AramMayhemQueueId => "ARAM Mayhem",
             2410 => "ARAM Mayhem Tournament",
             _ => queueId.ToString()
         };

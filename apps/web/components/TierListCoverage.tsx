@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { analyticsQueueOption } from "@/lib/analyticsQueues";
 import type { NormalizedAnalyticsSample } from "@/lib/analyticsSample";
 import { formatPercent } from "@/lib/format";
 import { RANK_TIER_FILTERS, rankTierDisplayLabel } from "@/lib/ranks";
@@ -26,7 +27,7 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes, dir
   const top = ranks[0];
   const params = new URLSearchParams(scope);
   const selection = params.get("rankTier") ?? "all";
-  const soloRank = params.get("queue") === "arena" || params.get("queue") === "aram";
+  const soloRank = !analyticsQueueOption(params.get("queue")).hasRoles;
   const showMix = ranks.length > 1 || (top && top.rankTier !== selection);
 
   return (

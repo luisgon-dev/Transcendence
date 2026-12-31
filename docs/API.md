@@ -383,11 +383,12 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
 - `solo` (or omitted): Ranked Solo/Duo (`RANKED_SOLO_DUO`)
 - `flex`: Ranked Flex (`RANKED_FLEX`)
 - `aram`: ARAM (`ARAM`)
+- `mayhem`: ARAM Mayhem (`ARAM_MAYHEM`, queue 2400 only)
 - `arena`: Arena (`ARENA`)
 - Unsupported values return `400 Bad Request` instead of silently falling back to Solo/Duo.
-- Solo/Duo and Flex retain lane roles. ARAM and Arena use the synthetic role `ALL`; their champion pages hide lane-only matchup UI and return an empty matchup collection because those modes have no stable lane pairing.
-- Flex rank scopes use current Flex rank. ARAM/Arena rank scopes use current Solo/Duo rank as a player-skill segment.
-- Standard ARAM uses queue 450 and Arena uses 1700 and 1710. Match history groups Swarm (1810–1840), Brawl (2300) and ARAM Mayhem (2400) under `ROTATING`, ARAM Clash (720) under `CLASH`, and Swiftplay (480) under `NORMAL_SR`. Numeric queue IDs take precedence over stale stored families, including recognized legacy IDs in `QueueType` when `QueueId` is zero. The ID list follows [Riot's queue catalog](https://static.developer.riotgames.com/docs/lol/queues.json).
+- Solo/Duo and Flex retain lane roles. ARAM, Mayhem and Arena use the synthetic role `ALL`. Their champion pages hide lane-only matchup UI and return an empty matchup collection because those modes have no stable lane pairing.
+- Flex rank scopes use current Flex rank. ARAM, Mayhem and Arena rank scopes use current Solo/Duo rank as a player-skill segment.
+- Standard ARAM uses queue 450 and Arena uses 1700 and 1710. Match history groups Swarm (1810–1840), Brawl (2300) and ARAM Mayhem (2400) and its tournament variant (2410) under `ROTATING`, ARAM Clash (720) under `CLASH`, and Swiftplay (480) under `NORMAL_SR`. Numeric queue IDs take precedence over stale stored families, including recognized legacy IDs in `QueueType` when `QueueId` is zero. Queue IDs follow [Riot's queue catalog](https://static.developer.riotgames.com/docs/lol/queues.json) and the [current client catalog](https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/en_us/v1/queues.json).
 
 ### Tier methodology
 
@@ -539,7 +540,7 @@ payload. Roleless queues return an empty pairing set. In `/profile` the field is
 - The profile pins its reads to the effective patch and preserves the requested queue, region, and rank.
   For Solo/Duo and Flex, an omitted `role` uses the most-played role. When that rank has no win-rate
   rows, materialized all-rank win rates can choose the role. The other reads keep the original rank.
-  ARAM and Arena resolve `effectiveRole=ALL`.
+  ARAM, Mayhem and Arena resolve `effectiveRole=ALL`.
 - `trend` contains up to 12 durable patch-grade points through the effective patch for the same
   champion, queue, role, rank, and region. Trend data is available for the materialized global
   scopes. The champion page renders the chart once at least two points exist.

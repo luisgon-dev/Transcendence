@@ -67,7 +67,8 @@ public class AnalyticsPatchQueryServiceTests
         {
             (1700, "1700", "ARENA"), (1710, "1710", "OTHER"), (0, "1710", "CUSTOM"),
             (0, "CHERRY", "ARENA"), (1810, "1810", "ARENA"), (0, "1840", "ARENA"),
-            (450, "450", "ARAM"), (2400, "2400", "ARAM")
+            (450, "450", "ARAM"), (2400, "2400", "ARAM"), (0, "2400", "ROTATING"),
+                     (2410, "2410", "ARAM_MAYHEM"), (0, "2410", "ARAM_MAYHEM"), (0, "EVENT", "ARAM_MAYHEM")
         })
         {
             var match = NewMatch("16.24", id, type, FetchStatus.Success);
@@ -78,6 +79,9 @@ public class AnalyticsPatchQueryServiceTests
 
         (await harness.Service.GetPatchOptionsAsync("arena")).Single().MatchCount.Should().Be(4);
         (await harness.Service.GetPatchOptionsAsync("aram")).Single().MatchCount.Should().Be(1);
+        var mayhem = (await harness.Service.GetPatchOptionsAsync("mayhem")).Single();
+        mayhem.MatchCount.Should().Be(2);
+        mayhem.QueueFamily.Should().Be("ARAM_MAYHEM");
     }
 
     [Fact]

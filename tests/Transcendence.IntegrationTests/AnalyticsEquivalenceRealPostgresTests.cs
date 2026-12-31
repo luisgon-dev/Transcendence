@@ -356,8 +356,10 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
             "at least some tier-list scopes must be non-empty so the comparisons are load-bearing");
     }
 
-    [Fact]
-    public async Task AramTierList_StatsPath_EqualsRawCompute_OnRealPostgres()
+    [Theory]
+    [InlineData("ARAM", 7)]
+    [InlineData("ARAM_MAYHEM", 6)]
+    public async Task AramTierList_StatsPath_EqualsRawCompute_OnRealPostgres(string queue, int games)
     {
         var patch = UniquePatch();
         await using var db = NewDb();
@@ -365,13 +367,13 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
         await RefreshAsync(db, patch);
         var svc = WinRateService(db);
 
-        (await db.ChampionRoleTierStats.CountAsync(x => x.Patch == patch && x.QueueFamily == "ARAM"))
-            .Should().BeGreaterThan(0, "the queue-aware refresher must materialize ARAM atoms");
+        (await db.ChampionRoleTierStats.CountAsync(x => x.Patch == patch && x.QueueFamily == queue))
+            .Should().BeGreaterThan(0, "the refresher must materialize each queue separately");
 
-        var raw = await svc.ComputeTierListAsync(null, "EMERALD_PLUS", "NA1", "ARAM", patch, CancellationToken.None);
-        var stats = await svc.ComputeTierListFromStatsAsync(null, "EMERALD_PLUS", "NA1", "ARAM", patch, CancellationToken.None);
+        var raw = await svc.ComputeTierListAsync(null, "EMERALD_PLUS", "NA1", queue, patch, CancellationToken.None);
+        var stats = await svc.ComputeTierListFromStatsAsync(null, "EMERALD_PLUS", "NA1", queue, patch, CancellationToken.None);
 
-        raw.Should().NotBeEmpty();
+        raw.Sum(row => row.Games).Should().Be(games);
         stats.Should().BeEquivalentTo(raw, options => options.WithStrictOrdering()
             .Excluding(row => row.Movement).Excluding(row => row.PreviousTier));
         stats.Should().OnlyContain(row => row.Role == "ALL");
@@ -509,6 +511,8 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
         AddGames(db, patch, "EUW1", "EMERALD", 300, "TOP", wins: 0, losses: 1);
         AddGames(db, patch, "EUW1", "GOLD", 200, "TOP", wins: 1, losses: 1);
 
+        AddGames(db, patch, "NA1", "EMERALD", 100, "", wins: 2, losses: 4, queueId: 2400, queueFamily: "ROTATING");
+        AddGames(db, patch, "NA1", "EMERALD", 100, "", wins: 3, losses: 2, queueId: 2410, queueFamily: "ROTATING");
         AddGames(db, patch, "NA1", "EMERALD", 100, "", wins: 3, losses: 1, queueId: 450, queueFamily: "ARAM");
         AddGames(db, patch, "NA1", "EMERALD", 200, "", wins: 1, losses: 2, queueId: 450, queueFamily: "ARAM");
 

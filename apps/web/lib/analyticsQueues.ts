@@ -3,6 +3,7 @@ import { resolveDefaultedRankTier } from "@/lib/ranks";
 export const ANALYTICS_QUEUE_OPTIONS = [
   { value: "solo", label: "Ranked Solo/Duo", family: "RANKED_SOLO_DUO", hasRoles: true },
   { value: "aram", label: "ARAM", family: "ARAM", hasRoles: false },
+  { value: "mayhem", label: "ARAM Mayhem", family: "ARAM_MAYHEM", hasRoles: false },
   { value: "arena", label: "Arena", family: "ARENA", hasRoles: false },
   { value: "flex", label: "Ranked Flex", family: "RANKED_FLEX", hasRoles: true }
 ] as const;

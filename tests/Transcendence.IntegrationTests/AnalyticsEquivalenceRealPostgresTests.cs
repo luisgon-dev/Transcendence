@@ -209,6 +209,21 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
         var url = $"/api/lol/analytics/tierlist?patch={current}&rankTier=EMERALD_PLUS&role=BOTTOM";
         async Task<List<TierListEntry>> Read(string query) =>
             (await client.GetFromJsonAsync<TierListResponse>(url + query))!.Entries.ToList();
+        // An old grade row by itself is insufficient evidence of a published board.
+        var incomplete = (await Read("")).Should().ContainSingle().Which;
+        incomplete.PreviousTier.Should().BeNull();
+        incomplete.Movement.Should().BeNull();
+
+        var previousOverview = Grade(previous, 222, .10, .01);
+        previousOverview.RankScope = previousOverview.Role = "ALL";
+        db.ChampionScopeGradeStats.Add(previousOverview);
+        db.ChampionRoleTierStats.Add(new ChampionRoleTierStat
+        {
+            Patch = previous, PlatformRegion = "NA1", RankTier = "EMERALD", Role = "BOTTOM",
+            ChampionId = 222, Games = 40000, Wins = 20400, ComputedAtUtc = released.AddDays(1)
+        });
+        await db.SaveChangesAsync();
+
         var first = (await Read("")).Should().ContainSingle().Which;
         first.ChampionId.Should().Be(222);
         first.Tier.Should().Be(TierGrade.A);

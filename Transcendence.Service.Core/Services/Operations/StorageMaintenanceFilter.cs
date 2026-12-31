@@ -9,7 +9,10 @@ namespace Transcendence.Service.Core.Services.Operations;
 public sealed class StorageMaintenanceWorkAttribute : Attribute
 {
     public bool SliceManaged { get; set; }
+    public bool RetryOnContention { get; set; }
 }
+
+public sealed class StorageMaintenanceBusyException() : Exception("Storage maintenance owns the gate.");
 
 public sealed class StorageMaintenanceFilter : JobFilterAttribute, IServerFilter
 {
@@ -28,7 +31,9 @@ public sealed class StorageMaintenanceFilter : JobFilterAttribute, IServerFilter
 
     public void OnPerforming(PerformingContext context)
     {
-        if (!UsesGate(context.BackgroundJob.Job.Type)) return;
+        var type = context.BackgroundJob.Job.Type;
+        var work = (StorageMaintenanceWorkAttribute?)Attribute.GetCustomAttribute(type, typeof(StorageMaintenanceWorkAttribute), inherit: true);
+        if (work is null) return;
         var directory = options.Value.MaintenanceDirectory;
         if (!File.Exists(Path.Combine(directory, "run.lock")))
         {
@@ -38,12 +43,14 @@ public sealed class StorageMaintenanceFilter : JobFilterAttribute, IServerFilter
         var lease = ArchiveMaintenanceLease.TryAcquire(directory, exclusive: false);
         if (lease is null)
         {
+            // Low-frequency publishers can lose an entire hour during a release or backup.
+            // Let Hangfire reschedule the same job without keeping a worker or either lock.
+            if (work.RetryOnContention) throw new StorageMaintenanceBusyException();
             context.Canceled = true;
             logger.LogInformation("Deferred periodic {JobType} while storage maintenance owns the gate; the next recurrence retries.", context.BackgroundJob.Job.Type.Name);
             return;
         }
-        if (context.BackgroundJob.Job.Type.GetCustomAttributes(typeof(StorageMaintenanceWorkAttribute), inherit: true)
-            .OfType<StorageMaintenanceWorkAttribute>().Any(attribute => attribute.SliceManaged))
+        if (work.SliceManaged)
         {
             lease.Dispose();
             return;

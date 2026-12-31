@@ -6,12 +6,15 @@ using Hangfire.PostgreSql;
 using Hangfire.PostgreSql.Factories;
 using Hangfire.States;
 using Hangfire.Server;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Transcendence.Service.Core.Services.Extensions;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.IntegrationTests;
 
@@ -273,6 +276,82 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
         client.ChangeState(first!, new DeletedState(), EnqueuedState.StateName).Should().BeTrue();
         client.Create(incremental, new EnqueuedState(HangfireQueues.AnalyticsIncremental)).Should().NotBeNullOrEmpty();
         storage.GetMonitoringApi().Queues().Single(q => q.Name == HangfireQueues.AnalyticsBackfill).Length.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Tabular_publication_waits_off_queue_for_maintenance_and_only_retries_contention()
+    {
+        var storage = CreateStorage();
+        var directory = Directory.CreateTempSubdirectory("tabular-lease-");
+        var run = Path.Combine(directory.FullName, "run.lock");
+        var priority = Path.Combine(directory.FullName, "exclusive.lock");
+        try
+        {
+            File.WriteAllText(run, "");
+            File.WriteAllText(priority, "");
+            var global = new JobFilterCollection
+            {
+                new StorageMaintenanceFilter(Options.Create(new MatchArchiveOptions
+                {
+                    MaintenanceDirectory = directory.FullName, Enabled = true
+                }), NullLogger<StorageMaintenanceFilter>.Instance),
+                new AutomaticRetryAttribute { Attempts = 1 }
+            };
+            var filters = new JobFilterProviderCollection { global, new JobFilterAttributeFilterProvider() };
+            var client = new BackgroundJobClient(storage, filters);
+            using var scope = fixture.Factory.Services.CreateScope();
+            using var server = new BackgroundJobServer(new BackgroundJobServerOptions
+            {
+                Activator = new PublicationActivator(scope.ServiceProvider),
+                FilterProvider = filters, WorkerCount = 1, Queues = [HangfireQueues.AnalyticsBatch],
+                ShutdownTimeout = TimeSpan.FromSeconds(5)
+            }, storage);
+            using var connection = storage.GetConnection();
+
+            async Task ExpectState(string id, string state)
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(20);
+                while (connection.GetStateData(id)?.Name is "Processing" or "Enqueued" && DateTime.UtcNow < deadline)
+                    await Task.Delay(50);
+                var actual = connection.GetStateData(id);
+                actual.Name.Should().Be(state, actual.Reason ?? "the worker must finish the attempt");
+            }
+
+            string kickoff;
+            using (File.Open(priority, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var hourly = client.Enqueue<RefreshPrecomputedAnalyticsJob>(job => job.ExecuteAsync(CancellationToken.None));
+                await ExpectState(hourly, "Scheduled");
+                connection.GetJobParameter(hourly, "RetryCount").Should().Be("1");
+                client.Enqueue<RefreshPrecomputedAnalyticsJob>(job => job.ExecuteAsync(CancellationToken.None))
+                    .Should().BeNull("only one hourly refresh may be pending");
+                kickoff = client.Enqueue<RefreshPrecomputedAnalyticsJob>(job => job.ExecuteForPatchAsync("old", CancellationToken.None));
+                await ExpectState(kickoff, "Scheduled");
+                var frequent = client.Enqueue<RefreshChampionMatchupsJob>(job => job.ExecuteAsync(CancellationToken.None));
+                await ExpectState(frequent, "Deleted");
+                connection.SetJobParameter(hourly, "RetryCount", "5");
+                client.Requeue(hourly, "Scheduled").Should().BeTrue();
+                await ExpectState(hourly, "Deleted");
+            }
+
+            client.Requeue(kickoff, "Scheduled").Should().BeTrue();
+            await ExpectState(kickoff, "Succeeded");
+            File.Delete(run);
+            var broken = client.Enqueue<RefreshPrecomputedAnalyticsJob>(job => job.ExecuteAsync(CancellationToken.None));
+            await ExpectState(broken, "Failed");
+            connection.GetJobParameter(broken, "RetryCount").Should().BeNull();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private sealed class PublicationActivator(IServiceProvider services) : JobActivator
+    {
+        public override object ActivateJob(Type jobType) =>
+            ActivatorUtilities.CreateInstance(services, jobType,
+                Options.Create(new WorkerJobScheduleOptions { EnableRefreshPrecomputedAnalytics = false }));
     }
 
     // Each test gets its own schema so jobs from one never count toward another's queues.

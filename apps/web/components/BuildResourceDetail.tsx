@@ -12,7 +12,8 @@ import {
   type BuildResourceKind
 } from "@/lib/buildResources";
 import { analyticsFeatureFlags } from "@/lib/analyticsFeatureFlags";
-import { formatLift, liftToneClass } from "@/lib/buildLab";
+import { buildLabChampionHref, formatLift, liftToneClass } from "@/lib/buildLab";
+import { championHref } from "@/lib/championLinks";
 import { cn } from "@/lib/cn";
 import { formatDurationSeconds, formatGames, formatPercent } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
@@ -124,19 +125,19 @@ export async function BuildResourceDetail({
 
   const table = (rows: BuildResourceChampionStat[]) => (
     <TableScroll>
-      <Table className="min-w-[640px] text-sm">
+      <Table className="table-fixed text-sm md:table-auto">
         <thead className="border-b border-border">
           <tr>
-            <Th className="w-full pl-4 sm:pl-5">Champion</Th>
-            <Th>Role</Th>
-            <Th align="right">Pick rate</Th>
-            <Th align="right">Win rate</Th>
-            <Th align="right">Share</Th>
-            <Th align="right" className={cn(!showBuildLabLinks && "pr-4 sm:pr-5")}>
+            <Th className="pl-3 md:w-full md:pl-5">Champion</Th>
+            <Th className="hidden md:table-cell">Role</Th>
+            <Th align="right" className="w-20 px-1 md:w-auto md:px-3">Pick rate</Th>
+            <Th align="right" className="w-20 pl-1 md:w-auto md:pl-3">Win rate</Th>
+            <Th align="right" className="hidden md:table-cell">Share</Th>
+            <Th align="right" className={cn("hidden md:table-cell", !showBuildLabLinks && "pr-5")}>
               Games
             </Th>
             {showBuildLabLinks ? (
-              <Th align="right" className="pr-4 sm:pr-5">
+              <Th align="right" className="hidden pr-5 md:table-cell">
                 <span className="sr-only">Analyze</span>
               </Th>
             ) : null}
@@ -145,17 +146,26 @@ export async function BuildResourceDetail({
         <tbody>
           {rows.map((row) => {
             const champion = champions?.champions[String(row.championId)];
-            const query = new URLSearchParams({ role: row.role });
-            if (response.region !== "ALL") query.set("region", response.region);
+            const filters = { role: row.role, region: response.region };
+            const name = championDisplayName(champion);
+            const labLink = showBuildLabLinks ? (
+              <Link
+                href={buildLabChampionHref(row.championId, { ...filters, section: kind })}
+                aria-label={`Build Lab for ${name} ${roleDisplayLabel(row.role)}`}
+                className="type-caption inline-flex min-h-8 items-center font-semibold text-primary hover:underline"
+              >
+                Build Lab
+              </Link>
+            ) : null;
             return (
               <tr
                 key={`${row.championId}-${row.role}`}
                 className="tierlist-row tierlist-cv border-b border-border/50 last:border-b-0"
               >
-                <td className="py-2 pl-4 pr-3 sm:pl-5">
+                <td className="py-2 pl-3 pr-1 md:pl-5 md:pr-3">
                   <Link
-                    href={`/lol/champions/${row.championId}?${query.toString()}`}
-                    className="group inline-flex items-center gap-2.5 rounded-md font-semibold text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    href={championHref(row.championId, filters)}
+                    className="group flex items-center gap-2 rounded-md font-semibold text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                   >
                     {champion && champions ? (
                       <Image
@@ -164,43 +174,46 @@ export async function BuildResourceDetail({
                         width={32}
                         height={32}
                         sizes="32px"
-                        className="rounded-md border border-border/50"
+                        className="hidden shrink-0 rounded-md border border-border/50 min-[360px]:block"
                       />
                     ) : null}
-                    <span className="transition-colors group-hover:text-primary">{championDisplayName(champion)}</span>
+                    <span className="min-w-0 wrap-anywhere transition-colors group-hover:text-primary">
+                      {name}
+                      <span className="type-caption block font-normal text-muted md:hidden">{roleDisplayLabel(row.role)}</span>
+                    </span>
                   </Link>
+                  {labLink && <div className="md:hidden">{labLink}</div>}
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-fg/72">
+                <td className="hidden whitespace-nowrap px-3 py-2 text-fg/72 md:table-cell">
                   <span className="inline-flex items-center gap-1.5">
                     <LaneIcon role={row.role} className="h-4 w-4 text-muted" />
                     {roleDisplayLabel(row.role)}
                   </span>
                 </td>
-                <td className="type-tabular px-3 py-2 text-right tabular-nums text-fg/80">
+                <td className="type-tabular px-1 py-2 text-right tabular-nums text-fg/80 md:px-3">
                   {formatPercent(row.pickRate, { input: "ratio" })}
+                  <span className="type-caption block text-muted md:hidden">
+                    {formatPercent(row.shareOfResourceUses, { input: "ratio" })} share
+                  </span>
                 </td>
-                <td className="px-3 py-2 text-right">
-                  <DataBar value={row.winRate} games={row.games} className="justify-end" />
+                <td className="py-2 pl-1 pr-3 text-right md:pl-3">
+                  <DataBar value={row.winRate} games={row.games} className="justify-end max-md:[&>span:first-child]:hidden" />
+                  <span className="type-caption block text-muted md:hidden">{formatGames(row.games)} games</span>
                 </td>
-                <td className="type-tabular px-3 py-2 text-right tabular-nums text-fg/70">
+                <td className="type-tabular hidden px-3 py-2 text-right tabular-nums text-fg/70 md:table-cell">
                   {formatPercent(row.shareOfResourceUses, { input: "ratio" })}
                 </td>
                 <td
                   className={cn(
-                    "type-tabular px-3 py-2 text-right tabular-nums text-fg/70",
+                    "type-tabular hidden px-3 py-2 text-right tabular-nums text-fg/70 md:table-cell",
                     !showBuildLabLinks && "pr-4 sm:pr-5"
                   )}
                 >
                   {formatGames(row.games)}
                 </td>
-                {showBuildLabLinks ? (
-                  <td className="whitespace-nowrap py-2 pl-3 pr-4 text-right sm:pr-5">
-                    <Link
-                      href={`/lol/builds/${row.championId}?${query.toString()}`}
-                      className="type-caption font-semibold text-muted transition-colors hover:text-primary"
-                    >
-                      Build Lab
-                    </Link>
+                {labLink ? (
+                  <td className="hidden whitespace-nowrap py-2 pl-3 pr-5 text-right md:table-cell">
+                    {labLink}
                   </td>
                 ) : null}
               </tr>

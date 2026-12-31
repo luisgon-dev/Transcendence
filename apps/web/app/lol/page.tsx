@@ -135,13 +135,13 @@ export default async function HomePage({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[420px] text-left text-sm">
+              <table className="w-full table-fixed text-left text-sm sm:table-auto">
                 <thead className="type-overline text-muted">
                   <tr className="border-b border-border/30">
                     <th className="px-4 py-2">Champion</th>
-                    <th className="px-3 py-2">Lane</th>
-                    <th className="px-3 py-2 text-right">Win Rate</th>
-                    <th className="px-3 py-2 text-right">Games</th>
+                    <th className="hidden px-3 py-2 sm:table-cell">Lane</th>
+                    <th className="w-24 px-3 py-2 text-right sm:w-auto">Win Rate</th>
+                    <th className="hidden px-3 py-2 text-right sm:table-cell">Games</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -155,7 +155,7 @@ export default async function HomePage({
                           <Link href={hrefWithRegion(`/lol/champions/${entry.championId}?role=${entry.role}`)} className="flex min-w-0 items-center gap-2.5 hover:underline">
                             <Image
                               src={championIconUrl(version, champ?.id ?? "Unknown")}
-                              alt={name}
+                              alt=""
                               width={30}
                               height={30}
                               sizes="30px"
@@ -163,12 +163,13 @@ export default async function HomePage({
                               className="rounded-md"
                             />
                             <span className="min-w-0">
-                              <span className="block truncate font-medium">{name}</span>
-                              {title ? <span className="block truncate text-xs text-muted">{title}</span> : null}
+                              <span className="block wrap-anywhere font-medium">{name}</span>
+                              <span className="block text-xs text-muted sm:hidden">{roleDisplayLabel(entry.role)}</span>
+                              {title ? <span className="hidden truncate text-xs text-muted sm:block">{title}</span> : null}
                             </span>
                           </Link>
                         </td>
-                        <td className="px-3 py-2.5 text-xs text-fg/80">
+                        <td className="hidden px-3 py-2.5 text-xs text-fg/80 sm:table-cell">
                           <span className="inline-flex items-center gap-1.5">
                             <LaneIcon role={entry.role} className="h-4 w-4 shrink-0 text-muted" />
                             {roleDisplayLabel(entry.role)}
@@ -176,8 +177,9 @@ export default async function HomePage({
                         </td>
                         <td className="px-3 py-2.5 text-right text-fg/90">
                           {formatPercent(entry.winRate, { decimals: 2 })}
+                          <span className="type-caption block text-muted sm:hidden">{formatGames(entry.games)} games</span>
                         </td>
-                        <td className="px-3 py-2.5 text-right text-fg/70">{formatGames(entry.games)}</td>
+                        <td className="hidden px-3 py-2.5 text-right text-fg/70 sm:table-cell">{formatGames(entry.games)}</td>
                       </tr>
                     );
                   })}

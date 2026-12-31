@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import { DataBar } from "@/components/ui/DataBar";
 import { Card } from "@/components/ui/Card";
+import { championHref } from "@/lib/championLinks";
 import { formatCount } from "@/lib/datasetStats";
 import { adjacentPatchDelta, RESEARCH_REGIONS, researchHref, signedNumber, type HistoricalCatalog, type HistoricalDimension,
   type HistoricalPoint, type HistoricalResearch, type HistoricalScope, type ResearchFilters } from "@/lib/historicalResearch";
@@ -206,7 +207,12 @@ export function HistoricalResearchDashboard({ report, catalog, filters, champion
           <p className="text-sm text-muted">{report.role === "ALL" ? "All roles" : roleDisplayLabel(report.role)} · {regionLabel(report.region)} · {rankTierDisplayLabel(report.rankTier)}</p>
           <p className="text-xs text-muted type-tabular">{formatCount(total)} observed champion games · {report.trend.length} patches · {formatCount(report.minimumGames)}-game minimum for rate display</p>
         </div>
-        <Link href={`/lol/champions/${report.championId}`} className="rounded-control border border-border bg-surface px-3 py-2 text-sm font-semibold text-fg hover:bg-surface-2">Champion details</Link>
+        <Link
+          href={championHref(report.championId, { ...filters, patch: filters.endingPatch })}
+          className="rounded-control border border-border bg-surface px-3 py-2 text-sm font-semibold text-fg hover:bg-surface-2"
+        >
+          Champion details
+        </Link>
       </div>
       {total === 0 ? <div className="rounded-card border border-dashed border-border px-5 py-8 text-center">
         <h3 className="font-semibold text-fg">No materialized games match these filters yet</h3>

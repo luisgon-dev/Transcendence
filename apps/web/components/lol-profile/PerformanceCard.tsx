@@ -13,6 +13,7 @@ import {
   type MatchSummary,
   type ProfileFullHistoryStatus,
   type ProfileOverviewStats,
+  type RankInfo,
   type ProfileSeasonMetadata
 } from "@/components/lol-profile/shared";
 
@@ -68,14 +69,21 @@ function formatStat(value: number | null | undefined, decimals: number): string 
   return value.toFixed(decimals);
 }
 
-function formatHistoryCoverage(history: ProfileFullHistoryStatus | null | undefined): string | null {
+export function formatHistoryCoverage(
+  history: Pick<ProfileFullHistoryStatus, "status" | "completedMatchCount" | "riotTotal"> | null | undefined,
+  tracked: number | undefined,
+  soloRank?: Pick<RankInfo, "wins" | "losses"> | null
+): string | null {
+  // The history checkpoint can predate the rank shown in the profile header.
+  if (soloRank && tracked != null) {
+    const total = soloRank.wins + soloRank.losses;
+    if (tracked === total) return `Matches the Solo/Duo record · ${formatGames(total)} games`;
+    return `${formatGames(tracked)} tracked · ${formatGames(total)} in the latest Solo/Duo record`;
+  }
   if (!history) return null;
   const riotTotal = history.riotTotal;
   if (typeof riotTotal === "number") {
-    const delta = history.rankedCountDelta ?? history.completedMatchCount - riotTotal;
-    if (delta === 0) return `Matches Riot’s ranked total · ${formatGames(riotTotal)} games`;
-    const sign = delta > 0 ? "+" : "";
-    return `${formatGames(history.completedMatchCount)} tracked · Riot reports ${formatGames(riotTotal)} · ${sign}${delta} difference`;
+    return `At last history check · ${formatGames(history.completedMatchCount)} tracked · ${formatGames(riotTotal)} reported by Riot`;
   }
 
   const normalized = history.status.replaceAll("_", " ").toLowerCase();
@@ -92,13 +100,17 @@ export function PerformanceCard({
   overviewStats,
   championStatic,
   activeSeason,
-  fullHistory
+  fullHistory,
+  soloRank,
+  viewingSubset
 }: {
   matches: MatchSummary[];
   overviewStats?: ProfileOverviewStats | null;
   championStatic?: ChampionStatic | null;
   activeSeason?: ProfileSeasonMetadata | null;
   fullHistory?: ProfileFullHistoryStatus | null;
+  soloRank?: RankInfo | null;
+  viewingSubset?: boolean;
 }) {
   // Resolve each role's signature pick to a champion name via static data; championId is the
   // source of truth (the profile's aggregate champion stats no longer carry a placeholder name).
@@ -147,8 +159,8 @@ export function PerformanceCard({
 
   const hasRoles = roleRows.length > 0;
   const hasAverages = overviewStats != null;
-  const recentForm = deriveRecentForm(matches);
-  const coverageLabel = formatHistoryCoverage(fullHistory);
+  const recentForm = viewingSubset ? null : deriveRecentForm(matches);
+  const coverageLabel = formatHistoryCoverage(fullHistory, overviewStats?.totalMatches, soloRank);
   if (!hasRoles && !hasAverages && !recentForm) return null;
 
   return (
@@ -219,7 +231,7 @@ export function PerformanceCard({
               </svg>
               <span className="type-caption font-semibold text-fg/85">By role</span>
             </span>
-            <span className="type-caption text-muted">From last {formatGames(matches.length)} {plural(matches.length, "game")}</span>
+            <span className="type-caption text-muted">{formatGames(matches.length)} {plural(matches.length, "game")} on this page</span>
           </summary>
           <div className="mt-1 grid divide-y divide-border/70">
             {roleRows.map((row) => (

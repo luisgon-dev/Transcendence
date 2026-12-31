@@ -57,9 +57,11 @@ export function buildProBuildPageHref(
     region: string;
     scope?: ProBuildScope;
     patch: string | null;
+    rankTier?: string | null;
   }
 ): string {
   const params = buildProBuildFilterParams(filters);
+  if (filters.rankTier) params.set("rankTier", filters.rankTier);
   const qs = params.toString();
   return qs ? `/lol/pro-builds/${championId}?${qs}` : `/lol/pro-builds/${championId}`;
 }

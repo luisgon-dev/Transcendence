@@ -292,7 +292,7 @@ export function TierListTable({
                   <button
                     type="button"
                     onClick={() => applySort(column.sortKey!)}
-                    className="inline-flex items-center gap-1 select-none transition-colors hover:text-fg"
+                    className="inline-flex min-h-6 items-center gap-1 select-none transition-colors hover:text-fg"
                     aria-label={`Sort by ${column.label}${active ? `, currently ${sortDir === "asc" ? "ascending" : "descending"}` : ""}`}
                   >
                     {column.label}
@@ -344,23 +344,24 @@ export function TierListTable({
           </td>
         ) : null}
         <td className="px-2 py-2.5 md:px-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 md:flex-nowrap">
             <Link
               href={`/lol/champions/${entry.championId}?${rowQuery}`}
               prefetch={false}
-              className="group flex min-w-0 items-center gap-2.5"
+              className="group flex min-h-8 min-w-0 items-center gap-1.5 sm:gap-2.5"
             >
               <ChampionIcon
                 version={version}
                 championSlug={championSlug}
-                alt={championName}
+                alt=""
                 size={30}
-                className="rounded-md ring-1 ring-border/60"
+                className="hidden shrink-0 rounded-md ring-1 ring-border/60 min-[360px]:block"
               />
               <span className="min-w-0">
-                <span className="block truncate font-semibold text-fg group-hover:text-primary">
+                <span className="block wrap-anywhere font-semibold text-fg group-hover:text-primary">
                   {championName}
                 </span>
+                {showRoles && <span className="type-caption block text-muted sm:hidden">{roleDisplayLabel(entry.role)}</span>}
                 {championSubtitle ? (
                   <span className="type-caption hidden truncate text-muted md:block">
                     {championSubtitle}
@@ -385,7 +386,7 @@ export function TierListTable({
           </span>
         </td> : null}
         <td className="px-2 py-2.5 text-right md:px-3">
-          <DataBar value={entry.winRate} games={entry.games} decimals={2} className="justify-end" />
+          <DataBar value={entry.winRate} games={entry.games} decimals={2} className="justify-end max-sm:[&>span:first-child]:hidden" />
         </td>
         <td className="hidden px-3 py-2.5 text-right md:table-cell">
           <span
@@ -457,7 +458,7 @@ export function TierListTable({
   return (
     // One delegated tooltip for the whole board: the per-row Strength hovers
     // are `data-tooltip` attributes, not 170 Radix roots. See TooltipZone.
-    <TooltipZone className="grid gap-3">
+    <TooltipZone className="grid grid-cols-1 gap-3">
       <div className="px-1">
         <div className="relative w-full sm:max-w-xs">
           <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
@@ -559,7 +560,7 @@ export function TierListTable({
           )}
         </Card>
       ) : (
-        <div className={cn("grid gap-4", showTierRail ? "xl:grid-cols-[180px_minmax(0,1fr)]" : "")}>
+        <div className={cn("grid grid-cols-1 gap-4", showTierRail ? "xl:grid-cols-[180px_minmax(0,1fr)]" : "")}>
           {showTierRail ? (
             <div className="hidden xl:block">
               <TierSpine
@@ -573,7 +574,7 @@ export function TierListTable({
 
           <Card className="overflow-clip p-0">
             {isDefaultSort && groups ? (
-              <div className="grid">
+              <div className="grid grid-cols-1">
                 {[...groups].map(([tier, tierEntries], tierIdx) => {
                   return (
                     <section

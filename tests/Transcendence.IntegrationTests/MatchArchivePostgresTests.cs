@@ -479,6 +479,8 @@ public sealed partial class MatchArchivePostgresTests(PostgresIntegrationFixture
         await MatchArchiveFiles.WriteAtomicAsync(Path.Combine(directory, "_manifest.json"), JsonSerializer.Serialize(manifest, MatchArchiveFiles.Json), ct);
         await using var reader = await adapter.TryOpenAsync(source, ct);
         await Assert.ThrowsAsync<HistoricalColumnarReadException>(() => reader!.ReadRosterAsync(ct));
+        (await adapter.IsCurrentAsync(source, ct)).Should().BeFalse();
+        (await adapter.TryOpenAsync(source, ct)).Should().BeNull();
     }
 
     [Fact]

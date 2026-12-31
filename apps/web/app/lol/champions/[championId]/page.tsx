@@ -1,5 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { cache, Suspense } from "react";
 import type { components } from "@transcendence/api-client";
@@ -228,18 +229,12 @@ export default async function ChampionDetailPage({
   const resolvedParams = await params;
   const resolvedSearchParams = (searchParams ? await searchParams : undefined) ?? {};
   const championId = Number(resolvedParams.championId);
-  if (!Number.isFinite(championId) || championId <= 0) {
-    return (
-      <BackendErrorCard
-        title="Champion"
-        message="That champion link is invalid."
-      />
-    );
-  }
+  if (!Number.isSafeInteger(championId) || championId <= 0) notFound();
 
   // Identity (cached static data) — paints the shell immediately while the profile streams in.
   const { version, champions } = await fetchChampionMap();
   const champ = champions[String(championId)];
+  if (!champ && Object.keys(champions).length) notFound();
   const champName = championDisplayName(champ);
   const champSlug = champ?.id ?? "Unknown";
   return (
@@ -349,7 +344,8 @@ async function ChampionHeroMeta({
     !profile.matchupsState || profile.matchupsState === "Ready" ? matchups?.sample : null
   );
   const linkParams = new URLSearchParams();
-  if (normalizedRankTier) linkParams.set("rankTier", normalizedRankTier);
+  linkParams.set("rankTier", normalizedRankTier ?? "all");
+  if (effectiveRole !== "ALL") linkParams.set("role", effectiveRole);
   if (activeRegion !== "ALL") linkParams.set("region", activeRegion);
   if (selectedPatch) linkParams.set("patch", selectedPatch);
   const linkQuery = linkParams.toString();
@@ -795,7 +791,7 @@ async function ChampionSections({
                 subtitle={`Lane matchups for ${champName} as ${roleDisplayLabel(effectiveRole)}`}
                 rows={matchupRows}
                 version={version}
-                linkQuery={linkQuery}
+                linkQuery={`${linkQuery}&role=${effectiveRole}`}
               />
               {profile.matchupsComputedAtUtc ? <UpdatedAgo timestamp={profile.matchupsComputedAtUtc} className="mt-3 text-xs" /> : null}
             </>

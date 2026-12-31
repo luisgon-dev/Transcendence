@@ -1,5 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import type { components } from "@transcendence/api-client";
 
 import { BackendErrorCard } from "@/components/BackendErrorCard";
@@ -13,12 +14,15 @@ import { buttonClassName } from "@/components/ui/buttonStyles";
 import { DataBar } from "@/components/ui/DataBar";
 import { fetchBackendJson, type BackendJsonResult } from "@/lib/backendCall";
 import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
+import { championHref } from "@/lib/championLinks";
+import { normalizeRankTierParam } from "@/lib/ranks";
 import { cn } from "@/lib/cn";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
 import { formatDateTimeMs, formatGames, formatPercent, formatRelativeTime, plural } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { fetchLolAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import {
+  buildProBuildFilterParams,
   buildProBuildPageHref,
   mostCommon,
   normalizeProBuildPatch,
@@ -136,7 +140,7 @@ export default async function ProBuildsChampionPage({
   searchParams
 }: {
   params: Promise<{ championId: string }>;
-  searchParams?: Promise<{ role?: string; region?: string; scope?: string; patch?: string }>;
+  searchParams?: Promise<{ role?: string; region?: string; scope?: string; patch?: string; rankTier?: string }>;
 }) {
   const resolvedParams = await params;
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
@@ -144,13 +148,14 @@ export default async function ProBuildsChampionPage({
     resolvedSearchParams?.region
   );
   const championId = Number(resolvedParams.championId);
-  if (!Number.isFinite(championId) || championId <= 0) {
-    return <BackendErrorCard title="Pro Solo Queue" message="That champion link is invalid." />;
-  }
+  if (!Number.isSafeInteger(championId) || championId <= 0) notFound();
 
   const roleFilter = normalizeProBuildRole(resolvedSearchParams?.role);
   const scopeFilter = normalizeProBuildScope(resolvedSearchParams?.scope);
   const patchFilter = normalizeProBuildPatch(resolvedSearchParams?.patch);
+  // Keep the return link scoped without filtering the pro sample by the visitor's rank.
+  const tier = resolvedSearchParams?.rankTier;
+  const rankTier = tier?.toUpperCase() === "ALL" ? "all" : normalizeRankTierParam(tier);
 
   const proFilterQuery = new URLSearchParams();
   if (roleFilter !== "ALL") proFilterQuery.set("role", roleFilter);
@@ -178,6 +183,8 @@ export default async function ProBuildsChampionPage({
       )
     ]);
 
+  const champion = champions[String(championId)];
+  if (!champion && Object.keys(champions).length) notFound();
   if (!winratesRes.ok && !proBuildsRes.ok) {
     return (
       <BackendErrorCard
@@ -202,7 +209,6 @@ export default async function ProBuildsChampionPage({
 
   const winrates = winratesRes.ok ? winratesRes.body : null;
   const proBuilds = proBuildsRes.ok ? proBuildsRes.body : null;
-  const champion = champions[String(championId)];
   const championName = championDisplayName(champion);
   const recentMatches = proBuilds?.recentProMatches ?? [];
   const topPlayers = proBuilds?.topPlayers ?? [];
@@ -237,6 +243,8 @@ export default async function ProBuildsChampionPage({
   if (activeRegion !== "ALL") roleExtraParams.region = activeRegion;
   if (scopeFilter !== "pro") roleExtraParams.scope = scopeFilter;
   if (patchFilter) roleExtraParams.patch = patchFilter;
+  if (rankTier) roleExtraParams.rankTier = rankTier;
+  const boardParams = buildProBuildFilterParams({ role: "ALL", region: activeRegion, scope: scopeFilter, patch: null });
 
   return (
     <div className="grid grid-cols-1 gap-4">
@@ -265,7 +273,7 @@ export default async function ProBuildsChampionPage({
           />
           <div className="min-w-0 flex-1">
             <p className="type-caption text-muted">
-              <Link href="/lol/pro-builds" className="rounded-sm transition-colors hover:text-fg">
+              <Link href={`/lol/pro-builds${boardParams.size ? `?${boardParams}` : ""}`} className="rounded-sm transition-colors hover:text-fg">
                 Pro Solo Queue
               </Link>
             </p>
@@ -283,7 +291,7 @@ export default async function ProBuildsChampionPage({
             </p>
           </div>
           <Link
-            href={`/lol/champions/${championId}`}
+            href={championHref(championId, { role: effectiveRole, region: activeRegion, patch: patchFilter, rankTier })}
             className={buttonClassName({ variant: "outline", size: "sm" })}
           >
             {championName} stats
@@ -305,6 +313,7 @@ export default async function ProBuildsChampionPage({
                 role: effectiveRole,
                 region: activeRegion,
                 scope: includeOneTricks ? "pro" : "all",
+                rankTier,
                 patch: patchFilter
               })}
             />

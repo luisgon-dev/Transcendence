@@ -84,7 +84,8 @@ public record RecentMatchSummaryDto(
     IReadOnlyList<int> Items,
     MatchRuneSummaryDto Runes,
     MatchRuneDetailDto RunesDetail,
-    MatchPerformanceSummary Performance
+    MatchPerformanceSummary Performance,
+    bool EarlyEnd = false
 );
 
 public record MatchRuneSummaryDto(
@@ -113,4 +114,5 @@ public record PagedResultDto<T>(
     int PageSize,
     int TotalCount,
     int TotalPages,
-    MatchHistoryFacetsDto? Facets = null);
+    MatchHistoryFacetsDto? Facets = null,
+    MatchHistoryTotals? Totals = null);

@@ -186,7 +186,10 @@ export type MatchSummary = {
   items: number[];
   runesDetail: MatchRuneDetail;
   performance?: MatchPerformance | null;
+  earlyEnd?: boolean;
 };
+
+export type MatchHistoryTotals = components["schemas"]["MatchHistoryTotals"];
 
 export type PagedResultDto<T> = {
   items: T[];
@@ -194,6 +197,7 @@ export type PagedResultDto<T> = {
   pageSize: number;
   totalCount: number;
   totalPages: number;
+  totals?: MatchHistoryTotals | null;
   facets?: {
     queues: Array<{ queueId: number; queueType: string; queueFamily: string }>;
     championIds: number[];
@@ -334,10 +338,13 @@ export function normalizeInitialQueue(value?: string) {
   if (value.startsWith("id:") || value.startsWith("type:") || value.startsWith("family:")) return value;
 
   if (/^\d+$/.test(value)) return `id:${value}`;
-  if (value.includes("_")) return `family:${value}`;
-
-  const normalizedLabel = formatQueueLabel(value);
-  return `label:${normalizedLabel}`;
+  const label = formatQueueLabel(value);
+  const family = ({
+    "Ranked Solo/Duo": "RANKED_SOLO_DUO", "Ranked Flex": "RANKED_FLEX", "Normal (SR)": "NORMAL_SR",
+    ARAM: "ARAM", Clash: "CLASH", Arena: "ARENA", "Rotating Mode": "ROTATING",
+    Custom: "CUSTOM", "Co-op vs AI": "BOT", Other: "OTHER"
+  } as Record<string, string>)[label];
+  return family ? `family:${family}` : "ALL";
 }
 
 export function normalizeInitialSort(value?: string): MatchSortOption {

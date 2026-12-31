@@ -73,6 +73,7 @@ export default async function SummonerProfilePage({
   searchParams?: Promise<{
     page?: string;
     queue?: string;
+    role?: string;
     sort?: string;
     champion?: string;
     expandMatchId?: string;
@@ -80,7 +81,8 @@ export default async function SummonerProfilePage({
 }) {
   const resolvedParams = await params;
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
-  const initialPage = Math.max(1, Number(resolvedSearchParams?.page ?? "1") || 1);
+  const page = Number(resolvedSearchParams?.page);
+  const initialPage = Number.isInteger(page) && page > 0 && page <= 2147483647 ? page : 1;
 
   // Some environments appear to provide the dynamic param key with different casing.
   const paramsAny = resolvedParams as unknown as Record<string, unknown>;
@@ -149,6 +151,7 @@ export default async function SummonerProfilePage({
         riotIdRaw={riotIdRaw}
         initialPage={initialPage}
         initialQueue={resolvedSearchParams?.queue ?? "ALL"}
+        initialRole={resolvedSearchParams?.role ?? "ALL"}
         initialSort={resolvedSearchParams?.sort ?? "DATE_DESC"}
         initialChampion={resolvedSearchParams?.champion ?? ""}
         initialExpandMatchId={resolvedSearchParams?.expandMatchId ?? null}
@@ -165,6 +168,7 @@ async function SummonerProfileData({
   riotIdRaw,
   initialPage,
   initialQueue,
+  initialRole,
   initialSort,
   initialChampion,
   initialExpandMatchId
@@ -176,6 +180,7 @@ async function SummonerProfileData({
   riotIdRaw: unknown;
   initialPage: number;
   initialQueue: string;
+  initialRole: string;
   initialSort: string;
   initialChampion: string;
   initialExpandMatchId: string | null;
@@ -271,6 +276,7 @@ async function SummonerProfileData({
       initialError={initialError}
       initialPage={initialPage}
       initialQueue={initialQueue}
+      initialRole={initialRole}
       initialSort={initialSort}
       initialChampion={initialChampion}
       initialExpandMatchId={initialExpandMatchId}

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Transcendence.Service.Core.Services.Analysis.Interfaces;
+using Transcendence.Service.Core.Services.Analysis.Models;
 using Transcendence.Service.Core.Services.RiotApi.DTOs;
 using Transcendence.WebAPI.Models.Stats;
 
@@ -110,13 +111,29 @@ public class SummonerStatsController(
     ///     Gets recent matches for a summoner with pagination.
     /// </summary>
     [HttpGet("matches/recent")]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(PagedResultDto<RecentMatchSummaryDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> GetRecentMatches([FromRoute] Guid summonerId, [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20, [FromQuery] string? queueFamily = null,
         [FromQuery] List<int>? queueIds = null, [FromQuery] int? championId = null,
-        CancellationToken ct = default)
+        [FromQuery] string? role = null, [FromQuery] string? sort = null, CancellationToken ct = default)
     {
+        var lane = role?.Trim().ToUpperInvariant();
+        if (lane is "" or "ALL") lane = null;
+        if (lane is not (null or "TOP" or "JUNGLE" or "MIDDLE" or "BOTTOM" or "UTILITY"))
+            return Problem(statusCode: 400, detail: "Choose TOP, JUNGLE, MIDDLE, BOTTOM, UTILITY or ALL.");
+
+        RecentMatchSort? order = sort?.Trim().ToUpperInvariant() switch
+        {
+            null or "" or "DATE_DESC" => RecentMatchSort.Date,
+            "KDA_DESC" => RecentMatchSort.Kda,
+            "DMG_DESC" or "DAMAGE_DESC" => RecentMatchSort.Damage,
+            _ => null
+        };
+        if (order == null)
+            return Problem(statusCode: 400, detail: "Choose DATE_DESC, KDA_DESC or DMG_DESC.");
+
         var result = await matchHistoryService.GetRecentMatchesAsync(
             summonerId,
             page,
@@ -125,7 +142,8 @@ public class SummonerStatsController(
             queueIds,
             championId,
             includeFacets: true,
-            ct);
+            ct,
+            new RecentMatchSelection(lane, order.Value));
         var dto = new PagedResultDto<RecentMatchSummaryDto>(
             result.Items.Select(m => new RecentMatchSummaryDto(
                 m.MatchId,
@@ -152,7 +170,8 @@ public class SummonerStatsController(
                     m.RunesDetail.PrimarySelections,
                     m.RunesDetail.SubSelections,
                     m.RunesDetail.StatShards),
-                m.Performance
+                m.Performance,
+                m.EarlyEnd
             )).ToList(),
             result.Page,
             result.PageSize,
@@ -167,7 +186,8 @@ public class SummonerStatsController(
                             value.QueueType,
                             value.QueueFamily))
                         .ToList(),
-                    result.Facets.ChampionIds)
+                    result.Facets.ChampionIds),
+            result.Totals
         );
         return Ok(dto);
     }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  matchKdaRatio,
+  normalizeRoleKey,
   normalizeInitialQueue,
   normalizeInitialSort,
   pickApiError,
@@ -23,7 +23,8 @@ import {
   type SummonerProfileResponse
 } from "@/components/lol-profile/shared";
 import { fetchAndConsumeWithTimeout } from "@/lib/fetchWithTimeout";
-import { championDisplayName } from "@/lib/gameDisplay";
+import { LANE_ROLES } from "@/lib/roles";
+import { normalizeSearchText } from "@/lib/searchNormalization";
 import { acceptedOperation, operationFailure, operationRequestSignal, pollOperation } from "@/lib/operations";
 import { formatQueueLabel } from "@/lib/queues";
 import {
@@ -264,6 +265,7 @@ export function useMatchHistory({
   championStatic,
   initialPage,
   initialQueue,
+  initialRole = "ALL",
   initialSort,
   initialChampion,
   initialExpandMatchId,
@@ -274,6 +276,7 @@ export function useMatchHistory({
   championStatic: ChampionStatic | null;
   initialPage: number;
   initialQueue: string;
+  initialRole?: string;
   initialSort: string;
   initialChampion: string;
   initialExpandMatchId: string | null;
@@ -284,98 +287,97 @@ export function useMatchHistory({
   const [queue, setQueue] = useState(normalizeInitialQueue(initialQueue));
   const [sort, setSort] = useState<MatchSortOption>(normalizeInitialSort(initialSort));
   const [championFilter, setChampionFilter] = useState(initialChampion.trim());
-  const [history, setHistory] = useState<PagedResultDto<MatchSummary> | null>(initialHistory);
-  const [historyBusy, setHistoryBusy] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [role, setRole] = useState(() => {
+    const token = normalizeRoleKey(initialRole);
+    return LANE_ROLES.some(lane => lane === token) ? token : "ALL";
+  });
+  const [retry, setRetry] = useState(0);
+  const selectedChampionId = useMemo(() => {
+    const token = championFilter.trim();
+    if (!token) return null;
+    if (/^[1-9]\d*$/.test(token) && Number(token) <= 2147483647) return Number(token);
+    const name = normalizeSearchText(token);
+    if (!name) return null;
+    const match = Object.entries(championStatic?.champions ?? {}).find(([, champ]) =>
+      normalizeSearchText(champ.name) === name || normalizeSearchText(champ.id) === name);
+    return match ? Number(match[0]) : null;
+  }, [championFilter, championStatic]);
+  const unresolved = Boolean(championFilter.trim()) && !selectedChampionId;
+  const championHint = unresolved ? "Choose a champion from the list or enter their full name." : null;
+  const historyKey = [summonerId, page, queue, role, sort, selectedChampionId, refreshRevision, retry].join(":");
+  const initialIsUnfiltered = queue === "ALL" && role === "ALL" && sort === "DATE_DESC" && !championFilter.trim();
+  const [loaded, setLoaded] = useState(() => ({
+    key: initialHistory && summonerId && initialIsUnfiltered && initialHistory.page === page ? historyKey : "",
+    history: initialHistory,
+    error: null as string | null
+  }));
+  const current = loaded.key === historyKey && !unresolved;
+  const history = current && !loaded.error ? loaded.history : null;
+  const historyError = current ? loaded.error : null;
+  const historyBusy = Boolean(summonerId) && !unresolved && !current;
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(initialExpandMatchId);
   const [details, setDetails] = useState<Record<string, MatchDetail | null>>({});
   const [detailBusy, setDetailBusy] = useState<Record<string, boolean>>({});
   const [detailFailed, setDetailFailed] = useState<Record<string, boolean>>({});
   const detailRequests = useRef(new Map<string, AbortController>());
-  const initialIsUnfiltered = normalizeInitialQueue(initialQueue) === "ALL" && !initialChampion.trim();
-  const serverHistoryKey = useRef(
-    initialHistory && summonerId && initialIsUnfiltered
-      ? `${summonerId}:${initialHistory.page}:ALL:-`
-      : null
-  );
 
   const queueOptions = useMemo<QueueOption[]>(() => {
     const options = new Map<string, QueueOption>();
-    options.set("ALL", { value: "ALL", label: "All Queues" });
-    for (const facet of history?.facets?.queues ?? []) {
+    options.set("ALL", { value: "ALL", label: "All queues" });
+    for (const facet of loaded.history?.facets?.queues ?? []) {
       const value = `family:${facet.queueFamily}`;
-      if (!options.has(value)) {
-        options.set(value, {
-          value,
-          label: formatQueueLabel(facet.queueType, facet.queueId)
-        });
-      }
+      if (!options.has(value)) options.set(value, { value, label: formatQueueLabel(facet.queueFamily) });
+    }
+    if (!options.has(queue)) {
+      options.set(queue, { value: queue, label: formatQueueLabel(queue.split(":")[1]) });
     }
     return [...options.values()];
-  }, [history?.facets?.queues]);
+  }, [loaded.history?.facets?.queues, queue]);
 
   const championOptions = useMemo(() => {
-    return (history?.facets?.championIds ?? [])
-      .map((id) => ({
-        id,
-        label: championDisplayName(championStatic?.champions[String(id)])
-      }))
+    const champions = championStatic?.champions ?? {};
+    return (loaded.history?.facets?.championIds ?? Object.keys(champions).map(Number))
+      .map(id => ({ id, label: champions[String(id)]?.name ?? String(id) }))
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [championStatic?.champions, history?.facets?.championIds]);
+  }, [championStatic, loaded.history?.facets?.championIds]);
 
-  const selectedChampionId = useMemo(() => {
-    const token = championFilter.trim().toLowerCase();
-    if (!token) return null;
-    const numeric = Number(token);
-    if (Number.isInteger(numeric) && numeric > 0) return numeric;
-    return championOptions.find((option) => option.label.toLowerCase() === token)?.id ?? null;
-  }, [championFilter, championOptions]);
-
-  const requestFilterKey = `${queue}:${selectedChampionId ?? "-"}`;
   useEffect(() => {
-    if (!summonerId) return;
-    const historyKey = `${summonerId}:${page}:${requestFilterKey}`;
-    if (refreshRevision === 0 && serverHistoryKey.current === historyKey) return;
-    serverHistoryKey.current = null;
-    let cancelled = false;
+    if (!summonerId || !historyBusy) return;
+    const controller = new AbortController();
     void (async () => {
-      setHistoryBusy(true);
-      setHistoryError(null);
       try {
         const params = new URLSearchParams({ page: String(page), pageSize: "20" });
         if (queue.startsWith("family:")) params.set("queueFamily", queue.slice(7));
         else if (queue.startsWith("id:")) params.append("queueIds", queue.slice(3));
         else if (queue.startsWith("type:")) params.set("queueFamily", queue.slice(5));
         if (selectedChampionId) params.set("championId", String(selectedChampionId));
+        if (role !== "ALL") params.set("role", role);
+        if (sort !== "DATE_DESC") params.set("sort", sort);
         const res = await fetch(
           `${buildLolPublicSummonerByIdPath(summonerId)}/matches/recent?${params}`,
-          { cache: "no-store" }
+          { cache: "no-store", signal: controller.signal }
         );
-        const json = (await res.json().catch(() => null)) as
-          | PagedResultDto<MatchSummary>
-          | { message?: string }
-          | null;
-        if (!res.ok) {
-          if (!cancelled) {
-            setHistoryError(
-              json && "message" in json ? json.message ?? "Couldn't load matches. Try again." : "Couldn't load matches. Try again."
-            );
-          }
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !Array.isArray(json?.items)) {
+          throw new Error(typeof json?.message === "string" ? json.message : "Couldn't load matches. Try again.");
+        }
+        if (controller.signal.aborted) return;
+        if (page > 1 && page > json.totalPages) {
+          setPage(Math.max(1, json.totalPages));
           return;
         }
-        if (!cancelled) setHistory(json as PagedResultDto<MatchSummary>);
-      } catch (errorValue) {
-        if (!cancelled) {
-          setHistoryError(errorValue instanceof Error ? errorValue.message : "Couldn't load matches. Try again.");
-        }
-      } finally {
-        if (!cancelled) setHistoryBusy(false);
+        setLoaded({ key: historyKey, history: json, error: null });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setLoaded(previous => ({
+          ...previous,
+          key: historyKey,
+          error: error instanceof Error ? error.message : "Couldn't load matches. Try again."
+        }));
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [page, queue, requestFilterKey, selectedChampionId, summonerId, refreshRevision]);
+    return () => controller.abort();
+  }, [page, queue, role, sort, historyBusy, historyKey, selectedChampionId, summonerId]);
 
   useEffect(() => {
     // Imported matches can change detail/stat enrichment without changing their IDs.
@@ -392,13 +394,7 @@ export function useMatchHistory({
     };
   }, [refreshRevision, summonerId]);
 
-  const visibleMatches = useMemo(() => {
-    const sorted = [...(history?.items ?? [])];
-    if (sort === "KDA_DESC") sorted.sort((a, b) => matchKdaRatio(b) - matchKdaRatio(a));
-    else if (sort === "DMG_DESC") sorted.sort((a, b) => b.damageToChamps - a.damageToChamps);
-    else sorted.sort((a, b) => b.matchDate - a.matchDate);
-    return sorted;
-  }, [history?.items, sort]);
+  const visibleMatches = useMemo(() => history?.items ?? [], [history]);
 
   useEffect(() => {
     if (!history || !expandedMatchId) return;
@@ -447,8 +443,10 @@ export function useMatchHistory({
   return {
     page,
     queue,
+    role,
     sort,
     championFilter,
+    championHint,
     history,
     historyBusy,
     historyError,
@@ -461,6 +459,15 @@ export function useMatchHistory({
     detailFailed,
     retryDetail: loadDetail,
     toggleExpanded,
+    retryHistory: () => setRetry(value => value + 1),
+    setRole: (value: string) => { setRole(value); setPage(1); },
+    resetFilters: () => {
+      setRole("ALL");
+      setQueue("ALL");
+      setSort("DATE_DESC");
+      setChampionFilter("");
+      setPage(1);
+    },
     setQueue: (value: string) => { setQueue(value); setPage(1); },
     setChampionFilter: (value: string) => { setChampionFilter(value); setPage(1); },
     setSort: (value: MatchSortOption) => { setSort(value); setPage(1); },

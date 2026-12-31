@@ -424,7 +424,7 @@ public class SummonerStatsServiceTests
 
         detail.Should().NotBeNull();
         detail!.Participants.Should().ContainSingle();
-        detail.Participants[0].Items.Should().Equal([1001, 3006]);
+        detail.Participants[0].Items.Should().Equal([1001, 0, 0, 3006, 0, 0, 0]);
         detail.Participants[0].Runes.PrimaryStyleId.Should().Be(8000);
         detail.Participants[0].Runes.SubStyleId.Should().Be(8400);
         detail.Participants[0].Runes.PrimarySelections.Should().Equal([8005, 9111]);
@@ -729,7 +729,7 @@ public class SummonerStatsServiceTests
             kills: 1, deaths: 1, assists: 1);
         foreach (var (participant, slot, item) in new[]
                  {
-                     (newer, 2, 3006), (newer, 0, 3078), (older, 1, 6672), (newer, 1, 3071), (older, 0, 3031)
+                     (newer, 6, 3340), (newer, 2, 3006), (newer, 0, 3078), (older, 1, 6672), (newer, 1, 3071), (older, 0, 3031)
                  })
         {
             harness.Db.Set<MatchParticipantItem>().Add(new MatchParticipantItem
@@ -743,7 +743,7 @@ public class SummonerStatsServiceTests
             summoner.Id, 1, 20, null, null, null, includeFacets: false, CancellationToken.None);
 
         page.Items.Select(x => x.MatchDate).Should().Equal(2000, 1000);
-        page.Items[0].Items.Should().Equal(3078, 3071, 3006, 0, 0, 0, 0);
+        page.Items[0].Items.Should().Equal(3078, 3071, 3006, 0, 0, 0, 3340);
         page.Items[1].Items.Should().Equal(3031, 6672, 0, 0, 0, 0, 0);
     }
 

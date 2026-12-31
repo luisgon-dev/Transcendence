@@ -40,6 +40,7 @@ export function ProfileHeroCard({
   rankedEntries,
   recentForm,
   historyLoaded,
+  historyUnavailable,
   viewingSubset,
   accepted,
   error,
@@ -58,6 +59,7 @@ export function ProfileHeroCard({
   rankedEntries: RankedEntry[];
   recentForm: boolean[];
   historyLoaded?: boolean;
+  historyUnavailable?: boolean;
   viewingSubset?: boolean;
   accepted: RefreshNotice | null;
   error: ApiErrorResponse | null;
@@ -69,7 +71,7 @@ export function ProfileHeroCard({
   const primaryRank = primary?.rank;
   const emblem = rankEmblemUrl(primaryRank?.tier);
   const rankGames = primaryRank ? primaryRank.wins + primaryRank.losses : 0;
-  const rankWr = rankGames > 0 ? (primaryRank!.wins / rankGames) * 100 : null;
+  const rankWr = rankGames > 0 ? primaryRank!.wins / rankGames : null;
 
   const signatureChampionId =
     profile?.topMastery?.[0]?.championId ?? profile?.topChampions?.[0]?.championId ?? null;
@@ -150,7 +152,7 @@ export function ProfileHeroCard({
                   {primaryRank.wins}W {primaryRank.losses}L
                   {rankWr != null ? (
                     <span className={`ml-1.5 ${winRateColorClass(rankWr)}`}>
-                      {formatPercent(rankWr, { input: "percent", decimals: 1 })}
+                      {formatPercent(rankWr, { input: "ratio", decimals: 1 })}
                     </span>
                   ) : null}
                 </span>
@@ -166,9 +168,9 @@ export function ProfileHeroCard({
             <Button variant="outline" onClick={onRefresh} disabled={busy}>
               {busy ? "Requesting refresh…" : "Refresh profile"}
             </Button>
-            <Link className="min-h-11 content-center px-3 text-sm font-semibold text-primary" href={links.live}>Live game</Link>
-            <Link className="min-h-11 content-center px-3 text-sm font-semibold text-primary" href={links.multi}>Scout lobby</Link>
-            {profile?.summonerId ? <Link className="min-h-11 content-center px-3 text-sm font-semibold text-primary"
+            <Link className="inline-flex min-h-11 items-center rounded-control bg-surface/95 px-3 text-sm font-semibold text-fg hover:bg-surface-2 hover:text-primary" href={links.live}>Live game</Link>
+            <Link className="inline-flex min-h-11 items-center rounded-control bg-surface/95 px-3 text-sm font-semibold text-fg hover:bg-surface-2 hover:text-primary" href={links.multi}>Scout lobby</Link>
+            {profile?.summonerId ? <Link className="inline-flex min-h-11 items-center rounded-control bg-surface/95 px-3 text-sm font-semibold text-fg hover:bg-surface-2 hover:text-primary"
               href={`/lol/summoners/${encodeURIComponent(region.toLowerCase())}/${encodeRiotIdPath({ gameName, tagLine })}/coaching`}>Performance review</Link> : null}
             <FavoriteButton region={region} gameName={gameName} tagLine={tagLine} />
           </div>
@@ -181,7 +183,7 @@ export function ProfileHeroCard({
         {profile ? (
           <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/70 pt-3">
             <span className="type-caption font-semibold text-muted">
-              {historyLoaded && !recentForm.length
+              {historyUnavailable ? "Form unavailable" : historyLoaded && !recentForm.length
                 ? "No recent games to show"
                 : viewingSubset
                   ? `${recentForm.length || RECENT_FORM_SLOTS} selected`
@@ -194,7 +196,7 @@ export function ProfileHeroCard({
               <div
                 className="flex min-w-0 flex-1 items-center gap-1 sm:flex-none"
                 role="img"
-                aria-label={`${viewingSubset ? "Selected games" : "Recent form"}, latest first: ${recentForm
+                aria-label={`${viewingSubset ? "Selected games in list order" : "Recent form, latest first"}: ${recentForm
                   .map((win) => (win ? "Win" : "Loss"))
                   .join(", ")}`}
               >
@@ -209,7 +211,7 @@ export function ProfileHeroCard({
                   />
                 ))}
               </div>
-            ) : historyLoaded ? null : (
+            ) : historyLoaded || historyUnavailable ? null : (
               // Same pip geometry as the loaded strip, so the swap is a repaint and not a reflow.
               <div className="flex min-w-0 flex-1 items-center gap-1 sm:flex-none" aria-hidden="true">
                 {Array.from({ length: RECENT_FORM_SLOTS }).map((_, idx) => (
@@ -218,8 +220,9 @@ export function ProfileHeroCard({
               </div>
             )}
             {/* Same element and typography in both states so the line box is identical. */}
-            <span className="type-caption ml-auto w-full text-right text-muted sm:w-auto">
-              {recentForm.length > 0 && recentWr ? `${recentWr} WR · ${dataAge}` : dataAge}
+            <span className="type-caption ml-auto flex w-full items-center justify-between gap-3 text-muted sm:w-auto">
+              <a className="inline-flex min-h-8 items-center font-semibold text-fg underline-offset-4 hover:underline" href="#history">Match history ↓</a>
+              <span>{recentWr ? `${recentWr} WR · ` : ""}{dataAge ? `Updated ${dataAge}` : "Update time unknown"}</span>
             </span>
           </div>
         ) : null}

@@ -168,7 +168,7 @@ function ScoreboardRow({
                 {displayName}
               </Link>
             ) : (
-              <p className={cn("truncate text-sm font-medium", isCurrent ? "text-primary" : "text-fg/95")}>
+              <p className={cn("truncate text-sm font-medium", isCurrent ? "font-bold text-fg underline decoration-primary decoration-2 underline-offset-4" : "text-fg/95")}>
                 {displayName}
               </p>
             )}
@@ -202,7 +202,7 @@ function ScoreboardRow({
             content={
               <div className="grid gap-0.5 tabular-nums">
                 <span><span className="text-loss">■</span> Physical {physDmg.toLocaleString()}</span>
-                <span><span className="text-team-blue">■</span> Magic {magicDmg.toLocaleString()}</span>
+                <span><span className="text-info">■</span> Magic {magicDmg.toLocaleString()}</span>
                 <span><span className="text-fg">■</span> True {trueDmg.toLocaleString()}</span>
               </div>
             }
@@ -291,7 +291,7 @@ export function ScoreboardTeamTable({
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2 px-3">
         <div className="flex items-center gap-2">
-          <span className={cn("type-overline font-semibold", isBlue ? "text-team-blue" : "text-team-red")}>
+          <span className={cn("type-overline font-semibold", isBlue ? "text-info" : "text-danger")}>
             {isBlue ? "Blue Team" : "Red Team"}
           </span>
           <span className={cn("type-caption font-semibold", win ? "text-win" : "text-loss")}>

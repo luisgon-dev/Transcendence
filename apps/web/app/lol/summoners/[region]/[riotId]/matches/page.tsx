@@ -7,7 +7,7 @@ export default async function SummonerMatchesRedirectPage({
   searchParams
 }: {
   params: Promise<{ region: string; riotId: string }>;
-  searchParams?: Promise<{ page?: string; queue?: string }>;
+  searchParams?: Promise<{ page?: string; queue?: string; role?: string; sort?: string; champion?: string; expandMatchId?: string }>;
 }) {
   const resolvedParams = await params;
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
@@ -19,9 +19,11 @@ export default async function SummonerMatchesRedirectPage({
   const canonical = parsed ? encodeRiotIdPath(parsed) : riotIdPath;
 
   const qs = new URLSearchParams();
-  if (resolvedSearchParams?.page) qs.set("page", resolvedSearchParams.page);
-  if (resolvedSearchParams?.queue) qs.set("queue", resolvedSearchParams.queue);
+  for (const key of ["page", "queue", "role", "sort", "champion", "expandMatchId"] as const) {
+    const value = resolvedSearchParams?.[key];
+    if (typeof value === "string" && value) qs.set(key, value);
+  }
 
   const query = qs.toString();
-  redirect(`/lol/summoners/${encodeURIComponent(resolvedParams.region)}/${canonical}${query ? `?${query}` : ""}`);
+  redirect(`/lol/summoners/${encodeURIComponent(resolvedParams.region)}/${canonical}${query ? `?${query}` : ""}#history`);
 }

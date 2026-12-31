@@ -29,6 +29,54 @@ public sealed class RecentMatchLoadoutRouteTests(PostgresIntegrationFixture fixt
     public Task DisposeAsync() { fixture.RestoreHangfireLogger(); return Task.CompletedTask; }
 
     [Fact]
+    public async Task RecentRoute_FiltersAndOrdersBeforePaging_AndSummarizesOnlyCountedGames()
+    {
+        using var client = fixture.Factory.CreateClient();
+        var id = await SeedAsync(5);
+        await using var db = CreateContext();
+        var rows = await db.MatchParticipants.Where(p => p.SummonerId == id).OrderBy(p => p.Match.MatchDate).ToListAsync();
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            row.TeamPosition = index == 4 ? "MIDDLE" : "BOTTOM";
+            row.Kills = index == 0 ? 12 : 3;
+            row.Assists = 2;
+            row.Deaths = index == 0 ? 0 : 3;
+            row.TotalDamageDealtToChampions = index == 1 ? 40000 : 10000;
+            row.TotalMinionsKilled = 180;
+            row.NeutralMinionsKilled = 15;
+            row.Win = index != 2;
+            row.GameEndedInEarlySurrender = index == 3;
+        }
+        await db.SaveChangesAsync();
+        var route = $"/api/lol/summoners/{id}/matches/recent?pageSize=1&role=bottom&championId=266";
+        var recent = await GetAsync(client, route);
+        recent["totalCount"]!.GetValue<int>().Should().Be(4);
+        recent["items"]![0]!["earlyEnd"]!.GetValue<bool>().Should().BeTrue();
+        var totals = recent["totals"]!;
+        totals["wins"]!.GetValue<int>().Should().Be(2);
+        totals["losses"]!.GetValue<int>().Should().Be(1);
+        totals["earlyEnds"]!.GetValue<int>().Should().Be(1);
+        totals["kills"]!.GetValue<long>().Should().Be(18);
+        totals["damageToChamps"]!.GetValue<long>().Should().Be(60000);
+        totals["durationSeconds"]!.GetValue<long>().Should().Be(5400);
+        totals["creepScore"]!.GetValue<long>().Should().Be(585);
+
+        var kda = await GetAsync(client, route + "&sort=kda_desc");
+        kda["items"]![0]!["matchDate"]!.GetValue<long>().Should().Be(100000);
+        var damage = await GetAsync(client, route + "&sort=DMG_DESC");
+        damage["items"]![0]!["matchDate"]!.GetValue<long>().Should().Be(100001);
+        var next = await GetAsync(client, route + "&sort=DMG_DESC&page=2");
+        next["items"]![0]!["matchDate"]!.GetValue<long>().Should().Be(100003);
+        JsonNode.DeepEquals(next["totals"], totals).Should().BeTrue();
+        var empty = await GetAsync(client, route.Replace("bottom", "top"));
+        empty["totalCount"]!.GetValue<int>().Should().Be(0);
+        empty["facets"]!["championIds"]!.AsArray().Should().NotBeEmpty();
+        (await client.GetAsync(route + "&sort=anything")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await client.GetAsync(route.Replace("bottom", "other"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
     public async Task RecentRoute_ReusesLoadoutsAfterResponseInvalidation_AndAcrossFilters()
     {
         var recorder = new LoadoutReadRecorder();
@@ -329,8 +377,8 @@ public sealed class RecentMatchLoadoutRouteTests(PostgresIntegrationFixture fixt
         JsonNode mixed;
         if (mixedFirst) { mixed = await GetAsync(client, mixedRoute); single = await GetAsync(client, singleRoute); }
         else { single = await GetAsync(client, singleRoute); mixed = await GetAsync(client, mixedRoute); }
-        single["items"]![0]!["items"]!.AsArray().Select(x => x!.GetValue<int>()).Should().Equal(100, 104, 0, 0, 0, 0, 0);
-        mixed["items"]![0]!["items"]!.AsArray().Select(x => x!.GetValue<int>()).Should().Equal(100, 104, 0, 0, 0, 0, 0);
+        single["items"]![0]!["items"]!.AsArray().Select(x => x!.GetValue<int>()).Should().Equal(100, 0, 0, 0, 104, 0, 0);
+        mixed["items"]![0]!["items"]!.AsArray().Select(x => x!.GetValue<int>()).Should().Equal(100, 0, 0, 0, 104, 0, 0);
         mixed["items"]![1]!["items"]!.AsArray().Select(x => x!.GetValue<int>()).Should().Equal(0, 0, 0, 0, 0, 0, 0);
         single["items"]![0]!["runes"]!["primaryStyleId"]!.GetValue<int>().Should().Be(0);
         mixed["items"]![0]!["runes"]!["primaryStyleId"]!.GetValue<int>().Should().Be(8000);

@@ -108,6 +108,18 @@ Profile responses include additional season/history metadata:
 - `queueFamily` (optional; e.g. `ALL`, `RANKED_SOLO_DUO`, `RANKED_FLEX`, `NORMAL_SR`, `ARAM`, `CLASH`, `ARENA`, `ROTATING`, `BOT`, `CUSTOM`, `OTHER`)
 - `queueIds` (optional repeated query param for explicit queue IDs)
 - `championId` (optional; filters before pagination)
+- `role` accepts `TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY` or `ALL` (default). The filter uses the recorded team position.
+- `sort` accepts `DATE_DESC` (default), `KDA_DESC`, or `DMG_DESC` (`DAMAGE_DESC` is an alias).
+  KDA divides kills plus assists by at least one death. Damage is total champion damage.
+  Sorting applies to all filtered matches before paging. Ties use newest match first, then
+  descending match ID. Both parameters ignore case and unsupported values return HTTP 400.
+- `totals` contains wins, losses, earlyEnds, kills, deaths, assists, damageToChamps, creepScore
+  and durationSeconds for the entire filtered history. Games flagged by Riot for early surrender
+  or remake appear in the list with `earlyEnd=true` and count toward `totalCount` and `earlyEnds`
+  only. Farm and duration omit records with no positive duration. History covers retained matches
+  and may have a different scope and time span from ranked season statistics.
+- Match summaries and match detail participants return seven inventory slots in their recorded
+  positions. Zero marks an empty slot. The trinket remains at index six.
 - Responses include stable `facets.queues` and `facets.championIds` collected across the summoner's
   full stored history, independent of the current page and active filters.
 - Each match includes `performance`, a team-relative impact readout:

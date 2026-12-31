@@ -21,12 +21,10 @@ public class SummonerMatchHistoryService(
     ILogger<SummonerMatchHistoryService> logger)
     : ISummonerMatchHistoryService
 {
-    // Versioned because both payloads now carry required performance summaries.
-    // A new prefix avoids deserializing pre-deploy distributed-cache entries that
-    // were written against the older record constructors.
-    private const string RecentMatchesCacheKeyPrefix = "stats:recent:v2:";
+    // The page, filtered totals and early-ending marker must come from the same cache generation.
+    private const string RecentMatchesCacheKeyPrefix = "stats:recent:v3:";
     private const string LatestMatchDateCacheKeyPrefix = "stats:latest-match-date:";
-    private const string MatchDetailCacheKeyPrefix = "match:detail:v2:";
+    private const string MatchDetailCacheKeyPrefix = "match:detail:v3:";
     private const string MatchTimelineCacheKeyPrefix = "match:timeline:";
     private const string SummonerStatsCacheTagPrefix = "summoner-stats:";
 
@@ -50,7 +48,8 @@ public class SummonerMatchHistoryService(
         IReadOnlyCollection<int>? queueIds,
         int? championId,
         bool includeFacets,
-        CancellationToken ct)
+        CancellationToken ct,
+        RecentMatchSelection selection = default)
     {
         if (page <= 0) page = 1;
         if (pageSize <= 0 || pageSize > 100) pageSize = 20;
@@ -60,7 +59,7 @@ public class SummonerMatchHistoryService(
             ? string.Join(",", normalizedQueueIds)
             : "-";
         var cacheKey =
-            $"{RecentMatchesCacheKeyPrefix}{summonerId}:{page}:{pageSize}:{normalizedFamily}:{queueIdsCacheKey}:{championId?.ToString() ?? "-"}:{includeFacets}";
+            $"{RecentMatchesCacheKeyPrefix}{summonerId}:{page}:{pageSize}:{normalizedFamily}:{queueIdsCacheKey}:{championId?.ToString() ?? "-"}:{includeFacets}:{selection.Role ?? "ALL"}:{selection.Sort}";
         return await ExecuteStatsRequestAsync(
             "Failed to compute recent matches.",
             async token => await cache.GetOrCreateAsync(
@@ -73,6 +72,7 @@ public class SummonerMatchHistoryService(
                     normalizedQueueIds,
                     championId is > 0 ? championId : null,
                     includeFacets,
+                    selection,
                     cancel),
                 StatsCacheOptions,
                 tags: new[] { BuildSummonerStatsTag(summonerId) },
@@ -105,6 +105,7 @@ public class SummonerMatchHistoryService(
         IReadOnlyList<int> queueIds,
         int? championId,
         bool includeFacets,
+        RecentMatchSelection selection,
         CancellationToken ct)
     {
         var baseQuery = db.MatchParticipants
@@ -113,16 +114,36 @@ public class SummonerMatchHistoryService(
         var facets = includeFacets
             ? await LoadMatchHistoryFacetsAsync(baseQuery, ct)
             : null;
-        var query = ApplyRecentMatchFilters(
-                baseQuery,
-                queueFamily,
-                queueIds,
-                championId)
-            .AsNoTracking()
-            .OrderByDescending(mp => mp.Match.MatchDate)
-            .ThenByDescending(mp => mp.Match.MatchId);
+        var filtered = ApplyRecentMatchFilters(baseQuery, queueFamily, queueIds, championId);
+        if (selection.Role != null) filtered = filtered.Where(mp => mp.TeamPosition == selection.Role);
 
-        var total = await query.CountAsync(ct);
+        var totals = await filtered.GroupBy(_ => 1)
+            .Select(g => new MatchHistoryTotals(
+                g.Count(p => p.GameEndedInEarlySurrender != true && p.Win),
+                g.Count(p => p.GameEndedInEarlySurrender != true && !p.Win),
+                g.Count(p => p.GameEndedInEarlySurrender == true),
+                g.Sum(p => p.GameEndedInEarlySurrender == true ? 0L : p.Kills),
+                g.Sum(p => p.GameEndedInEarlySurrender == true ? 0L : p.Deaths),
+                g.Sum(p => p.GameEndedInEarlySurrender == true ? 0L : p.Assists),
+                g.Sum(p => p.GameEndedInEarlySurrender == true ? 0L : p.TotalDamageDealtToChampions),
+                g.Sum(p => p.GameEndedInEarlySurrender == true || p.Match.Duration <= 0
+                    ? 0L : p.TotalMinionsKilled + p.NeutralMinionsKilled),
+                g.Sum(p => p.GameEndedInEarlySurrender == true || p.Match.Duration <= 0 ? 0L : p.Match.Duration)))
+            .SingleOrDefaultAsync(ct) ?? new MatchHistoryTotals(0, 0, 0, 0, 0, 0, 0, 0, 0);
+        var total = totals.Wins + totals.Losses + totals.EarlyEnds;
+        if ((long)(page - 1) * pageSize >= total)
+            return new PagedResult<RecentMatchSummary>([], page, pageSize, total, facets, totals);
+
+        var ordered = selection.Sort switch
+        {
+            RecentMatchSort.Kda => filtered.OrderByDescending(mp =>
+                (mp.Kills + mp.Assists) / (double)(mp.Deaths > 0 ? mp.Deaths : 1))
+                .ThenByDescending(mp => mp.Match.MatchDate),
+            RecentMatchSort.Damage => filtered.OrderByDescending(mp => mp.TotalDamageDealtToChampions)
+                .ThenByDescending(mp => mp.Match.MatchDate),
+            _ => filtered.OrderByDescending(mp => mp.Match.MatchDate)
+        };
+        var query = ordered.ThenByDescending(mp => mp.Match.MatchId);
 
         List<RecentMatchProjection> participantData;
         try
@@ -151,7 +172,8 @@ public class SummonerMatchHistoryService(
                     mp.TotalMinionsKilled,
                     mp.NeutralMinionsKilled,
                     mp.SummonerSpell1Id,
-                    mp.SummonerSpell2Id))
+                    mp.SummonerSpell2Id,
+                    mp.GameEndedInEarlySurrender == true))
                 .ToListAsync(ct);
         }
         catch (Exception ex) when (ShouldUseConservativeRecentMatchRead(ex))
@@ -164,7 +186,7 @@ public class SummonerMatchHistoryService(
         }
 
         if (participantData.Count == 0)
-            return new PagedResult<RecentMatchSummary>([], page, pageSize, total, facets);
+            return new PagedResult<RecentMatchSummary>([], page, pageSize, total, facets, totals);
 
         // The page projection contains only the viewed summoner. Load the bounded set of
         // participants from those matches once so the displayed score is relative to real
@@ -175,9 +197,6 @@ public class SummonerMatchHistoryService(
 
         var loadouts = await RecentMatchLoadoutReader.LoadAsync(db, cache, logger, summonerId,
             participantData.ToDictionary(p => p.ParticipantId, p => p.LoadoutRevision), ct);
-        // Rendering pads item lists in place. Copy raw cache values on every render.
-        var itemsByParticipant = loadouts.ToDictionary(entry => entry.Key,
-            entry => entry.Value.Items.OrderBy(i => i.SlotIndex).Select(i => i.ItemId).ToList());
         var runesByParticipant = loadouts.ToDictionary(entry => entry.Key,
             entry => entry.Value.Runes.Select(r => new StoredRuneSelection(
                 r.RuneId, r.SelectionTree, r.SelectionIndex, r.StyleId)).ToList());
@@ -222,12 +241,8 @@ public class SummonerMatchHistoryService(
         // Map to final DTOs
         var items = participantData.Select(p =>
         {
-            var itemList = itemsByParticipant.GetValueOrDefault(p.ParticipantId) ?? new List<int>();
-            if (itemList.Count > 7)
-                itemList = itemList.Take(7).ToList();
-            // Ensure 7 slots (pad with 0s if needed)
-            while (itemList.Count < 7) itemList.Add(0);
-
+            var itemList = Slots(loadouts.GetValueOrDefault(p.ParticipantId)?.Items
+                .Select(i => (i.SlotIndex, i.ItemId)) ?? []);
             var runeSelections = runesByParticipant.GetValueOrDefault(p.ParticipantId) ?? [];
             var runeSummary = BuildRuneSummary(
                 runeSelections,
@@ -261,11 +276,12 @@ public class SummonerMatchHistoryService(
                 runeSummary,
                 runeDetail,
                 performanceByParticipant.GetValueOrDefault(p.ParticipantId) ??
-                BuildFallbackPerformance(p)
+                BuildFallbackPerformance(p),
+                p.EarlyEnd
             );
         }).ToList();
 
-        return new PagedResult<RecentMatchSummary>(items, page, pageSize, total, facets);
+        return new PagedResult<RecentMatchSummary>(items, page, pageSize, total, facets, totals);
     }
 
     private async Task<IReadOnlyDictionary<Guid, MatchPerformanceSummary>> LoadMatchPerformanceAsync(
@@ -373,7 +389,8 @@ public class SummonerMatchHistoryService(
                         mp.TotalMinionsKilled,
                         mp.NeutralMinionsKilled,
                         mp.SummonerSpell1Id,
-                        mp.SummonerSpell2Id
+                        mp.SummonerSpell2Id,
+                        mp.GameEndedInEarlySurrender
                     })
                     .SingleOrDefaultAsync(ct);
 
@@ -422,7 +439,8 @@ public class SummonerMatchHistoryService(
                     participant.TotalMinionsKilled,
                     participant.NeutralMinionsKilled,
                     participant.SummonerSpell1Id,
-                    participant.SummonerSpell2Id));
+                    participant.SummonerSpell2Id,
+                    participant.GameEndedInEarlySurrender == true));
             }
             catch (Exception ex) when (ShouldUseConservativeRecentMatchRead(ex))
             {
@@ -612,15 +630,22 @@ public class SummonerMatchHistoryService(
         );
     }
 
+    // Ingestion omits empty slots. Compacting the remaining items moves the trinket and
+    // changes the observed inventory. Always write into a fresh array, including on cache hits.
+    private static int[] Slots(IEnumerable<(int Slot, int Item)> items)
+    {
+        var slots = new int[7];
+        foreach (var (slot, item) in items)
+            if ((uint)slot < slots.Length) slots[slot] = item;
+        return slots;
+    }
+
     private static ParticipantDetailDto MapParticipant(
         Data.Models.LoL.Match.MatchParticipant p,
         Dictionary<int, RuneSelectionMetadata> runeMetadata,
         MatchPerformanceSummary performance)
     {
-        var items = p.Items
-            .OrderBy(i => i.SlotIndex)
-            .Select(i => i.ItemId)
-            .ToList();
+        var items = Slots(p.Items.Select(i => (i.SlotIndex, i.ItemId)));
 
         // Build runes structure from explicit selection data with metadata fallback for legacy rows.
         var runes = BuildRunesDto(
@@ -817,7 +842,8 @@ public class SummonerMatchHistoryService(
         int TotalMinionsKilled,
         int NeutralMinionsKilled,
         int SummonerSpell1Id,
-        int SummonerSpell2Id);
+        int SummonerSpell2Id,
+        bool EarlyEnd);
 
     private static bool ShouldUseConservativeRecentMatchRead(Exception ex)
     {

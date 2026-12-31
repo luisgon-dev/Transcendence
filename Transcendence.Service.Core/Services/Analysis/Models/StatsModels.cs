@@ -8,12 +8,21 @@ public record MatchHistoryFacets(
     IReadOnlyList<MatchHistoryQueueFacet> Queues,
     IReadOnlyList<int> ChampionIds);
 
+public enum RecentMatchSort { Date, Kda, Damage }
+
+public readonly record struct RecentMatchSelection(string? Role, RecentMatchSort Sort);
+
+// Sums use the complete filtered history. Early endings remain in the match list only.
+public record MatchHistoryTotals(int Wins, int Losses, int EarlyEnds, long Kills, long Deaths,
+    long Assists, long DamageToChamps, long CreepScore, long DurationSeconds);
+
 public record PagedResult<T>(
     IReadOnlyList<T> Items,
     int Page,
     int PageSize,
     int TotalCount,
-    MatchHistoryFacets? Facets = null)
+    MatchHistoryFacets? Facets = null,
+    MatchHistoryTotals? Totals = null)
 {
     public int TotalPages => (int)Math.Ceiling((double)TotalCount / PageSize);
 }
@@ -145,7 +154,8 @@ public record RecentMatchSummary(
     IReadOnlyList<int> Items,  // 7 item IDs (6 items + trinket), 0 for empty slots
     MatchRuneSummary Runes,
     MatchRuneDetail RunesDetail,
-    MatchPerformanceSummary Performance
+    MatchPerformanceSummary Performance,
+    bool EarlyEnd = false
 );
 
 /// <summary>

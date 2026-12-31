@@ -45,7 +45,12 @@ describe("profile statistics", () => {
       visionScore: 0, damageToChamps: 0, csPerMin: 6, summonerSpell1Id: 4, summonerSpell2Id: 7, items: [],
       runesDetail: { primaryStyleId: 0, subStyleId: 0, primarySelections: [], subSelections: [], statShards: [] }
     };
-    render(<PerformanceCard matches={[match, { ...match, matchId: "B", deaths: 4 }]} />);
+    render(<PerformanceCard matches={[
+      match, { ...match, matchId: "B", deaths: 4 },
+      { ...match, matchId: "C", queueId: 440, kills: 60 },
+      { ...match, matchId: "D", earlyEnd: true, kills: 60 }
+    ]} />);
     expect(screen.getByText("5.00 KDA")).toBeTruthy();
+    expect(screen.getByText("2 Solo/Duo games on this page")).toBeTruthy();
   });
 });

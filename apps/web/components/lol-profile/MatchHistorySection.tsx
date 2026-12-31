@@ -8,20 +8,21 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { ChevronRightIcon } from "@/components/ui/icons";
 import { cn } from "@/lib/cn";
 import { PerformanceIndicator } from "@/components/lol-profile/PerformanceIndicator";
 import { useStaticData } from "@/components/lol-profile/StaticDataContext";
 import {
   formatCompactNumber,
+  formatGames,
+  formatPercent,
   formatDateTimeMs,
   formatDurationSeconds,
   formatRelativeTime
 } from "@/lib/format";
 import { championDisplayName, itemDisplayName } from "@/lib/gameDisplay";
 import { formatQueueLabel } from "@/lib/queues";
-import { roleDisplayLabel } from "@/lib/roles";
+import { LANE_ROLES, roleDisplayLabel } from "@/lib/roles";
 import { encodeRiotIdPath } from "@/lib/riotid";
 import {
   championIconUrl,
@@ -38,6 +39,7 @@ import {
   type MatchDetail,
   type MatchSortOption,
   type MatchSummary,
+  type MatchHistoryTotals,
   type PagedResultDto,
   type QueueOption
 } from "@/components/lol-profile/shared";
@@ -61,6 +63,10 @@ export type MatchHistoryIdentity = {
 
 export type MatchHistoryFilters = {
   queue: string;
+  role: string;
+  championHint: string | null;
+  onRoleChange(value: string): void;
+  onReset(): void;
   championFilter: string;
   sort: MatchSortOption;
   queueOptions: QueueOption[];
@@ -77,6 +83,7 @@ export type MatchHistoryPageState = {
   historyBusy: boolean;
   historyError: string | null;
   visibleMatches: MatchSummary[];
+  onRetry(): void;
   onPreviousPage(): void;
   onNextPage(): void;
 };
@@ -140,7 +147,7 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
   return (
     <div
       className={`match-card-shell min-w-0 max-w-full ${
-        match.win ? "match-card-shell--win border-win/28" : "match-card-shell--loss border-loss/28"
+        match.earlyEnd ? "border-border" : match.win ? "match-card-shell--win border-win/28" : "match-card-shell--loss border-loss/28"
       } rounded-card border`}
     >
       <button
@@ -154,9 +161,9 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
           <div className="match-snapshot-identity min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span
-                className={`type-overline font-semibold ${match.win ? "text-win" : "text-loss"}`}
+                className={`type-overline font-semibold ${match.earlyEnd ? "text-muted" : match.win ? "text-win" : "text-loss"}`}
               >
-                {match.win ? "VICTORY" : "DEFEAT"}
+                {match.earlyEnd ? "EARLY END" : match.win ? "VICTORY" : "DEFEAT"}
               </span>
               <span className="text-border-strong" aria-hidden="true">·</span>
               <span className="type-caption font-medium text-fg/82">{queueLabel}</span>
@@ -300,7 +307,7 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
 
           <div className="match-snapshot-stats">
             <div className="flex flex-col items-start gap-2 @min-[36rem]:items-end">
-              <PerformanceIndicator performance={match.performance} compact />
+              {!match.earlyEnd ? <PerformanceIndicator performance={match.performance} compact /> : null}
               <p className="text-xl font-semibold leading-tight tracking-tight text-fg tabular-nums">
                 <span>{match.kills}</span>
                 <span className="text-muted"> / </span>
@@ -328,7 +335,7 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
       {expanded ? (
         <div id={matchPanelId} className="overflow-hidden">
           <div className="mt-4 border-t border-border/55 px-4 pt-4 md:px-5">
-            {match.queueId === 420 || (match.queueId === 0 && match.queueType === "420") ? (
+            {!match.earlyEnd && (match.queueId === 420 || (match.queueId === 0 && match.queueType === "420")) ? (
               <Link href={`/lol/summoners/${encodeURIComponent(region.toLowerCase())}/${encodeRiotIdPath({ gameName, tagLine })}/matches/${encodeURIComponent(match.matchId)}/review`}
                 className="mb-3 inline-flex min-h-11 items-center rounded-control border border-border bg-surface px-3 text-sm font-semibold text-primary hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-primary">Open post-game review</Link>
             ) : null}
@@ -364,10 +371,45 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
   );
 });
 
+const ROLE_OPTIONS = ["ALL", ...LANE_ROLES].map(value => ({
+  value, label: value === "ALL" ? "All lanes" : roleDisplayLabel(value)
+}));
+
+function HistoryTotals({ totals }: { totals: MatchHistoryTotals }) {
+  const games = totals.wins + totals.losses;
+  const stats = [
+    ["Record", `${formatGames(totals.wins)}W ${formatGames(totals.losses)}L`],
+    ["Win rate", games ? formatPercent(totals.wins / games, { input: "ratio" }) : "—"],
+    ["KDA", games ? ((totals.kills + totals.assists) / Math.max(1, totals.deaths)).toFixed(2) : "—"],
+    ["CS/min", totals.durationSeconds ? (60 * totals.creepScore / totals.durationSeconds).toFixed(1) : "—"],
+    ["Damage/game", games ? formatCompactNumber(totals.damageToChamps / games) : "—"]
+  ];
+  return (
+    <div className="border-y border-border/50 py-3">
+      <dl className="grid grid-cols-3 gap-x-2 gap-y-2 min-[440px]:grid-cols-5" aria-label="Results across all matching pages">
+        {stats.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-xs text-muted">{label}</dt>
+            <dd className="text-sm font-bold tabular-nums sm:text-base">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2 text-xs text-muted">
+        All matching pages · {formatGames(games)} {games === 1 ? "game" : "games"}
+        {totals.earlyEnds > 0 ? ` · ${totals.earlyEnds} early ${totals.earlyEnds === 1 ? "ending" : "endings"} excluded` : ""}
+      </p>
+    </div>
+  );
+}
+
 export function MatchHistorySection({
   identity: { region, gameName, tagLine, summonerId },
   filters: {
     queue,
+    role,
+    championHint,
+    onRoleChange,
+    onReset,
     championFilter,
     sort,
     queueOptions,
@@ -383,68 +425,86 @@ export function MatchHistorySection({
     historyBusy,
     historyError,
     visibleMatches,
+    onRetry,
     onPreviousPage,
     onNextPage
   },
   expansion: { expandedMatchId, details, detailBusy, detailFailed, onToggleExpanded, onRetryDetail },
 }: MatchHistorySectionProps) {
+  const filtered = queue !== "ALL" || role !== "ALL" || championFilter.trim() || sort !== "DATE_DESC";
+  function goToPage(change: () => void) {
+    change();
+    document.getElementById("history")?.focus({ preventScroll: true });
+    document.getElementById("history")?.scrollIntoView?.({ block: "start" });
+  }
   return (
-    <section className="flex min-w-0 max-w-full flex-col gap-5">
-      <Card className="profile-section-card min-w-0 max-w-full rounded-panel p-5 md:p-6">
+    <section id="history" tabIndex={-1} aria-label="Match history" className="flex min-w-0 max-w-full flex-col gap-5">
+      <Card className="profile-section-card min-w-0 max-w-full rounded-panel p-3 sm:p-5 md:p-6">
         <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <h2 className="type-title text-fg">Match history</h2>
-            <p className="type-caption type-tabular tabular-nums text-muted">
-              {(history?.totalCount ?? 0).toLocaleString()} games · page {history?.page ?? page} of{" "}
-              {history?.totalPages ?? 1}
-            </p>
+          <div className="flex items-center justify-between gap-x-2">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <h2 className="type-title text-fg">Match history</h2>
+              <p role="status" className="type-caption tabular-nums text-muted">
+                {historyBusy ? "Loading matches…" : history ? (
+                  <>{formatGames(history.totalCount)} stored {history.totalCount === 1 ? "game" : "games"}
+                    {history.totalPages > 1 ? ` · Page ${history.page} of ${history.totalPages}` : ""}</>
+                ) : null}
+              </p>
+            </div>
+            {filtered ? (
+              <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={onReset}>Reset filters</Button>
+            ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
-            <div className="max-w-full overflow-x-auto">
-              <SegmentedControl
-                options={queueOptions}
-                value={queue}
-                onValueChange={onQueueChange}
-                ariaLabel="Filter matches by queue"
-              />
+          <div className="grid min-w-0 grid-cols-2 items-start gap-2 border-t border-border/70 pt-3 lg:grid-cols-4">
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs font-medium text-muted">Queue</span>
+              <Select options={queueOptions} value={queue} onValueChange={onQueueChange}
+                ariaLabel="Filter matches by queue" className="w-full min-w-0" />
             </div>
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              <label htmlFor="match-champion-filter" className="sr-only">
-                Filter matches by champion
-              </label>
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs font-medium text-muted">Lane</span>
+              <Select options={ROLE_OPTIONS} value={role} onValueChange={onRoleChange}
+                ariaLabel="Filter matches by lane" className="w-full min-w-0" />
+            </div>
+            <label className="grid min-w-0 gap-1">
+              <span className="text-xs font-medium text-muted">Champion</span>
               <Input
-                id="match-champion-filter"
+                type="search"
                 list="match-champion-options"
-                placeholder="Filter champion"
+                aria-label="Champion filter"
+                placeholder="All champions"
                 value={championFilter}
                 onChange={(event) => onChampionFilterChange(event.currentTarget.value)}
-                className="h-9 w-[180px] bg-surface-2/55 text-sm shadow-inset"
+                className="h-11 w-full min-w-0 text-sm sm:h-9"
                 spellCheck={false}
               />
               <datalist id="match-champion-options">
-                {championOptions.map((option) => (
-                  <option key={`champion-filter-${option.id}`} value={option.label} />
-                ))}
+                {championOptions.map(option => <option key={option.id} value={option.label} />)}
               </datalist>
-              <Select
-                value={sort}
-                onValueChange={(v) => onSortChange(normalizeInitialSort(v))}
-                ariaLabel="Sort matches"
-                options={sortOptions}
-                className="w-[160px]"
-              />
+            </label>
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs font-medium text-muted">Sort by</span>
+              <Select value={sort} onValueChange={v => onSortChange(normalizeInitialSort(v))}
+                ariaLabel="Sort matches" options={sortOptions} className="w-full min-w-0" />
             </div>
           </div>
+          {championHint ? <p role="status" className="text-sm text-muted">{championHint}</p> : null}
+          {history?.totals && !historyBusy && !historyError && history.totalCount > 0 ? (
+            <HistoryTotals totals={history.totals} />
+          ) : null}
         </div>
 
-        {historyError ? <p className="mt-4 text-sm text-danger">{historyError}</p> : null}
+        {historyError ? (
+          <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-danger">{historyError}</p>
+            <Button type="button" variant="outline" size="sm" onClick={onRetry}>Retry matches</Button>
+          </div>
+        ) : null}
 
-        <div className="mt-4 flex flex-col gap-2">
-          {/* First load only (`!history`). Reserves the same rows as the dynamic-import
-              fallback and the route skeleton, so each handoff between them is a repaint
-              rather than a reflow. A refetch (paging, filters) keeps the previous page
-              on screen and needs no placeholder. */}
+        <div className="mt-4 flex flex-col gap-2" aria-busy={historyBusy}>
+          {/* Keep the loading rows aligned with the route fallback. A new scope must never display
+              the previous scope's games, totals or form, even if the request fails. */}
           {historyBusy && !history
             ? Array.from({ length: MATCH_PLACEHOLDER_ROWS }).map((_, i) => (
                 <Skeleton key={i} className="h-[6.5rem] w-full rounded-card" />
@@ -468,44 +528,26 @@ export function MatchHistorySection({
             />
           ))}
 
-          {!historyBusy && visibleMatches.length === 0 ? (
+          {!historyBusy && !historyError && !championHint && visibleMatches.length === 0 ? (
             <p className="surface-subtle rounded-card px-4 py-4 text-sm text-fg/80">
-              {queue !== "ALL" || championFilter.trim() ? (
-                "No matches found for these filters. Try a different queue or champion."
+              {queue !== "ALL" || role !== "ALL" || championFilter.trim() ? (
+                "No matches found. Try another queue, lane or champion."
               ) : (
-                "No ranked matches are on file. Refresh the profile to fetch recent games."
+                "No matches are on file. Refresh the profile to fetch recent games."
               )}
             </p>
           ) : null}
         </div>
 
-        <div className="mt-5 flex items-center justify-between">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={page <= 1 || historyBusy}
-            onClick={onPreviousPage}
-          >
-            Previous
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={historyBusy || (history ? history.page >= history.totalPages : false)}
-            onClick={onNextPage}
-          >
-            Next
-          </Button>
-        </div>
-
-        <p className="mt-3 text-xs text-muted">
-          <Link
-            href={`/lol/summoners/${region}/${encodeRiotIdPath({ gameName, tagLine })}/matches`}
-            className="rounded-control text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-          >
-            View full match history →
-          </Link>
-        </p>
+        {history && history.totalPages > 1 ? (
+          <nav className="mt-5 flex items-center justify-between gap-2" aria-label="Match pages">
+            <Button size="sm" variant="outline" disabled={page <= 1 || historyBusy}
+              onClick={() => goToPage(onPreviousPage)}>Previous</Button>
+            <span className="text-sm tabular-nums text-muted">{history.page} / {history.totalPages}</span>
+            <Button size="sm" variant="outline" disabled={page >= history.totalPages || historyBusy}
+              onClick={() => goToPage(onNextPage)}>Next</Button>
+          </nav>
+        ) : null}
       </Card>
     </section>
   );

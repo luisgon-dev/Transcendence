@@ -4,7 +4,7 @@ namespace Transcendence.Service.Core.Services.LiveGame.Interfaces;
 
 public interface ILiveGameService
 {
-    Task<LiveGameResponseDto> GetCurrentGameAsync(
+    Task<LiveGameResponseDto?> GetCurrentGameAsync(
         string platformRegion,
         string gameName,
         string tagLine,

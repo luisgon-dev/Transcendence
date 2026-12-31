@@ -540,18 +540,26 @@ Response: `{ patch, region, scope, champions[], sample }` where each champion en
 
 - `GET /api/lol/summoners/{region}/{gameName}/{tagLine}/live-game`
 - `POST /api/lol/summoners/{region}/{gameName}/{tagLine}/live-game/probe`
-- Returns the latest worker-observed snapshot. `lastUpdatedUtc` and `dataAgeSeconds` expose
-  freshness; the Web API does not call Riot directly.
+- GET returns the latest worker-observed snapshot, or `204 No Content` for an unknown profile or
+  missing snapshot. Only a saved negative Spectator check establishes `offline`. `lastUpdatedUtc`
+  and `dataAgeSeconds` expose freshness. The Web API does not call Riot directly.
 - The probe endpoint queues a fresh Spectator-V5 check on the credentialed worker and returns
   `202 OperationAcceptedResponse`. A fenced lease coalesces repeated checks; clients poll the
   owned operation for its exact saved observation, not the latest-snapshot GET. Live routes and
   exact operation GETs use the narrow AppOnly BFF allowlist.
-- Active-game participants include champion, summoner spells, selected perk IDs/styles, and a
-  stored-data analysis projection with the latest Solo/Duo rank, recent-20 win rate/KDA, signed current streak
-  (positive wins, negative losses), and the three most-played champions in that recent window.
-  The window skips unsuccessful fetches and early surrenders. KDA uses total takedowns and deaths.
-- Team summaries are directional scouting signals derived from the stored participant sample, not
-  predictions or live objective telemetry. Offline responses contain an empty participant list.
+- Active games include champion, summoner spells and selected perk IDs/styles. Participants without
+  a visible Riot ID have empty account identifiers and no personal analysis. Offline rosters are empty.
+- New observations have `analysis.historyQueue = RANKED_SOLO_DUO`. For each visible player with
+  a stored account on this platform, form uses the same up-to-20 completed games as lobby search.
+  `recentGames`, `recentWins`, win rate (0–1), total takedowns divided by at least one death, signed
+  streak and top three picks cover this window. `championGames`, `championWins` and `championWinRate`
+  describe the player's selected champion in that same sample. `lastMatchDate` is Unix milliseconds
+  and `rankObservedAtUtc` dates the Solo rank. Older snapshots without a scope may mix queues and
+  their legacy champion rate describes the whole cohort.
+- Team means use only players with recorded evidence and are null when absent. `recentPlayers`,
+  `championPlayers` and `rankedPlayers` give their denominators. The rank score uses Iron = 1
+  through Challenger = 10. The uncalibrated composite, estimated odds and strength/weakness tags
+  have been removed.
 
 ### Operational Health
 

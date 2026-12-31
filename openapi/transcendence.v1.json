@@ -4541,6 +4541,9 @@
               }
             }
           },
+          "204": {
+            "description": "No Content"
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -13678,6 +13681,10 @@
             "items": {
               "$ref": "#/components/schemas/TeamAnalysisDto"
             }
+          },
+          "historyQueue": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -13768,6 +13775,31 @@
             "items": {
               "$ref": "#/components/schemas/LiveGameChampionPoolEntryDto"
             }
+          },
+          "recentWins": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "championGames": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "championWins": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "lastMatchDate": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "rankObservedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -16723,14 +16755,10 @@
       },
       "TeamAnalysisDto": {
         "required": [
-          "averageChampionWinRate",
-          "averageRankScore",
-          "averageRecentWinRate",
-          "compositeScore",
-          "estimatedWinProbability",
-          "strengths",
-          "teamId",
-          "weaknesses"
+          "championPlayers",
+          "rankedPlayers",
+          "recentPlayers",
+          "teamId"
         ],
         "type": "object",
         "properties": {
@@ -16740,35 +16768,30 @@
           },
           "averageRecentWinRate": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "nullable": true
           },
           "averageChampionWinRate": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "nullable": true
           },
           "averageRankScore": {
             "type": "number",
-            "format": "double"
+            "format": "double",
+            "nullable": true
           },
-          "compositeScore": {
-            "type": "number",
-            "format": "double"
+          "recentPlayers": {
+            "type": "integer",
+            "format": "int32"
           },
-          "estimatedWinProbability": {
-            "type": "number",
-            "format": "double"
+          "championPlayers": {
+            "type": "integer",
+            "format": "int32"
           },
-          "strengths": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "weaknesses": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
+          "rankedPlayers": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false

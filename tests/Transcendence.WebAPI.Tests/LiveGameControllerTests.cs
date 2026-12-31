@@ -18,6 +18,13 @@ namespace Transcendence.WebAPI.Tests;
 public sealed class LiveGameControllerTests
 {
     [Fact]
+    public async Task MissingStoredObservationReturnsNoContent()
+    {
+        var controller = new LiveGameController(Mock.Of<ILiveGameService>(), Mock.Of<ILiveGameProbeCoordinator>());
+        (await controller.GetCurrentGame("na", "Player", "NA1", default)).Should().BeOfType<NoContentResult>();
+    }
+
+    [Fact]
     public async Task ProbeCurrentGame_normalizes_region_and_returns_operation_contract()
     {
         var coordinator = new Mock<ILiveGameProbeCoordinator>();

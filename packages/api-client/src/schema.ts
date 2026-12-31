@@ -4843,6 +4843,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/lol/summoners/{summonerId}/stats/season-recap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    summonerId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SummonerSeasonRecap"];
+                        "application/json": components["schemas"]["SummonerSeasonRecap"];
+                        "text/json": components["schemas"]["SummonerSeasonRecap"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/lol/summoners/{summonerId}/stats/shared-games/{otherId}": {
         parameters: {
             query?: never;
@@ -8092,6 +8140,14 @@ export interface components {
             /** Format: int32 */
             losses: number;
         };
+        RecapChampion: {
+            /** Format: int32 */
+            championId: number;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            wins: number;
+        };
         RecentMatchSummaryDto: {
             matchId: string;
             /** Format: int64 */
@@ -8208,6 +8264,54 @@ export interface components {
             /** Format: int32 */
             championId?: number | null;
             role?: string | null;
+        };
+        SeasonRecapDay: {
+            /** Format: date */
+            dateUtc: string;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            wins: number;
+            /** Format: int64 */
+            durationSeconds: number;
+            /** Format: int64 */
+            kills: number;
+            /** Format: int64 */
+            deaths: number;
+            /** Format: int64 */
+            assists: number;
+            /** Format: int64 */
+            cs: number;
+            /** Format: int64 */
+            visionScore: number;
+            /** Format: int64 */
+            damageToChampions: number;
+        };
+        SeasonRecapHighlight: {
+            matchId: string;
+            /** Format: int64 */
+            matchDate: number;
+            /** Format: int32 */
+            championId: number;
+            role: string;
+            win: boolean;
+            /** Format: int32 */
+            kills: number;
+            /** Format: int32 */
+            deaths: number;
+            /** Format: int32 */
+            assists: number;
+            /** Format: int32 */
+            cs: number;
+            /** Format: int32 */
+            visionScore: number;
+            /** Format: int32 */
+            damageToChampions: number;
+            /** Format: int32 */
+            durationSeconds: number;
+            records: string[];
+            /** Format: int32 */
+            historyPosition?: number | null;
         };
         SharedGame: {
             matchId: string;
@@ -8387,6 +8491,22 @@ export interface components {
         };
         SummonerSearchResponse: {
             items: components["schemas"]["SummonerSearchItem"][];
+        };
+        SummonerSeasonRecap: {
+            seasonKey: string;
+            seasonDisplayName: string;
+            isTruncated: boolean;
+            /** Format: int32 */
+            championsPlayed: number;
+            /** Format: int32 */
+            longestWinStreak: number;
+            /** Format: int64 */
+            streakStartedAt?: number | null;
+            /** Format: int64 */
+            streakEndedAt?: number | null;
+            mostPlayed?: components["schemas"]["RecapChampion"] | null;
+            days: components["schemas"]["SeasonRecapDay"][];
+            highlights: components["schemas"]["SeasonRecapHighlight"][];
         };
         SummonerSpellPairDto: {
             /** Format: int32 */

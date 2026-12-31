@@ -70,9 +70,17 @@ public partial class SummonerStatsService
             .ToListAsync(ct);
         if (matches.Count == 0) return [];
 
-        // A filtered meeting index is not a position in the default mixed-queue history.
-        // Read only IDs up to the oldest meeting. Omit a deep link beyond this bound.
-        var oldest = matches[^1].MatchDate;
+        var positions = await HistoryPositionsAsync(summonerId, matches[^1].MatchDate, ct);
+        return matches.DistinctBy(m => m.MatchId).Select(m => m with
+        {
+            HistoryPosition = positions.TryGetValue(m.MatchId, out var position) ? position : null
+        }).ToArray();
+    }
+
+    // A filtered index is not a position in the default mixed-queue history.
+    // Read only IDs up to the oldest highlight. Omit a deep link beyond this bound.
+    private async Task<Dictionary<string, int>> HistoryPositionsAsync(Guid summonerId, long oldest, CancellationToken ct)
+    {
         var ids = await MatchHistorySource.For(db, summonerId)
             .Where(row => row.MatchDate >= oldest)
             .OrderByDescending(row => row.MatchDate).ThenByDescending(row => row.MatchId)
@@ -80,10 +88,6 @@ public partial class SummonerStatsService
         var positions = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var index = 0; index < ids.Count; index++)
             positions.TryAdd(ids[index], index + 1);
-
-        return matches.DistinctBy(m => m.MatchId).Select(m => m with
-        {
-            HistoryPosition = positions.TryGetValue(m.MatchId, out var position) ? position : null
-        }).ToArray();
+        return positions;
     }
 }

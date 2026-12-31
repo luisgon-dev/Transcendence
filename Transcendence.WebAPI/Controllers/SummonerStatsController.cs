@@ -81,6 +81,13 @@ public class SummonerStatsController(
         [FromRoute] Guid summonerId, CancellationToken ct = default) =>
         Ok(await statsService.GetChampionPoolAsync(summonerId, ct));
 
+    /// <summary>Gets daily activity and personal records in the active season's saved ranked Solo/Duo games.</summary>
+    [HttpGet("stats/season-recap")]
+    [ProducesResponseType(typeof(SummonerSeasonRecap), StatusCodes.Status200OK)]
+    public async Task<ActionResult<SummonerSeasonRecap>> GetSeasonRecap(
+        [FromRoute] Guid summonerId, CancellationToken ct = default) =>
+        Ok(await statsService.GetSeasonRecapAsync(summonerId, ct));
+
     /// <summary>
     ///     Returns meetings with another player among the first player's last 100 eligible team matches.
     /// </summary>

@@ -81,6 +81,26 @@ public record ChampionPoolRecord(
     long DamageToChampions, long DurationSeconds, long LastMatchDate
 );
 
+public record SummonerSeasonRecap(
+    string SeasonKey, string SeasonDisplayName, bool IsTruncated,
+    int ChampionsPlayed, int LongestWinStreak, long? StreakStartedAt, long? StreakEndedAt,
+    RecapChampion? MostPlayed, IReadOnlyList<SeasonRecapDay> Days,
+    IReadOnlyList<SeasonRecapHighlight> Highlights
+);
+
+public record RecapChampion(int ChampionId, int Games, int Wins);
+
+public record SeasonRecapDay(
+    DateOnly DateUtc, int Games, int Wins, long DurationSeconds,
+    long Kills, long Deaths, long Assists, long Cs, long VisionScore, long DamageToChampions
+);
+
+public record SeasonRecapHighlight(
+    string MatchId, long MatchDate, int ChampionId, string Role, bool Win,
+    int Kills, int Deaths, int Assists, int Cs, int VisionScore, int DamageToChampions,
+    int DurationSeconds, IReadOnlyList<string> Records, int? HistoryPosition
+);
+
 public record SummonerSeasonProfileStats(
     string SeasonKey,
     string SeasonDisplayName,

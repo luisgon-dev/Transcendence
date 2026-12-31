@@ -2,19 +2,18 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
-import { fetchAndConsumeWithTimeout } from "@/lib/fetchWithTimeout";
 import { formatCompactNumber, formatGames, formatPercent, formatRelativeTime, plural } from "@/lib/format";
-import { buildLolPublicSummonerByIdPath } from "@/lib/lolPublicApi";
 import { LANE_ROLES, roleDisplayLabel } from "@/lib/roles";
 import { championIconUrl } from "@/lib/staticData";
 import { POOL_SORTS, poolChampions, poolTotals, type ChampionPool } from "./championPool";
 import { formatHistoryCoverage } from "./PerformanceCard";
+import { SavedProfileStats } from "./SavedProfileStats";
 import type { ChampionStatic, RankInfo } from "./shared";
 
 type PoolProps = {
@@ -27,35 +26,10 @@ type PoolProps = {
 export function ChampionPoolPanel({
   summonerId, ...props
 }: PoolProps & { summonerId: string }) {
-  const [pool, setPool] = useState<ChampionPool | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetchAndConsumeWithTimeout(
-      `${buildLolPublicSummonerByIdPath(summonerId)}/stats/champion-pool`,
-      { signal: controller.signal, cache: "no-store" },
-      async response => {
-        if (!response.ok) throw new Error("Champion pool unavailable");
-        const result = await response.json() as ChampionPool;
-        if (!Array.isArray(result?.records)) throw new Error("Missing champion pool");
-        return result;
-      },
-      { timeoutMs: 12_000 }
-    ).then(data => {
-      if (!controller.signal.aborted) setPool(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setFailed(true);
-    });
-    return () => controller.abort();
-  }, [summonerId, attempt]);
-
-  if (pool) return <PoolBrowser pool={pool} {...props} />;
   return (
-    <Card className="profile-section-card min-h-48 p-5">
-      <p role="status" className="text-sm text-muted">{failed ? "Champion stats are unavailable." : "Loading champion stats…"}</p>
-      {failed ? <Button variant="outline" className="mt-3" onClick={() => { setFailed(false); setAttempt(attempt + 1); }}>Retry</Button> : null}
-    </Card>
+    <SavedProfileStats summonerId={summonerId} dataset="champion-pool">
+      {pool => <PoolBrowser pool={pool} {...props} />}
+    </SavedProfileStats>
   );
 }
 

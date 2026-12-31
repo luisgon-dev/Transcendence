@@ -234,7 +234,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
 
     /// <summary>
     /// Computes the tier list. Grades come from <c>ChampionTierScorer</c>: each champion's win rate is
-    /// shrunk toward its role baseline, then cut at absolute deltas (see <c>TieringOptions.Cutoffs</c>).
+    /// shrunk toward its role baseline and combined with a bounded pick-share adjustment.
     /// </summary>
     public Task<List<TierListEntry>> ComputeTierListAsync(
         string? role,
@@ -390,7 +390,8 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
             StrengthScore: s.StrengthScore,
             ContestedScore: s.ContestedScore,
             RoleBaseline: s.RoleBaseline,
-            IsLowSample: s.IsLowSample);
+            IsLowSample: s.IsLowSample,
+            MetaScore: s.MetaScore);
 
     // Distinct match IDs for the full (all-champion) rank-scoped ranked-solo population in a
     // patch/region — the denominator population for champion-level ban rate. Returned as IQueryable
@@ -648,25 +649,38 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
                 && x.Role == roleKey)
             .ToListAsync(ct);
 
-        // Match the scorer's ordering (strength desc, games desc, championId asc).
+        // Compare both patches with today's formula, even across a deployment or a retained patch.
+        var previous = rows.Any(r => r.PreviousTier.HasValue)
+            ? await PrecomputedAnalyticsRefresher.LoadPreviousPatchGradesAsync(
+                _context, _tieringOptions, patch, queueFamily, ct, scopeToken, roleKey)
+            : null;
         return rows
-            .OrderByDescending(x => x.StrengthScore)
+            .Select(x =>
+            {
+                var placement = ChampionTierScorer.Place(x, _tieringOptions);
+                var prior = previous != null && previous.TryGetValue((scopeToken, roleKey, x.ChampionId), out var grade)
+                    ? grade : x.PreviousTier;
+                return new TierListEntry(
+                    ChampionId: x.ChampionId,
+                    Role: x.PrimaryRole,
+                    Tier: placement.Tier,
+                    WinRate: x.WinRate,
+                    PickRate: x.PickRate,
+                    BanRate: x.BanRate,
+                    Games: x.Games,
+                    Movement: prior.HasValue
+                        ? PrecomputedAnalyticsRefresher.ResolveMovement((int)placement.Tier, prior.Value)
+                        : (TierMovement?)x.Movement,
+                    PreviousTier: (TierGrade?)prior,
+                    StrengthScore: x.StrengthScore,
+                    ContestedScore: x.ContestedScore,
+                    RoleBaseline: x.RoleBaseline,
+                    IsLowSample: x.IsLowSample,
+                    MetaScore: placement.Score);
+            })
+            .OrderByDescending(x => x.MetaScore)
             .ThenByDescending(x => x.Games)
             .ThenBy(x => x.ChampionId)
-            .Select(x => new TierListEntry(
-                ChampionId: x.ChampionId,
-                Role: x.PrimaryRole,
-                Tier: (TierGrade)x.Tier,
-                WinRate: x.WinRate,
-                PickRate: x.PickRate,
-                BanRate: x.BanRate,
-                Games: x.Games,
-                Movement: x.Movement.HasValue ? (TierMovement)x.Movement.Value : null,
-                PreviousTier: x.PreviousTier.HasValue ? (TierGrade)x.PreviousTier.Value : null,
-                StrengthScore: x.StrengthScore,
-                ContestedScore: x.ContestedScore,
-                RoleBaseline: x.RoleBaseline,
-                IsLowSample: x.IsLowSample))
             .ToList();
     }
 

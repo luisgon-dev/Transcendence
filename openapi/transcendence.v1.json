@@ -1207,6 +1207,14 @@
               "type": "boolean",
               "default": false
             }
+          },
+          {
+            "name": "includeOffMeta",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "responses": {
@@ -9718,6 +9726,8 @@
           "contestedScore",
           "games",
           "isLowSample",
+          "isOffMeta",
+          "metaScore",
           "pickRate",
           "rankScope",
           "role",
@@ -9787,6 +9797,14 @@
           },
           "rankScope": {
             "type": "string"
+          },
+          "metaScore": {
+            "type": "number",
+            "format": "double"
+          },
+          "isOffMeta": {
+            "type": "boolean",
+            "readOnly": true
           }
         },
         "additionalProperties": false
@@ -16612,6 +16630,8 @@
           "games",
           "grade",
           "isLowSample",
+          "isOffMeta",
+          "metaScore",
           "pickRate",
           "rank",
           "role",
@@ -16683,6 +16703,14 @@
           "isLowSample": {
             "type": "boolean"
           },
+          "metaScore": {
+            "type": "number",
+            "format": "double"
+          },
+          "isOffMeta": {
+            "type": "boolean",
+            "readOnly": true
+          },
           "rank": {
             "type": "integer",
             "format": "int32"
@@ -16698,6 +16726,7 @@
           "confidence",
           "entries",
           "lowSampleCount",
+          "offMetaCount",
           "patch",
           "queueFamily",
           "region",
@@ -16761,6 +16790,10 @@
             "format": "int32"
           },
           "totalEntryCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "offMetaCount": {
             "type": "integer",
             "format": "int32"
           }

@@ -19,6 +19,7 @@ export function TierStoryBadge({
   tier,
   story,
   delta,
+  offMeta,
   lowSample
 }: {
   tier: UITierGrade;
@@ -26,6 +27,7 @@ export function TierStoryBadge({
   story?: string | null;
   /** Formatted strength delta vs the role average, e.g. "+3.6%". */
   delta?: string | null;
+  offMeta?: boolean;
   lowSample?: boolean;
 }) {
   const inner = (
@@ -34,6 +36,7 @@ export function TierStoryBadge({
       {delta ? (
         <span className="type-tabular tabular-nums text-xs text-muted">
           vs role avg {delta}
+          {offMeta ? " · Off-meta" : ""}
           {lowSample ? " · low sample" : ""}
         </span>
       ) : null}

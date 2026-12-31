@@ -21,9 +21,11 @@ public class AddOrUpdateHighEloProfiles(
     ISummonerService summonerService,
     ISummonerRepository summonerRepository,
     IRefreshLockRepository refreshLockRepository,
-    IOptions<MultiRegionIngestionOptions> multiRegionOptions)
+    IOptions<MultiRegionIngestionOptions> multiRegionOptions,
+    IOptions<ChampionAnalyticsIngestionJobOptions>? ingestionOptions = null)
 {
     private const string SoloQueueType = "RANKED_SOLO_5x5";
+    private static readonly Division[] LadderDivisions = [Division.I, Division.II, Division.III, Division.IV];
     private static readonly TimeSpan FullRefreshInterval = TimeSpan.FromHours(24);
 
     // One run at a time across both entry points. A pass over every region outlasts the two-hour cron,
@@ -161,9 +163,15 @@ public class AddOrUpdateHighEloProfiles(
             .Where(state => !string.IsNullOrWhiteSpace(state.Puuid))
             .GroupBy(state => state.Puuid, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        // Pull a bounded sample before the long apex pass. The normal profile refresh
+        // verifies the player's current rank. Never add sampled players to the OTP roster.
+        var ladderSeeds = await SampleLadderAsync(platform, stoppingToken);
+        foreach (var state in ladderSeeds)
+            leagueStates.TryAdd(state.Puuid, state);
         var unchanged = await FindUnchangedSinceLastRefreshAsync(
             context, leagueStates, DateTime.UtcNow, stoppingToken);
-        var summonerPuuids = leagueStates.Keys.Where(puuid => !unchanged.Contains(puuid)).ToList();
+        var summonerPuuids = leagueStates.Keys.Where(puuid => !unchanged.Contains(puuid))
+            .OrderByDescending(puuid => leagueStates[puuid].Tier is "EMERALD" or "DIAMOND").ToList();
 
         await RecordApexRankObservationsAsync(context, leagueStates, platform.ToString(), stoppingToken);
 
@@ -196,7 +204,8 @@ public class AddOrUpdateHighEloProfiles(
                 var summoner =
                     await summonerService.GetSummonerByPuuidAsync(summonerPuuid, platform, stoppingToken);
                 await summonerRepository.AddOrUpdateSummonerAsync(summoner, stoppingToken);
-                var isOtp = await ReconcileTrackedOtpAsync(summoner, platform, stoppingToken);
+                var isOtp = leagueStates[summonerPuuid].Tier is not ("EMERALD" or "DIAMOND")
+                    && await ReconcileTrackedOtpAsync(summoner, platform, stoppingToken);
                 pendingChanges++;
                 if (isOtp)
                     rosterUpdates++;
@@ -229,6 +238,42 @@ public class AddOrUpdateHighEloProfiles(
             rosterUpdates);
         return true;
     }
+
+    private async Task<List<ApexLeagueState>> SampleLadderAsync(PlatformRoute platform, CancellationToken ct)
+    {
+        var settings = ingestionOptions?.Value ?? new ChampionAnalyticsIngestionJobOptions();
+        var limit = Math.Clamp(settings.LadderSeedsPerTier, 0, 100);
+        var sampled = new List<ApexLeagueState>();
+        if (limit == 0 || !settings.PrioritizeRankedHighEloSummoners) return sampled;
+
+        foreach (var tier in new[] { Tier.EMERALD, Tier.DIAMOND })
+        {
+            if (!settings.HighEloTiers.Contains(tier.ToString(), StringComparer.OrdinalIgnoreCase)) continue;
+            var division = LadderDivisions[Random.Shared.Next(LadderDivisions.Length)];
+            try
+            {
+                var league = riotApiContext.Api.LeagueV4();
+                var page = Random.Shared.Next(1, 9);
+                var rows = await league.GetLeagueEntriesAsync(platform, QueueType.RANKED_SOLO_5x5, tier, division, page, ct);
+                if (page != 1 && rows is not { Length: > 0 })
+                    rows = await league.GetLeagueEntriesAsync(platform, QueueType.RANKED_SOLO_5x5, tier, division, 1, ct);
+                sampled.AddRange(SelectLadderSeeds(rows ?? [], tier, limit, DateTime.UtcNow));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Skipped {Tier} ladder sample on {Platform}.", tier, platform);
+            }
+        }
+        return sampled;
+    }
+
+    internal static IEnumerable<ApexLeagueState> SelectLadderSeeds(
+        IEnumerable<Camille.RiotGames.LeagueV4.LeagueEntry> entries, Tier tier, int limit, DateTime observedAt) =>
+        entries.Where(e => e.QueueType == QueueType.RANKED_SOLO_5x5 && e.Tier == tier && !e.Inactive &&
+                           e.Rank.HasValue && !string.IsNullOrWhiteSpace(e.Puuid))
+            .DistinctBy(e => e.Puuid).Shuffle().Take(limit)
+            .Select(e => new ApexLeagueState(e.Puuid, tier.ToString(), e.Rank!.Value.ToString(),
+                e.LeaguePoints, e.Wins, e.Losses, observedAt));
 
     // Apex players whose ladder entry (tier, division, LP, wins, losses) is exactly what we stored at
     // their last refresh have not played a ranked game since, so re-fetching their profile would change

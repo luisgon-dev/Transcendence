@@ -12,6 +12,7 @@ import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
 import { getBackendBaseUrl } from "@/lib/env";
 import { formatGames, formatPercent } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
+import { DEFAULT_TIERLIST_RANK_TIER, rankTierDisplayLabel } from "@/lib/ranks";
 import { roleDisplayLabel } from "@/lib/roles";
 import { championIconUrl, fetchChampionMap } from "@/lib/staticData";
 import { tierListBoardRows, type TierListBoardResponse } from "@/lib/tierlist";
@@ -38,7 +39,7 @@ export default async function HomePage({
   const { activeRegion, activeRegionLabel, options: regionOptions } = await resolveAnalyticsRegion(
     resolvedSearchParams?.region
   );
-  const tierListQuery = new URLSearchParams();
+  const tierListQuery = new URLSearchParams({ rankTier: DEFAULT_TIERLIST_RANK_TIER });
   if (activeRegion !== "ALL") tierListQuery.set("region", activeRegion);
   const [{ version, champions }, tierListRes] = await Promise.all([
     fetchChampionMap(),
@@ -121,7 +122,7 @@ export default async function HomePage({
         <Card className="min-w-0 p-0">
           <div className="flex items-center justify-between border-b border-border/50 px-5 py-3.5">
             <div>
-              <h2 className="type-section">Top champions · Platinum+</h2>
+              <h2 className="type-section">Top champions · {rankTierDisplayLabel(DEFAULT_TIERLIST_RANK_TIER)}</h2>
               <p className="type-ui mt-1 text-muted">Tier list picks for the selected region</p>
             </div>
             <Link href={hrefWithRegion("/lol/tierlist")} className="type-ui font-semibold text-primary hover:underline">
@@ -191,7 +192,7 @@ export default async function HomePage({
 
         <div className="grid content-start gap-5">
           <Card className="p-5">
-            <h2 className="type-section">Featured champions</h2>
+            <h2 className="type-section">Highest win rates</h2>
             <div className="mt-4 grid gap-2">
               {trendingRows.length === 0 ? (
                 <p className="text-sm text-muted">No featured champions for this region.</p>

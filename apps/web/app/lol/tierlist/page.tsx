@@ -41,6 +41,7 @@ type TierListSearchParams = {
   patch?: string;
   queue?: string;
   includeLowSample?: string;
+  includeOffMeta?: string;
 };
 
 export async function generateMetadata({
@@ -95,6 +96,7 @@ export default async function TierListPage({
   const selectedPatch = normalizeAnalyticsPatch(resolvedSearchParams?.patch);
   const effectiveRankParam = resolveDefaultedRankTier(resolvedSearchParams.rankTier);
   const includeLowSample = resolvedSearchParams.includeLowSample === "true";
+  const includeOffMeta = resolvedSearchParams.includeOffMeta === "true";
 
   const verbosity = getErrorVerbosity();
   const fetchTierList = async (region: string) => {
@@ -105,6 +107,7 @@ export default async function TierListPage({
     if (selectedPatch) requestQuery.set("patch", selectedPatch);
     if (activeQueue !== "solo") requestQuery.set("queue", activeQueue);
     if (includeLowSample) requestQuery.set("includeLowSample", "true");
+    if (includeOffMeta) requestQuery.set("includeOffMeta", "true");
 
     return fetchBackendJson<TierListBoardResponse>(
       `${getBackendBaseUrl()}/api/lol/analytics/tierlist?${requestQuery.toString()}`,
@@ -124,7 +127,8 @@ export default async function TierListPage({
     ...(activeRegion !== GLOBAL_ANALYTICS_REGION ? { region: activeRegion } : {}),
     ...(selectedPatch ? { patch: selectedPatch } : {}),
     ...(activeQueue !== "solo" ? { queue: activeQueue } : {}),
-    ...(includeLowSample ? { includeLowSample: "true" } : {})
+    ...(includeLowSample ? { includeLowSample: "true" } : {}),
+    ...(includeOffMeta ? { includeOffMeta: "true" } : {})
   };
 
   if (!res.ok) {
@@ -184,13 +188,14 @@ export default async function TierListPage({
   const minGames = normalizeAnalyticsSample(sample)?.minimumRecommendedSampleSize;
 
   const tierScopeConfidence = decodeTierScopeConfidence(tierlist.confidence);
-  const toggleParams = new URLSearchParams();
-  for (const [key, value] of Object.entries(resolvedSearchParams)) {
-    if (typeof value === "string") toggleParams.set(key, value);
+  function toggleHref(key: "includeLowSample" | "includeOffMeta") {
+    const params = new URLSearchParams();
+    for (const [name, value] of Object.entries(resolvedSearchParams)) {
+      if (typeof value === "string" && name !== key) params.set(name, value);
+    }
+    if (resolvedSearchParams[key] !== "true") params.set(key, "true");
+    return params.size ? `/lol/tierlist?${params}` : "/lol/tierlist";
   }
-  if (includeLowSample) toggleParams.delete("includeLowSample");
-  else toggleParams.set("includeLowSample", "true");
-  const lowSampleHref = toggleParams.size ? `/lol/tierlist?${toggleParams}` : "/lol/tierlist";
 
   return (
     <div className="grid grid-cols-1 gap-4">
@@ -213,7 +218,7 @@ export default async function TierListPage({
             {ready ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="type-tabular tabular-nums">{tierlist.totalEntryCount} champions</span>
+                <span className="type-tabular tabular-nums">{entries.length} champions</span>
               </>
             ) : null}
             {tierlist.computedAtUtc ? (
@@ -267,13 +272,13 @@ export default async function TierListPage({
           <div className="flex flex-wrap items-center gap-2">
             <Badge className="border-warning/40 bg-warning/20 text-fg">How reliable are these grades?</Badge>
             <span className="type-ui font-semibold text-fg">
-              {tierScopeConfidence === "INSUFFICIENT" ? "Insufficient data" : "All champions share a tier"}
+              {tierScopeConfidence === "INSUFFICIENT" ? "Insufficient data" : "One tier on the default list"}
             </span>
           </div>
           <p className="mt-1.5 type-ui text-fg/75">
             {tierScopeConfidence === "INSUFFICIENT"
-              ? "There aren’t enough games for reliable grades with these filters. Try a wider rank range or region."
-              : "There are enough games to grade these picks. Their results are close enough to put them in the same tier."}
+              ? "No pick meets both the game minimum and the 0.3% pick rate. Try a wider rank range or region."
+              : "All picks that meet the game and pick rate minimums have the same grade."}
           </p>
         </Card>
       ) : null}
@@ -283,7 +288,10 @@ export default async function TierListPage({
           entries={entries}
           lowSampleCount={tierlist.lowSampleCount}
           includeLowSample={includeLowSample}
-          lowSampleHref={lowSampleHref}
+          lowSampleHref={toggleHref("includeLowSample")}
+          offMetaCount={tierlist.offMetaCount}
+          includeOffMeta={includeOffMeta}
+          offMetaHref={toggleHref("includeOffMeta")}
           champions={champions}
           version={version}
           rankTierValue={rankTierValue}

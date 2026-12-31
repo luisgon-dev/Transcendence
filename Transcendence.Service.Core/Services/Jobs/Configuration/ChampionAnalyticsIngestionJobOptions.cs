@@ -14,6 +14,8 @@ public class ChampionAnalyticsIngestionJobOptions
     public bool PrioritizeRankedHighEloSummoners { get; set; } = true;
     public bool FallbackToTrackedSummoners { get; set; } = true;
     public bool RankedRefreshIndexEnabled { get; set; } = true;
+    public int EmeraldDiamondSamplingPercent { get; set; } = 25;
+    public int LadderSeedsPerTier { get; set; } = 32;
     public bool CoverageAwareSamplingEnabled { get; set; }
     public int CoverageSamplingPercent { get; set; } = 25;
     public int CoverageTargetPerRankRole { get; set; } = 200;

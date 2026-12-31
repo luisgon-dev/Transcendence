@@ -177,6 +177,49 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
     }
 
     [Fact]
+    public async Task PublishedBoardRegradesRetainedPatchesAndFiltersRarePicksIndependently()
+    {
+        var previous = UniquePatch();
+        var current = UniquePatch();
+        var released = new DateTime(2008, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await using var db = NewDb();
+        db.Patches.AddRange(new Patch { Version = previous, ReleaseDate = released },
+            new Patch { Version = current, ReleaseDate = released.AddDays(14) });
+        db.ChampionRoleTierStats.Add(new ChampionRoleTierStat
+        {
+            Patch = current, PlatformRegion = "NA1", RankTier = "EMERALD", Role = "BOTTOM",
+            ChampionId = 222, Games = 40000, Wins = 20400, ComputedAtUtc = released.AddDays(15)
+        });
+        ChampionScopeGradeStat Grade(string patch, int champion, double pickRate, double strength) => new()
+        {
+            Patch = patch, PlatformRegion = "ALL", RankScope = "EMERALD_PLUS", Role = "BOTTOM",
+            PrimaryRole = "BOTTOM", ChampionId = champion, Games = (int)(400000 * pickRate),
+            IsLowSample = pickRate < .001, PickRate = pickRate, StrengthScore = strength,
+            PriorStrength = 100, Tier = (int)TierGrade.B, ComputedAtUtc = released.AddDays(15)
+        };
+        var overview = Grade(current, 222, .10, .01);
+        overview.RankScope = overview.Role = "ALL";
+        var common = Grade(current, 222, .10, .01);
+        common.PreviousTier = (int)TierGrade.B;
+        db.ChampionScopeGradeStats.AddRange(overview, common, Grade(previous, 222, .10, .01),
+            Grade(current, 74, .002, .04), Grade(current, 1, .0001, .05));
+        await db.SaveChangesAsync();
+
+        using var client = fixture.Factory.CreateClient();
+        var url = $"/api/lol/analytics/tierlist?patch={current}&rankTier=EMERALD_PLUS&role=BOTTOM";
+        async Task<List<TierListEntry>> Read(string query) =>
+            (await client.GetFromJsonAsync<TierListResponse>(url + query))!.Entries.ToList();
+        var first = (await Read("")).Should().ContainSingle().Which;
+        first.ChampionId.Should().Be(222);
+        first.Tier.Should().Be(TierGrade.A);
+        first.PreviousTier.Should().Be(TierGrade.A);
+        first.Movement.Should().Be(TierMovement.SAME);
+        (await Read("&includeOffMeta=true")).Select(x => x.ChampionId).Should().Equal(222, 74);
+        (await Read("&includeLowSample=true")).Select(x => x.ChampionId).Should().Equal(222, 1);
+        (await Read("&includeLowSample=true&includeOffMeta=true")).Select(x => x.ChampionId).Should().Equal(222, 74, 1);
+    }
+
+    [Fact]
     public async Task Concurrent_refresh_patch_rollover_and_retained_facts_preserve_equivalence()
     {
         var previous = UniquePatch(); var current = UniquePatch();

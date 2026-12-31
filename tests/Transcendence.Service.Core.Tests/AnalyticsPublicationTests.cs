@@ -105,6 +105,32 @@ public class AnalyticsPublicationTests
     }
 
     [Fact]
+    public async Task SamePatchRepublication_ReplacesBoardProfileAndRatesWithoutCacheInvalidation()
+    {
+        await using var harness = await Harness.CreateAsync();
+        AddPatch(harness.Db, Current, 0, true);
+        AddPublication(harness.Db, Current, Solo, 300);
+        await harness.Db.SaveChangesAsync();
+        var first = await harness.Publication.ResolveAsync(Solo, Current, default);
+        var filter = new ChampionAnalyticsFilter(RankTier: "DIAMOND", Region: "KR", Role: "TOP", QueueFamily: Solo, Patch: Current);
+        (await harness.Analytics.GetPublishedTierListAsync("TOP", "DIAMOND", "KR", Solo, first, default))
+            .Entries.Single().Games.Should().Be(300);
+        (await harness.Analytics.GetPublishedWinRatesAsync(103, filter, first, default)).ByRoleTier.Single().Games.Should().Be(300);
+
+        var refreshed = first.ComputedAtUtc!.Value.AddHours(1);
+        await harness.Db.ChampionScopeGradeStats.ExecuteUpdateAsync(s => s.SetProperty(g => g.ComputedAtUtc, refreshed));
+        await harness.Db.ChampionRoleTierStats.ExecuteUpdateAsync(s => s.SetProperty(g => g.Games, 700));
+        var second = await harness.Publication.ResolveAsync(Solo, Current, default);
+        var board = await harness.Analytics.GetPublishedTierListAsync("TOP", "DIAMOND", "KR", Solo, second, default);
+        board.ComputedAtUtc.Should().Be(refreshed);
+        board.Entries.Single().Games.Should().Be(700);
+        var profile = await harness.Analytics.GetPublishedGradeAsync(103, "TOP", "DIAMOND", "KR", Solo, second, default);
+        profile!.Games.Should().Be(700);
+        profile.MetaScore.Should().Be(board.Entries.Single().MetaScore);
+        (await harness.Analytics.GetPublishedWinRatesAsync(103, filter, second, default)).ByRoleTier.Single().Games.Should().Be(700);
+    }
+
+    [Fact]
     public async Task StrictReads_IgnoreLegacyCacheAndStayMaterializedIfStatsDisappear()
     {
         await using var harness = await Harness.CreateAsync();

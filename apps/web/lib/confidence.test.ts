@@ -110,15 +110,15 @@ describe("confidenceSampleLabel", () => {
 });
 
 describe("formatEbStory", () => {
-  it("renders the one-line EB trust story with the graded (shrunk) win rate", () => {
+  it("renders the one-line EB trust story with the adjusted (shrunk) win rate", () => {
     expect(
       formatEbStory({ winRate: 0.58, roleBaseline: 0.504, strengthScore: 0.029, games: 120 })
-    ).toBe("Observed 58.0% over 120 games · role avg 50.4% · graded 53.3% (+2.9% vs role avg)");
+    ).toBe("Observed 58.0% over 120 games · role avg 50.4% · adjusted 53.3% (+2.9% vs role avg)");
   });
 
   it("omits the role-average clause when no baseline is on the wire", () => {
     expect(
       formatEbStory({ winRate: 0.58, roleBaseline: 0, strengthScore: 0.029, games: 120 })
-    ).toBe("Observed 58.0% over 120 games · graded +2.9% vs role average");
+    ).toBe("Observed 58.0% over 120 games · adjusted +2.9% vs role average");
   });
 });

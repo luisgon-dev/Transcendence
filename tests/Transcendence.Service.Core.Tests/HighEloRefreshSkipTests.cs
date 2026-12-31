@@ -1,3 +1,5 @@
+using Camille.Enums;
+using Camille.RiotGames.LeagueV4;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +20,19 @@ namespace Transcendence.Service.Core.Tests;
 public class HighEloRefreshSkipTests
 {
     private static readonly DateTime Now = new(2026, 9, 30, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void LadderSeeds_AreBoundedUniqueActiveAndVerifiedByQueueAndTier()
+    {
+        static LeagueEntry Entry(string id, Tier tier = Tier.EMERALD, bool inactive = false) =>
+            new() { Puuid = id, Tier = tier, QueueType = QueueType.RANKED_SOLO_5x5, Rank = Division.II, Inactive = inactive };
+        var entries = new[] { Entry("a"), Entry("a"), Entry("b"), Entry(""), Entry("c", Tier.MASTER),
+            Entry("d", inactive: true), new LeagueEntry { Puuid = "other", Tier = Tier.EMERALD, Rank = Division.I } };
+        var seeds = AddOrUpdateHighEloProfiles.SelectLadderSeeds(entries, Tier.EMERALD, 10, Now).ToList();
+        seeds.Select(x => x.Puuid).Should().BeEquivalentTo("a", "b");
+        seeds.Should().OnlyContain(x => x.ObservedAtUtc == Now && x.Tier == "EMERALD" && x.Division == "II");
+        AddOrUpdateHighEloProfiles.SelectLadderSeeds(entries, Tier.EMERALD, 1, Now).Should().ContainSingle();
+    }
 
     [Fact]
     public async Task OnlyAFreshProfileWithAnIdenticalSoloEntry_IsSkipped()

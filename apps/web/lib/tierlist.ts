@@ -5,6 +5,8 @@ export type UITierMovement = "NEW" | "UP" | "DOWN" | "SAME";
 export type UITierScopeConfidence = "RESOLVED" | "FLAT" | "INSUFFICIENT";
 
 export type UITierListEntry = {
+  isOffMeta?: boolean;
+  metaScore?: number;
   championId: number;
   role: string;
   tier: UITierGrade;
@@ -22,6 +24,8 @@ export type UITierListEntry = {
 // The champion's grade for a specific (role, scope) — the SAME grade the tier list shows. Decoded from the
 // profile endpoint's ChampionGradeDto so the champion detail hero renders one consistent grade.
 export type UIChampionGrade = {
+  isOffMeta: boolean;
+  metaScore: number;
   tier: UITierGrade;
   strengthScore: number;
   winRate: number;
@@ -150,6 +154,8 @@ export function decodeGrade(raw: ApiChampionGrade | null | undefined): UIChampio
 
   return {
     tier,
+    isOffMeta: raw.isOffMeta === true,
+    metaScore: asFiniteNumber(raw.metaScore, 0),
     strengthScore: asFiniteNumber(raw.strengthScore, 0),
     winRate: asFiniteNumber(raw.winRate, 0),
     pickRate: asFiniteNumber(raw.pickRate, 0),
@@ -166,7 +172,7 @@ export function decodeGrade(raw: ApiChampionGrade | null | undefined): UIChampio
 
 /**
  * Formats a strength delta (signed fraction vs the role baseline, e.g. 0.032) as a signed percentage
- * string like "+3.2%". This is the value the tiers are cut on.
+ * string like "+3.2%". This excludes the role popularity adjustment.
  */
 export function formatStrengthDelta(strengthScore: number, decimals = 1): string {
   const pct = (Number.isFinite(strengthScore) ? strengthScore : 0) * 100;

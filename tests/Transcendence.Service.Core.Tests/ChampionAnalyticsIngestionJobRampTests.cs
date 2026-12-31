@@ -424,6 +424,34 @@ public class ChampionAnalyticsIngestionJobRampTests
     }
 
     [Fact]
+    public async Task ExecuteForRegionAsync_ReservesBothRanksEvenWhenOlderApexPlayersFillThePage()
+    {
+        var budget = new FixedAdaptiveBudgetPolicy(new AdaptiveThroughputBudgetDecision(
+            AdaptiveThroughputBudgetMode.Balanced, MaxCandidates: 8, QueueTarget: 8, IncludeAllModes: false,
+            CoverageRatio: 0.2d, BacklogAgeMinutes: 120d, RecentVelocityPerHour: 2d, CandidatePressureRatio: 2d));
+        await using var harness = await Harness.CreateAsync(budget);
+        harness.SeedActivePatch("15.2", DateTime.UtcNow.AddHours(-2));
+        harness.SeedSuccessfulMatch("15.2");
+        var old = DateTime.UtcNow.AddDays(-3);
+        for (var i = 0; i < 12; i++) harness.SeedRankedSummoner($"Apex{i}", "NA1", old, old);
+        foreach (var tier in new[] { "EMERALD", "DIAMOND" })
+        {
+            harness.SeedRankedSummoner(tier, "NA1", DateTime.UtcNow.AddHours(-4), old, tier);
+            harness.SeedRankedSummoner(tier + "Fresh", "NA1", DateTime.UtcNow, old, tier);
+        }
+        await harness.Db.SaveChangesAsync();
+        var queued = new List<string>();
+        harness.BackgroundJobClient.Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>()))
+            .Callback<Job, IState>((job, _) => queued.Add((string)job.Args[0])).Returns("job-id");
+
+        await harness.Job.ExecuteForRegionAsync("NA1", CancellationToken.None);
+
+        queued.Should().HaveCount(8).And.OnlyHaveUniqueItems();
+        queued.Take(2).Should().BeEquivalentTo("EMERALD", "DIAMOND");
+        queued.Skip(2).Should().OnlyContain(name => name.StartsWith("Apex"));
+    }
+
+    [Fact]
     public async Task ExecuteForRegionAsync_CoverageReservesOnlyExistingBudgetForUnderrepresentedTier()
     {
         var fixedBudget = new FixedAdaptiveBudgetPolicy(new AdaptiveThroughputBudgetDecision(

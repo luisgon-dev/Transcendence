@@ -21,14 +21,15 @@ public class ChampionTierScorerTests
     [Fact]
     public void ScoreRole_HighSample_SplitsStrengthSymmetricallyAndGradesSAndD()
     {
-        // DEFAULT options. A MIDDLE role of two well-sampled champs: 54% vs 46% over 10k games each.
+        // Set neutral popularity for this two-champion fixture to isolate the win-rate signal.
         var population = new[]
         {
             Champ(1, "MIDDLE", games: 10_000, wins: 5_400),
             Champ(2, "MIDDLE", games: 10_000, wins: 4_600),
         };
 
-        var scored = ChampionTierScorer.ScoreRole(population, totalRoleGames: 20_000, LargeScopeMatches, new TieringOptions());
+        var scored = ChampionTierScorer.ScoreRole(population, totalRoleGames: 20_000, LargeScopeMatches,
+            new TieringOptions { ReferencePickShare = 0.5 });
 
         scored.Should().HaveCount(2);
 
@@ -42,13 +43,13 @@ public class ChampionTierScorerTests
         top.PickRate.Should().BeApproximately(0.5, 1e-12);
         // strength = (0.54 - 0.5) * 10000 / (10000 + 155.25) = 400 / 10155.25 ≈ +0.0393885.
         top.StrengthScore.Should().BeApproximately(0.0393885, 1e-5);
-        top.Tier.Should().Be(TierGrade.S);           // >= SMin (0.03)
+        top.Tier.Should().Be(TierGrade.S);
 
         var bottom = scored[1];
         bottom.ChampionId.Should().Be(2);
         bottom.IsLowSample.Should().BeFalse();
         bottom.StrengthScore.Should().BeApproximately(-0.0393885, 1e-5);
-        bottom.Tier.Should().Be(TierGrade.D);        // < CMin (-0.03)
+        bottom.Tier.Should().Be(TierGrade.D);
     }
 
     [Fact]
@@ -95,7 +96,7 @@ public class ChampionTierScorerTests
         var scored = ChampionTierScorer.ScoreRole(population, totalRoleGames: 200, LargeScopeMatches, options);
 
         var champ1 = scored.Single(c => c.ChampionId == 1);
-        // k = 0.25/0.04 - 1 = 5.25; strength = (0.7-0.5)*100/105.25 ≈ 0.19 — comfortably above SMin (0.03).
+        // k = 0.25/0.04 - 1 = 5.25, so the adjusted difference is about 0.19, well above SMin.
         champ1.StrengthScore.Should().BeGreaterThan(options.Cutoffs.SMin);
         champ1.IsLowSample.Should().BeTrue();        // 100 < fixed 500-game test floor
         champ1.Tier.Should().Be(TierGrade.B);        // would be S, but a thin sample is capped at B
@@ -205,24 +206,24 @@ public class ChampionTierScorerTests
     }
 
     [Fact]
-    public void ScoreRole_AbsoluteCutoffs_MapStrengthDeltasToSABCDAtTheBoundaries()
+    public void ScoreRole_AbsoluteCutoffs_MapMetaScoresToSABCDAtTheBoundaries()
     {
         // Pin the prior strength to a fixed k=1 and use huge samples so posterior ≈ win rate (shrink ≈ 1),
-        // then place champions just above/below the ±0.03 and ±0.015 cutoffs around an exact 0.5 baseline.
-        var options = new TieringOptions { PriorStrengthMin = 1, PriorStrengthMax = 1 };
+        // then place champions just above/below the cutoffs around an exact 0.5 baseline.
+        var options = new TieringOptions { PriorStrengthMin = 1, PriorStrengthMax = 1, ReferencePickShare = 1d / 8 };
         const int g = 1_000_000;
 
         // (id, wins, expected tier) — symmetric around 0.5 so the baseline is exactly 0.5.
         var population = new[]
         {
-            Champ(1, "TOP", g, 530_100), // +0.0301 -> S
-            Champ(2, "TOP", g, 529_900), // +0.0299 -> A
-            Champ(3, "TOP", g, 516_000), // +0.016  -> A
-            Champ(4, "TOP", g, 514_000), // +0.014  -> B
-            Champ(5, "TOP", g, 486_000), // -0.014  -> B
-            Champ(6, "TOP", g, 484_000), // -0.016  -> C
-            Champ(7, "TOP", g, 470_100), // -0.0299 -> C
-            Champ(8, "TOP", g, 469_900), // -0.0301 -> D
+            Champ(1, "TOP", g, 520_100), // +0.0201 -> S
+            Champ(2, "TOP", g, 519_900), // +0.0199 -> A
+            Champ(3, "TOP", g, 507_600), // +0.0076 -> A
+            Champ(4, "TOP", g, 507_400), // +0.0074 -> B
+            Champ(5, "TOP", g, 492_600), // -0.0074 -> B
+            Champ(6, "TOP", g, 492_400), // -0.0076 -> C
+            Champ(7, "TOP", g, 480_100), // -0.0199 -> C
+            Champ(8, "TOP", g, 479_900), // -0.0201 -> D
         };
 
         var scored = ChampionTierScorer.ScoreRole(population, totalRoleGames: g * population.Length, LargeScopeMatches, options);
@@ -240,6 +241,24 @@ public class ChampionTierScorerTests
 
         static TierGrade TierOf(IReadOnlyList<ChampionTierScorer.ScoredChampion> s, int id) =>
             s.Single(c => c.ChampionId == id).Tier;
+    }
+
+    [Fact]
+    public void Placement_UsesRolePopularityAndConfidenceWithoutPromotingWeakOrThinPicks()
+    {
+        var options = new TieringOptions();
+        foreach (var lane in new[] { "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY", "ALL" })
+        {
+            var reference = lane == "ALL" ? 0.006 : 0.02;
+            var rare = ChampionTierScorer.Place(lane, 0.03, reference / 3, 2700, 650, false, options);
+            var established = ChampionTierScorer.Place(lane, 0.012, reference * 2, 15000, 650, false, options);
+            var newer = ChampionTierScorer.Place(lane, 0.012, reference * 2, 600, 650, false, options);
+            established.Score.Should().BeGreaterThan(rare.Score);
+            established.Score.Should().BeGreaterThan(newer.Score);
+            established.Tier.Should().Be(TierGrade.A);
+            ChampionTierScorer.Place(lane, 0, 0.2, 100000, 100, false, options).Tier.Should().Be(TierGrade.B);
+            ChampionTierScorer.Place(lane, 0.10, 0.1, 20, 100, true, options).Tier.Should().Be(TierGrade.B);
+        }
     }
 
     [Fact]

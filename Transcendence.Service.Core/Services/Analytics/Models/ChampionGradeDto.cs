@@ -19,5 +19,9 @@ public record ChampionGradeDto(
     TierMovement? Movement,    // vs previous patch (region=ALL grades only)
     TierGrade? PreviousTier,
     string Role,               // The graded role
-    string RankScope           // The rank scope the grade was computed for ("all", "EMERALD_PLUS", …)
-);
+    string RankScope,
+    double MetaScore = 0
+)
+{
+    public bool IsOffMeta => !IsLowSample && PickRate < TieringOptions.MinimumPickShare;
+}

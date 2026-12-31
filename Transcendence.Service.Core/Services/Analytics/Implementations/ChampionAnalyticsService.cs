@@ -19,9 +19,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 public class ChampionAnalyticsService : IChampionAnalyticsService
 {
     private const string WinRateCacheKeyPrefix = "analytics:champion:winrates:";
-    // v3: per-role-first empirical-Bayes tiering (strength delta + absolute cutoffs + new entry fields).
-    // Bumped so stale v2 percentile-composite payloads are not served from cache.
-    private const string TierListCacheKeyPrefix = "analytics:tierlist:v4:";
+    private const string TierListCacheKeyPrefix = "analytics:tierlist:v5:";
     // v2: ordered, timing-aware sectioned builds (Build Analysis Overhaul). Bumped so stale
     // pre-overhaul payloads are not served from cache.
     private const string BuildsCacheKeyPrefix = "analytics:builds:v2:";
@@ -57,6 +55,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     private readonly IChampionProComputeService _proService;
     private readonly ChampionAnalyticsComputeOptions _computeOptions;
     private readonly MultiRegionIngestionOptions _multiRegionOptions;
+    private readonly TieringOptions _tiering;
 
     // Short TTL for freshly-computed empty / zero-sample payloads so incoming games surface within
     // minutes instead of inheriting the 24h analytics expiration (built per-instance from options).
@@ -70,7 +69,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         IChampionBuildComputeService buildService,
         IChampionProComputeService proService,
         IOptions<ChampionAnalyticsComputeOptions> computeOptions,
-        IOptions<MultiRegionIngestionOptions> multiRegionOptions)
+        IOptions<MultiRegionIngestionOptions> multiRegionOptions,
+        IOptions<TieringOptions>? tiering = null)
     {
         _context = context;
         _cache = cache;
@@ -80,6 +80,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         _proService = proService;
         _computeOptions = computeOptions.Value;
         _multiRegionOptions = multiRegionOptions.Value;
+        _tiering = tiering?.Value ?? new TieringOptions();
 
         var emptyTtl = TimeSpan.FromMinutes(Math.Max(1, _computeOptions.EmptyResultTtlMinutes));
         _emptyResultCacheOptions = new HybridCacheEntryOptions
@@ -167,7 +168,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
                 Region = AnalyticsRegionCatalog.NormalizeToFilter(region)
             };
             rates = await GetOrCreateWithEmptyTtlAsync(
-                PublishedCacheKeyPrefix + BuildWinRateKey(championId, normalizedFilter, patch),
+                $"{PublishedCacheKeyPrefix}{publication.ComputedAtUtc?.Ticks}:{BuildWinRateKey(championId, normalizedFilter, patch)}",
                 async cancel => await _winRateService.ComputeMaterializedWinRatesAsync(championId, normalizedFilter, patch, cancel),
                 static entries => entries.Count == 0,
                 [AnalyticsCacheTag, $"champion:{championId}", CacheTags.ForPatch(patch)], ct);
@@ -191,7 +192,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
 
         if (selection.EffectivePatch != null && IsPublishedScope(normalizedRole, rank, normalizedRegion))
         {
-            var cacheKey = $"{PublishedCacheKeyPrefix}{TierListCacheKeyPrefix}{queue}:{normalizedRole}:{rank}:{normalizedRegion}:{patch}";
+            // Worker tag invalidation cannot evict a different process's in-memory entries.
+            var cacheKey = $"{PublishedCacheKeyPrefix}{TierListCacheKeyPrefix}{queue}:{normalizedRole}:{rank}:{normalizedRegion}:{patch}:{publication.ComputedAtUtc?.Ticks}";
             entries = await _cache.GetOrCreateAsync(
                 cacheKey,
                 async cancel => await _winRateService.ComputeMaterializedTierListAsync(
@@ -322,7 +324,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         var tierFilter = normalizedTier == "all" ? null : normalizedTier;
 
         // Build cache key
-        var cacheKey = $"{TierListCacheKeyPrefix}{normalizedQueue}:{normalizedRole}:{normalizedTier}:{normalizedRegion}:{currentPatch}";
+        var computedAt = await ResolveAnalyticsFreshnessAsync(currentPatch, normalizedQueue, ct);
+        var cacheKey = $"{TierListCacheKeyPrefix}{normalizedQueue}:{normalizedRole}:{normalizedTier}:{normalizedRegion}:{currentPatch}:{computedAt?.Ticks}";
         var tags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(currentPatch), "tierlist" };
 
         // Serve from the precomputed aggregate tables (falls back to the raw compute until a patch's
@@ -347,7 +350,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
             Region: normalizedRegion,
             Entries: entries,
             Sample: BuildSampleMetadata(sampleSize, patchContext),
-            ComputedAtUtc: await ResolveAnalyticsFreshnessAsync(currentPatch, normalizedQueue, ct),
+            ComputedAtUtc: computedAt,
             QueueFamily: normalizedQueue,
             Confidence: DeriveTierScopeConfidence(entries)
         );
@@ -355,11 +358,12 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
 
     private static TierScopeConfidence DeriveTierScopeConfidence(IReadOnlyList<TierListEntry> entries)
     {
-        if (entries.Count == 0 || entries.All(entry => entry.IsLowSample))
+        var eligible = entries.Where(entry => !entry.IsLowSample && !entry.IsOffMeta).ToList();
+        if (eligible.Count == 0)
             return TierScopeConfidence.INSUFFICIENT;
 
-        var firstTier = entries[0].Tier;
-        return entries.All(entry => entry.Tier == firstTier)
+        var firstTier = eligible[0].Tier;
+        return eligible.All(entry => entry.Tier == firstTier)
             ? TierScopeConfidence.FLAT
             : TierScopeConfidence.RESOLVED;
     }
@@ -411,7 +415,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
             Movement: entry.Movement,
             PreviousTier: entry.PreviousTier,
             Role: entry.Role,
-            RankScope: tierList.RankTier ?? "all");
+            RankScope: tierList.RankTier ?? "all",
+            MetaScore: entry.MetaScore);
     }
 
     public async Task<ChampionBuildsResponse> GetBuildsAsync(
@@ -686,34 +691,23 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
                       (throughRelease == null || patch.ReleaseDate < throughRelease ||
                        (patch.ReleaseDate == throughRelease && string.Compare(patch.Version, throughPatch) <= 0))
                 orderby patch.ReleaseDate descending, patch.Version descending
-                select new
-                {
-                    grade.Patch,
-                    patch.ReleaseDate,
-                    grade.Tier,
-                    grade.Games,
-                    grade.WinRate,
-                    grade.PickRate,
-                    grade.BanRate,
-                    grade.StrengthScore,
-                    grade.IsLowSample
-                })
+                select new { Grade = grade, patch.ReleaseDate })
             .Take(12)
             .ToListAsync(ct);
 
         var points = rows
             .OrderBy(row => row.ReleaseDate)
-            .ThenBy(row => row.Patch)
+            .ThenBy(row => row.Grade.Patch)
             .Select(row => new ChampionTrendPointDto(
-                row.Patch,
+                row.Grade.Patch,
                 row.ReleaseDate,
-                (TierGrade)row.Tier,
-                row.Games,
-                row.WinRate,
-                row.PickRate,
-                row.BanRate,
-                row.StrengthScore,
-                row.IsLowSample))
+                ChampionTierScorer.Place(row.Grade, _tiering).Tier,
+                row.Grade.Games,
+                row.Grade.WinRate,
+                row.Grade.PickRate,
+                row.Grade.BanRate,
+                row.Grade.StrengthScore,
+                row.Grade.IsLowSample))
             .ToList();
 
         return new ChampionTrendResponse(

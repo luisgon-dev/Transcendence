@@ -60,8 +60,7 @@ const COLUMNS: {
   { label: "Champion", className: "px-2 md:px-3" },
   { label: "Lane", className: "hidden px-2 sm:table-cell md:px-3" },
   { label: "Win Rate", sortKey: "winRate", className: "px-2 text-right md:px-3" },
-  // Strength = win-rate delta vs the role average — the value the tiers are cut on. Default order (rank) is
-  // already strength-descending, so this column is display-only.
+  // Display the adjusted win-rate difference independently from the API's meta ranking.
   { label: "vs. role average", className: "hidden px-3 text-right md:table-cell" },
   { label: "Pick Rate", sortKey: "pickRate", className: "hidden px-3 text-right lg:table-cell" },
   { label: "Ban Rate", sortKey: "banRate", className: "hidden px-3 text-right lg:table-cell" },
@@ -96,6 +95,9 @@ export function TierListTable({
   lowSampleCount,
   includeLowSample,
   lowSampleHref,
+  offMetaCount = 0,
+  includeOffMeta = false,
+  offMetaHref,
   champions,
   version,
   rankTierValue,
@@ -109,6 +111,9 @@ export function TierListTable({
   lowSampleCount: number;
   includeLowSample: boolean;
   lowSampleHref: string;
+  offMetaCount?: number;
+  includeOffMeta?: boolean;
+  offMetaHref?: string;
   champions: TierListChampionMap;
   version: string;
   rankTierValue: string | null;
@@ -334,7 +339,10 @@ export function TierListTable({
         )}
       >
         <td className="px-2 py-2.5 text-center md:px-3">
-          <span className={cn("type-tabular tabular-nums text-xs font-semibold", tierColorClass(entry.tier))}>
+          <span
+            className={cn("type-tabular tabular-nums text-xs font-semibold", tierColorClass(entry.tier))}
+            data-tooltip={entry.metaScore != null ? `Meta score ${(entry.metaScore * 100).toFixed(2)} · Adjusted win rate and pick share` : undefined}
+          >
             {entry.rank}
           </span>
         </td>
@@ -369,6 +377,10 @@ export function TierListTable({
                 ) : null}
               </span>
             </Link>
+            {entry.isOffMeta ? (
+              <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-xs text-muted"
+                data-tooltip="Fewer than 0.3% of picks in this role">Off-meta</span>
+            ) : null}
             {entry.isLowSample ? (
               <ConfidenceBadge
                 games={entry.games}
@@ -498,6 +510,17 @@ export function TierListTable({
               Avg WR {formatPercent(summary.averageWinRate, { decimals: 2 })}
             </span>
           ) : null}
+          {offMetaCount > 0 && offMetaHref ? (
+            <Link
+              href={offMetaHref}
+              prefetch={false}
+              scroll={false}
+              title="Champions with enough games but less than 0.3% pick share"
+              className={buttonClassName({ variant: includeOffMeta ? "outline" : "ghost", size: "sm", className: "h-8 px-3" })}
+            >
+              {includeOffMeta ? "Hide" : "Show"} off-meta ({offMetaCount})
+            </Link>
+          ) : null}
           {lowSampleCount > 0 ? (
             <Link
               href={lowSampleHref}
@@ -537,6 +560,15 @@ export function TierListTable({
               <Button variant="outline" size="sm" onClick={() => setQuery("")} className="w-fit">
                 Clear search
               </Button>
+            </>
+          ) : !includeOffMeta && entries.length === 0 && offMetaCount > 0 && offMetaHref ? (
+            <>
+              <p className="type-section text-fg">No picks meet both minimums</p>
+              <p className="type-ui text-muted">Show picks with enough games but less than 0.3% pick rate.</p>
+              <Link href={offMetaHref} prefetch={false} scroll={false}
+                className={buttonClassName({ variant: "outline", size: "sm", className: "w-fit" })}>
+                Show {offMetaCount} off-meta
+              </Link>
             </>
           ) : !includeLowSample && entries.length === 0 && lowSampleCount > 0 ? (
             <>

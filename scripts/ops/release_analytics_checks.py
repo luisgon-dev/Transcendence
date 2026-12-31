@@ -30,16 +30,21 @@ def verify(api, patch, champion, profile):
         if row["games"] and row["winRate"] is not None:
             require(math.isclose(row["winRate"], row["wins"] / row["games"], abs_tol=1e-6), "Win rate differs from counts")
 
-    expanded = read("analytics/tierlist", patch=patch, includeLowSample="true")
+    expanded = read("analytics/tierlist", patch=patch, includeLowSample="true", includeOffMeta="true")
     board = read("analytics/tierlist", patch=patch)
     require(expanded["computedAtUtc"] == board["computedAtUtc"], "Tier board refreshed during comparison")
     require(expanded["patch"] == patch == board["patch"], "Tier board resolved another patch")
     entries = expanded["entries"]
-    visible = [dict(row, rank=i) for i, row in enumerate((r for r in entries if not r["isLowSample"]), 1)]
-    require(board["entries"] == visible, "Tier default ordering or low-sample filter differs")
+    eligible = (row for row in entries if not row["isLowSample"] and not row["isOffMeta"])
+    visible = [dict(row, rank=i) for i, row in enumerate(eligible, 1)]
+    require(board["entries"] == visible, "Tier default ordering or visibility filters differ")
     for i, row in enumerate(entries, 1):
         require(row["rank"] == i and row["grade"] in ("S", "A", "B", "C", "D"), "Tier display rank or grade is invalid")
-    require(expanded["totalEntryCount"] == len(entries) and expanded["lowSampleCount"] == len(entries) - len(visible),
+        require(row["isOffMeta"] == (not row["isLowSample"] and row["pickRate"] < 0.003),
+                "Tier pick share filter differs")
+    require(expanded["totalEntryCount"] == len(entries)
+            and expanded["lowSampleCount"] == sum(row["isLowSample"] for row in entries)
+            and expanded["offMetaCount"] == sum(row["isOffMeta"] for row in entries),
             "Tier sample counts differ")
     record("tier", {"entries": entries, "confidence": expanded["confidence"]}, len(entries))
 

@@ -480,7 +480,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         List<ChampionBanScopeStat> banRows,
         CancellationToken ct)
     {
-        var previousGrades = await LoadPreviousPatchGradesAsync(patch, queueFamily, ct);
+        var previousGrades = await LoadPreviousPatchGradesAsync(_context, _tieringOptions, patch, queueFamily, ct);
         var gradeRows = new List<ChampionScopeGradeStat>();
 
         foreach (var scope in RankTierCatalog.PersistedGradeScopes)
@@ -523,32 +523,25 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     }
 
     /// <summary>Previous patch (by release date) grade tiers keyed by (scope, role, champion), for movement.</summary>
-    private async Task<Dictionary<(string Scope, string Role, int ChampionId), int>> LoadPreviousPatchGradesAsync(
-        string patch, string queueFamily, CancellationToken ct)
+    internal static async Task<Dictionary<(string Scope, string Role, int ChampionId), int>> LoadPreviousPatchGradesAsync(
+        TranscendenceContext db, TieringOptions options, string patch, string queueFamily, CancellationToken ct,
+        string? scope = null, string? role = null)
     {
-        var currentReleaseDate = await _context.Patches.AsNoTracking()
-            .Where(p => p.Version == patch)
-            .Select(p => (DateTime?)p.ReleaseDate)
-            .FirstOrDefaultAsync(ct);
-        if (currentReleaseDate is null)
-            return [];
-
-        var previousPatch = await _context.Patches.AsNoTracking()
-            .Where(p => p.ReleaseDate < currentReleaseDate.Value)
+        var previousPatch = db.Patches
+            .Where(p => db.Patches.Any(current => current.Version == patch && current.ReleaseDate > p.ReleaseDate))
             .OrderByDescending(p => p.ReleaseDate)
+            .ThenByDescending(p => p.Version)
             .Select(p => p.Version)
-            .FirstOrDefaultAsync(ct);
-        if (string.IsNullOrEmpty(previousPatch))
-            return [];
+            .Take(1);
 
-        var rows = await _context.ChampionScopeGradeStats.AsNoTracking()
-            .Where(x => x.Patch == previousPatch && x.QueueFamily == queueFamily && x.PlatformRegion == AllRegion)
-            .Select(x => new { x.RankScope, x.Role, x.ChampionId, x.Tier })
+        var rows = await db.ChampionScopeGradeStats.AsNoTracking()
+            .Where(x => previousPatch.Contains(x.Patch) && x.QueueFamily == queueFamily && x.PlatformRegion == AllRegion
+                && (scope == null || x.RankScope == scope) && (role == null || x.Role == role))
             .ToListAsync(ct);
 
         var map = new Dictionary<(string, string, int), int>(rows.Count);
         foreach (var r in rows)
-            map[(r.RankScope, r.Role, r.ChampionId)] = r.Tier;
+            map[(r.RankScope, r.Role, r.ChampionId)] = (int)ChampionTierScorer.Place(r, options).Tier;
         return map;
     }
 
@@ -589,7 +582,7 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
     }
 
     // TierGrade ints are best→worst (S=0 … D=4), so a smaller new tier means the champion moved UP.
-    private static TierMovement ResolveMovement(int newTier, int previousTier) =>
+    internal static TierMovement ResolveMovement(int newTier, int previousTier) =>
         newTier < previousTier ? TierMovement.UP :
         newTier > previousTier ? TierMovement.DOWN :
         TierMovement.SAME;

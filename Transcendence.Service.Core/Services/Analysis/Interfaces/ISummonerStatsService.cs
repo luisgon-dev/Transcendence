@@ -11,7 +11,8 @@ public interface ISummonerStatsService
         Guid summonerId,
         int topChampions,
         int recentGamesCount,
-        CancellationToken ct);
+        CancellationToken ct,
+        string? platformRegion = null);
     Task<IReadOnlyList<RoleStat>> GetRoleBreakdownAsync(Guid summonerId, CancellationToken ct);
 
     /// <summary>

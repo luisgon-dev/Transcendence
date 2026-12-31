@@ -17,7 +17,7 @@ public sealed class SummonerProfilePostgresTests(PostgresIntegrationFixture fixt
         var db = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
         await using var tx = await db.Database.BeginTransactionAsync();
         var now = DateTime.UtcNow;
-        var season = await RankedSeasonResolver.GetActiveSeasonAsync(db, now, CancellationToken.None);
+        var season = await RankedSeasonResolver.GetActiveSeasonAsync(db, now, CancellationToken.None, "NA1");
         var name = $"Test{Guid.NewGuid():N}"[..14];
         var player = new Summoner
         {
@@ -65,7 +65,8 @@ public sealed class SummonerProfilePostgresTests(PostgresIntegrationFixture fixt
         var service = scope.ServiceProvider.GetRequiredService<ISummonerProfileService>();
         var profile = await service.GetProfileByRiotIdAsync("NA1", name, "TEST", includePlayedWith: false);
 
-        profile!.OverviewStats!.TotalMatches.Should().Be(2);
+        profile!.ActiveSeason!.SoloRecordInSeason.Should().BeTrue();
+        profile.OverviewStats!.TotalMatches.Should().Be(2);
         profile.OverviewStats.KdaRatio.Should().Be(15);
         profile.TopChampions!.Single().WinRate.Should().Be(50);
         profile.FullHistory!.CompletedMatchCount.Should().Be(2);

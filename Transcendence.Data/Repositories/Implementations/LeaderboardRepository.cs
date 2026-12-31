@@ -80,7 +80,7 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
         int limit,
         CancellationToken ct = default)
     {
-        var season = await RankedSeasonResolver.GetActiveSeasonAsync(db, DateTime.UtcNow, ct);
+        var season = await RankedSeasonResolver.GetActiveSeasonAsync(db, DateTime.UtcNow, ct, platformRegion);
         var startMs = season.StartMs;
         var endMs = season.EndExclusiveMs;
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? null : role.Trim().ToUpperInvariant();

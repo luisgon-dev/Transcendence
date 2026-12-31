@@ -297,7 +297,7 @@ export function SummonerProfileClient({
                   key={`${lookup.profile.summonerId}:${lookup.refreshRevision}`}
                   summonerId={lookup.profile.summonerId}
                   championStatic={staticData.championStatic}
-                  soloRank={lookup.profile.soloRank}
+                  soloRank={lookup.profile.activeSeason?.soloRecordInSeason === false ? null : lookup.profile.soloRank}
                   profileSeason={lookup.profile.activeSeason?.seasonKey}
                   onMatches={(champion, lane) => {
                     matches.resetFilters();

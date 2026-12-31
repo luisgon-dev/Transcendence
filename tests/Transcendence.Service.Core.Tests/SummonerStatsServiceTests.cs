@@ -97,6 +97,54 @@ public class SummonerStatsServiceTests
         result.TeamAnalysis.RoleCoverage.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("NA1", "2026-01-08T20:00:00Z", "2027-01-07T07:59:00Z")]
+    [InlineData("EUW1", "2026-01-08T12:00:00Z", "2027-01-06T23:59:00Z")]
+    [InlineData("EUN1", "2026-01-08T11:00:00Z", "2027-01-06T22:59:00Z")]
+    [InlineData("kr", "2026-01-08T03:00:00Z", "2027-01-06T14:59:00Z")]
+    [InlineData("OC1", "2026-01-08T02:00:00Z", "2027-01-06T13:59:00Z")]
+    public async Task Season2026_UsesServerTimeForNewFactsAndProfileWindows(
+        string platform, string startText, string endText)
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var start = DateTimeOffset.Parse(startText).UtcDateTime;
+        var end = DateTimeOffset.Parse(endText).UtcDateTime;
+        var newYear = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var window = await harness.Service.ResolveActiveSeasonAsync(newYear, default, platform);
+        window.Should().Be(new RankedSeasonWindow("2026", "Season 2026", start, end));
+        foreach (var (time, key) in new[] {
+                     (start.AddMilliseconds(-1), "2025"), (start, "2026"), (newYear, "2026"),
+                     (end.AddMilliseconds(-1), "2026"), (end, "2027") })
+        {
+            RankedSeasonResolver.ResolveSeasonKey(time, [], platform).Should().Be(key);
+            var resolved = await harness.Service.ResolveActiveSeasonAsync(time, default, platform);
+            resolved.SeasonKey.Should().Be(key);
+            resolved.StartUtc.Should().BeOnOrBefore(time);
+            resolved.EndUtc.Should().BeAfter(time);
+        }
+    }
+
+    [Fact]
+    public async Task ActiveSeason_CacheSeparatesPlatformsAndRespectsConfiguration()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var now = new DateTime(2027, 1, 6, 18, 0, 0, DateTimeKind.Utc);
+        var korea = await harness.Service.ResolveActiveSeasonAsync(now, default, "KR");
+        var america = await harness.Service.ResolveActiveSeasonAsync(now, default, "NA1");
+        korea.SeasonKey.Should().Be("2027");
+        america.SeasonKey.Should().Be("2026");
+        harness.Db.RankedSeasons.Add(new RankedSeason
+        {
+            SeasonKey = "override", DisplayName = "Override", IsActive = true,
+            StartUtc = now.AddDays(-1), EndUtc = now.AddDays(1)
+        });
+        await harness.Db.SaveChangesAsync();
+        var configured = await RankedSeasonResolver.GetConfiguredSeasonsAsync(harness.Db, default);
+        RankedSeasonResolver.ResolveSeasonKey(now, configured, "NA1").Should().Be("override");
+        (await harness.Service.ResolveActiveSeasonAsync(now.AddMinutes(5), default, "NA1"))
+            .SeasonKey.Should().Be("override");
+    }
+
     [Fact]
     public async Task ResolveActiveSeasonAsync_ReusesSeasonResolutionWithinTimeBucket()
     {
@@ -164,7 +212,7 @@ public class SummonerStatsServiceTests
             },
             new SummonerMatchFact
             {
-                SummonerId = summoner.Id, SeasonKey = "current", QueueId = 420, MatchId = "NA1_archived",
+                SummonerId = summoner.Id, SeasonKey = "old-calendar-key", QueueId = 420, MatchId = "NA1_archived",
                 MatchDate = startMs + 1, CountsTowardRankedTotal = true, ChampionId = 222, Win = true,
                 Kills = 1, Assists = 2, Deaths = 0, DurationSeconds = 1200, TotalMinionsKilled = 100
             });
@@ -223,7 +271,7 @@ public class SummonerStatsServiceTests
             },
             new SummonerMatchFact
             {
-                SummonerId = player.Id, SeasonKey = "prior", QueueId = 420, MatchId = "NA1_older",
+                SummonerId = player.Id, SeasonKey = "spring", QueueId = 420, MatchId = "NA1_older",
                 MatchDate = startMs - 2, CountsTowardRankedTotal = true, ChampionId = 222, TeamPosition = "bot",
                 Win = false, DurationSeconds = 1100
             });

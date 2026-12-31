@@ -86,6 +86,7 @@ public class ProfileSeasonMetadata
     public string SeasonKey { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string QueueScope { get; set; } = string.Empty;
+    public bool? SoloRecordInSeason { get; set; }
 }
 
 public class ProfileFullHistoryStatus

@@ -15757,6 +15757,10 @@
           },
           "queueScope": {
             "type": "string"
+          },
+          "soloRecordInSeason": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false

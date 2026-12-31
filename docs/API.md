@@ -103,7 +103,7 @@ Default stats scope:
 - Profile champion entries (`topChampions[]`, `topMastery[]`) carry `championId` only; champion display names are resolved client-side from static (DDragon) data, so `championId` is the single source of truth.
 
 Profile responses include additional season/history metadata:
-- `activeSeason`: `{ seasonKey, displayName, queueScope }`
+- `activeSeason` includes `seasonKey`, `displayName`, `queueScope` and optional `soloRecordInSeason`. A false value means no Solo/Duo observation belongs to that season. Keep the saved rank visible with its date and omit comparisons against its win and loss counts. The 2026 default follows the platform's local ranked dates, including the first week of January 2027. Configured windows take precedence.
 - `fullHistory` contains backfill status and scan counters when available. Its `completedMatchCount` uses the same sample as the profile. The signed delta compares that count with the displayed Solo/Duo record only if the rank observation falls inside the active season. The comparison fields are null with `NO_RIOT_RANK_TOTAL` otherwise. The history checkpoint time, rank observation time and newest stored match can differ. A delta alone cannot establish how many games are missing.
 
 `GET /api/lol/summoners/{summonerId}/matches/recent` supports:
@@ -354,7 +354,7 @@ Returns a public ranked leaderboard for one platform region. Query parameters:
 - `limit`: `1` to `100` (default `100`)
 - `minimumChampionGames`: `1` to `100` (default `5`)
 
-Regional boards use the latest queue observation and sort by tier, division, league points, wins, and losses. Champion boards use successful retained `GameComplete` matches without early surrender in the active season (UTC calendar year by default). They sort candidates by champion-game sample, ranked tier, division, league points, and champion win rate. Responses include the resolved platform region and queue, generation time, profile identity, current rank and record, plus champion games, wins, win rate, and KDA when champion filters are active.
+Regional boards use the latest queue observation and sort by tier, division, league points, wins, and losses. Champion boards use successful retained `GameComplete` matches without early surrender in the platform's active ranked season. They sort candidates by champion-game sample, ranked tier, division, league points, and champion win rate. Responses include the resolved platform region and queue, generation time, profile identity, current rank and record, plus champion games, wins, win rate, and KDA when champion filters are active.
 Champion-board region filtering uses the match's recorded platform region, so an account transfer does not move historical games between regional boards.
 Players tied on games at the cutoff participate in all ranking tie-breakers before the response limit is applied.
 

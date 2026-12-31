@@ -61,7 +61,7 @@ public class SummonerProfileServiceTests
             .ReturnsAsync(summoner);
         var stats = new Mock<ISummonerStatsService>();
         stats
-            .Setup(x => x.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, It.IsAny<CancellationToken>(), summoner.PlatformRegion))
             .ReturnsAsync(new SummonerSeasonProfileStats(
                 "2026", "Season 2026", "RANKED_SOLO_DUO",
                 new SummonerOverviewStats(summoner.Id, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, []),
@@ -116,7 +116,7 @@ public class SummonerProfileServiceTests
             .ReturnsAsync(summoner);
         var stats = new Mock<ISummonerStatsService>();
         stats
-            .Setup(x => x.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, It.IsAny<CancellationToken>(), summoner.PlatformRegion))
             .ReturnsAsync(new SummonerSeasonProfileStats(
                 "2026", "Season 2026", "RANKED_SOLO_DUO",
                 new SummonerOverviewStats(summoner.Id, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, []),

@@ -200,6 +200,64 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
     }
 
     [Fact]
+    public async Task Default_board_fills_visible_secondary_lanes_without_reusing_primary_or_off_meta_games()
+    {
+        var primary = new ChampionSectionScope("997.16", Solo, "ALL", "EMERALD_PLUS", "MIDDLE", 157).Normalize()!;
+        var secondary = primary with { Role = "BOTTOM" };
+        await using var host = fixture.Factory.Services.CreateAsyncScope();
+        var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        db.Patches.Add(new Patch { Version = primary.Patch, ReleaseDate = DateTime.UtcNow.AddDays(-6), IsActive = true });
+        foreach (var (role, count, share, low) in new[]
+                 {
+                     ("MIDDLE", 10_000, .04, false), ("BOTTOM", 4_922, TieringOptions.MinimumPickShare, false),
+                     ("TOP", 1200, .002, false), ("JUNGLE", 50, .006, true), ("UTILITY", 60, .005, false)
+                 })
+        {
+            var region = primary with { Role = role, Region = "NA1", RankTier = "DIAMOND" };
+            var stat = RoleStat(region);
+            stat.Games = count;
+            db.ChampionRoleTierStats.Add(stat);
+            db.Add(new ChampionBuildRefreshScope { Patch = primary.Patch, ChampionId = primary.ChampionId, Role = role,
+                EligibleGames = count, AttemptedAtUtc = DateTime.UtcNow });
+            db.ChampionScopeGradeStats.Add(new ChampionScopeGradeStat
+            {
+                Id = Guid.NewGuid(), Patch = primary.Patch, ChampionId = primary.ChampionId, Role = role,
+                PrimaryRole = role, QueueFamily = Solo, PlatformRegion = role == "UTILITY" ? "NA1" : "ALL",
+                RankScope = "EMERALD_PLUS", PickRate = share, IsLowSample = low, Games = count, ComputedAtUtc = DateTime.UtcNow
+            });
+            for (var i = 0; i < 5; i++)
+                AddGame(db, region, opponent: 101, item: role == "BOTTOM" ? 3078 : 3145);
+        }
+        await db.SaveChangesAsync();
+        try
+        {
+            var publisher = ActivatorUtilities.CreateInstance<PrecomputedAnalyticsRefresher>(host.ServiceProvider,
+                Options.Create(new PrecomputedAnalyticsOptions { BuildPairsPerRun = 1 }));
+            await publisher.RefreshBuildsAsync(primary.Patch, Ct);
+            var samples = db.AnalyticsResponseSnapshots.AsNoTracking()
+                .Where(row => row.Patch == primary.Patch && row.Feature == ChampionScopedSectionService.DefaultBuildSample);
+            (await samples.CountAsync()).Should().Be(1);
+            await publisher.RefreshBuildsAsync(primary.Patch, Ct);
+            var data = (await ReadAsync(secondary)).Builds.Data!;
+            data.SampledGames.Should().Be(5);
+            data.Role.Should().Be("BOTTOM");
+            data.GlobalCoreItems.Should().Contain(3078).And.NotContain(3145);
+            await publisher.RefreshBuildsAsync(primary.Patch, Ct);
+            (await samples.Select(s => s.ScopeKey).ToListAsync()).Should().BeEquivalentTo(primary.Key, secondary.Key);
+        }
+        finally
+        {
+            await db.AnalyticsResponseSnapshots.Where(row => row.Patch == primary.Patch).ExecuteDeleteAsync();
+            await db.ChampionBuildSnapshots.Where(row => row.Patch == primary.Patch).ExecuteDeleteAsync();
+            await db.ChampionScopeGradeStats.Where(row => row.Patch == primary.Patch).ExecuteDeleteAsync();
+            await db.Set<ChampionBuildRefreshScope>().Where(row => row.Patch == primary.Patch).ExecuteDeleteAsync();
+            await db.Matches.Where(row => row.Patch == primary.Patch).ExecuteDeleteAsync();
+            await db.ChampionRoleTierStats.Where(row => row.Patch == primary.Patch).ExecuteDeleteAsync();
+            await db.Patches.Where(row => row.Version == primary.Patch).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task MidPatch_default_build_uses_scoped_timeline_samples_until_the_full_build_is_published()
     {
         var scope = new ChampionSectionScope("997.6", Solo, "ALL", "EMERALD_PLUS", "BOTTOM", 221).Normalize()!;

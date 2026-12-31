@@ -19,6 +19,16 @@ internal static class RankedSoloHistory
         return (facts.Where(f => f.QueueId == QueueCatalog.RankedSoloDuoQueueId && f.CountsTowardRankedTotal), imports);
     }
 
+    internal static string NormalizeRole(string? value) => value?.Trim().ToUpperInvariant() switch
+    {
+        "SUPPORT" or "UTILITY" => "UTILITY",
+        "MID" or "MIDDLE" => "MIDDLE",
+        "BOT" or "BOTTOM" => "BOTTOM",
+        "TOP" => "TOP",
+        "JUNGLE" => "JUNGLE",
+        _ => "UNKNOWN"
+    };
+
     // Apply the limit after resolving duplicate IDs and exclusions across the two stores.
     public static async Task<List<RecentSoloGame>> RecentAsync(
         TranscendenceContext db, Guid summonerId, CancellationToken ct)

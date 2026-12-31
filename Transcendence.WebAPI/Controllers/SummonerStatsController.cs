@@ -73,6 +73,15 @@ public class SummonerStatsController(
     }
 
     /// <summary>
+    ///     Gets saved Solo/Duo totals by champion and lane, split between this season and earlier games.
+    /// </summary>
+    [HttpGet("stats/champion-pool")]
+    [ProducesResponseType(typeof(SummonerChampionPool), StatusCodes.Status200OK)]
+    public async Task<ActionResult<SummonerChampionPool>> GetChampionPool(
+        [FromRoute] Guid summonerId, CancellationToken ct = default) =>
+        Ok(await statsService.GetChampionPoolAsync(summonerId, ct));
+
+    /// <summary>
     ///     Gets role breakdown for a summoner.
     /// </summary>
     [HttpGet("stats/roles")]

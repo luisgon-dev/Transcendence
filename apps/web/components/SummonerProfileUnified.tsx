@@ -1,7 +1,7 @@
 "use client";
 
 import { recordJourney } from "@/lib/journeyMetrics";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -46,6 +46,11 @@ const SORT_OPTIONS: Array<{ value: MatchSortOption; label: string }> = [
   { value: "DMG_DESC", label: "Highest damage" }
 ];
 
+const ChampionPoolPanel = dynamic(
+  () => import("@/components/lol-profile/ChampionPoolPanel").then(module => module.ChampionPoolPanel),
+  { loading: () => <Skeleton className="h-60 rounded-panel" /> }
+);
+
 const MatchHistorySection = dynamic(
   () =>
     import("@/components/lol-profile/MatchHistorySection").then(
@@ -76,6 +81,7 @@ export function SummonerProfileClient({
   initialLookup,
   splitProfileReads = true,
   initialError,
+  initialPool = false,
   initialPage = 1,
   initialQueue = "ALL",
   initialRole = "ALL",
@@ -96,6 +102,7 @@ export function SummonerProfileClient({
   initialLookup: SummonerLookupResponse | null;
   splitProfileReads?: boolean;
   initialError: ApiErrorResponse | null;
+  initialPool?: boolean;
   initialPage?: number;
   initialQueue?: string;
   initialRole?: string;
@@ -110,6 +117,7 @@ export function SummonerProfileClient({
   initialRuneStatic?: RuneStatic | null;
 }) {
   const pathname = usePathname();
+  const [showPool, setShowPool] = useState(initialPool);
   const title = `${gameName}#${tagLine}`;
   const staticData = useProfileStaticData({
     championStatic: initialChampionStatic,
@@ -144,6 +152,7 @@ export function SummonerProfileClient({
 
   useEffect(() => {
     const params = new URLSearchParams();
+    if (showPool) params.set("view", "champions");
     if (matches.page > 1) params.set("page", String(matches.page));
     if (matches.queue !== "ALL") params.set("queue", matches.queue);
     if (matches.role !== "ALL") params.set("role", matches.role);
@@ -153,6 +162,7 @@ export function SummonerProfileClient({
     const next = params.toString();
     window.history.replaceState(window.history.state, "", `${pathname}${next ? `?${next}` : ""}${window.location.hash}`);
   }, [
+    showPool,
     matches.championFilter,
     matches.expandedMatchId,
     matches.page,
@@ -267,15 +277,51 @@ export function SummonerProfileClient({
               />
             </div>
             <div className="order-1 grid min-w-0 gap-6 [&>*]:min-w-0 [&>*]:max-w-full xl:order-2">
-              <PerformanceCard
-                matches={matches.history?.items ?? []}
-                overviewStats={lookup.profile.overviewStats}
-                championStatic={staticData.championStatic}
-                activeSeason={lookup.profile.activeSeason}
-                fullHistory={lookup.profile.fullHistory}
-                soloRank={lookup.profile.soloRank}
-                viewingSubset={viewingSubset}
-              />
+              {lookup.profile.summonerId ? (
+                <div role="group" aria-label="Profile view" className="-mb-2 flex gap-5 border-b border-border">
+                  {[false, true].map(pool => (
+                    <button key={String(pool)} type="button" aria-pressed={showPool === pool}
+                      onClick={event => {
+                        setShowPool(pool);
+                        if (event.currentTarget.getBoundingClientRect().top > 180)
+                          event.currentTarget.scrollIntoView({ block: "start" });
+                      }}
+                      className="min-h-11 border-b-2 border-transparent px-1 text-sm font-semibold text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-primary aria-pressed:border-primary aria-pressed:text-fg">
+                      {pool ? "Champions" : "Overview"}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {showPool && lookup.profile.summonerId ? (
+                <ChampionPoolPanel
+                  key={`${lookup.profile.summonerId}:${lookup.refreshRevision}`}
+                  summonerId={lookup.profile.summonerId}
+                  championStatic={staticData.championStatic}
+                  soloRank={lookup.profile.soloRank}
+                  profileSeason={lookup.profile.activeSeason?.seasonKey}
+                  onMatches={(champion, lane) => {
+                    matches.resetFilters();
+                    matches.setQueue("family:RANKED_SOLO_DUO");
+                    matches.setChampionFilter(champion);
+                    if (lane !== "UNKNOWN") matches.setRole(lane);
+                    window.requestAnimationFrame(() => {
+                      const history = document.getElementById("history");
+                      history?.focus({ preventScroll: true });
+                      history?.scrollIntoView({ block: "start" });
+                    });
+                  }}
+                />
+              ) : (
+                <PerformanceCard
+                  matches={matches.history?.items ?? []}
+                  overviewStats={lookup.profile.overviewStats}
+                  championStatic={staticData.championStatic}
+                  activeSeason={lookup.profile.activeSeason}
+                  fullHistory={lookup.profile.fullHistory}
+                  soloRank={lookup.profile.soloRank}
+                  viewingSubset={viewingSubset}
+                />
+              )}
               <MatchHistorySection
                 identity={{
                   region,

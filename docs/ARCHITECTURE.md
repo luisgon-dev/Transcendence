@@ -1086,9 +1086,12 @@ query. It combines successful retained participants with `SummonerMatchFacts` th
 retained Riot match ID for that player. Overlap is resolved before filters. The database orders and
 pages the combined set. Only retained rows on the requested page load teammates, items and runes.
 The `stats:recent:v4` and `stats:latest-match-date:v2` keys share the summoner invalidation tag.
-The WebAPI controller and profile facade inject only the surfaces they consume. All-time and season
-fallback aggregates share the same optional `(startMatchDateMs, endMatchDateMs)` query path, preventing
-the two scopes from drifting while keeping the aggregation server-side.
+The WebAPI controller and profile facade inject only the surfaces they consume. The overview,
+role, champion, champion pool and active-season aggregates use the same ranked history projection.
+Compact facts own the eligibility decision on overlap. Uncovered imports use match time to
+determine their season. The Champions tab loads one server-side grouping by champion, role
+and period when opened. The browser combines these totals for each filter. The five-minute
+cache shares the profile invalidation tag. No additional history pages are needed.
 
 Service.Core folder convention is proportional rather than universal: domain areas with several
 consumer-facing contracts use `Interfaces/`, `Implementations/`, and `Models/`. Small cross-cutting

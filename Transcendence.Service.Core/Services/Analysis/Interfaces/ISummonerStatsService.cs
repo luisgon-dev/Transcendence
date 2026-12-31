@@ -6,6 +6,7 @@ public interface ISummonerStatsService
 {
     Task<SummonerOverviewStats> GetSummonerOverviewAsync(Guid summonerId, int recentGamesCount, CancellationToken ct);
     Task<IReadOnlyList<ChampionStat>> GetChampionStatsAsync(Guid summonerId, int top, CancellationToken ct);
+    Task<SummonerChampionPool> GetChampionPoolAsync(Guid summonerId, CancellationToken ct);
     Task<SummonerSeasonProfileStats> GetActiveSeasonProfileStatsAsync(
         Guid summonerId,
         int topChampions,

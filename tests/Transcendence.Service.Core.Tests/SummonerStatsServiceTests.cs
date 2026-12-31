@@ -13,6 +13,7 @@ using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Analysis.Exceptions;
 using Transcendence.Service.Core.Services.Analysis.Implementations;
+using Transcendence.Service.Core.Services.Analysis.Models;
 using Transcendence.Service.Core.Services.RiotApi;
 using Transcendence.Service.Core.Tests.Support;
 
@@ -188,6 +189,61 @@ public class SummonerStatsServiceTests
         champion.Wins.Should().Be(1);
         champion.KdaRatio.Should().Be(20);
         champion.AvgCsPerMin.Should().Be(8);
+    }
+
+    [Fact]
+    public async Task ChampionPool_CombinesLaneAliasesAndRetainsOnlyOneResultPerGameAcrossScopes()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var player = harness.CreateSummoner();
+        var start = DateTime.UtcNow.Date.AddDays(-2);
+        var startMs = new DateTimeOffset(start).ToUnixTimeMilliseconds();
+        harness.Db.RankedSeasons.Add(new RankedSeason
+        {
+            SeasonKey = "spring", DisplayName = "Spring", StartUtc = start, EndUtc = start.AddDays(4), IsActive = true
+        });
+        MatchParticipant Add(int offset) => harness.AddParticipant(player, 420, "ranked", "420",
+            startMs + offset, 600, 4, 1, 5, "mid");
+        var overlap = Add(0);
+        var excluded = Add(1);
+        Add(2);
+        Add(-1);
+        Add(3).GameEndedInEarlySurrender = true;
+        harness.Db.SummonerMatchFacts.AddRange(
+            new SummonerMatchFact
+            {
+                SummonerId = player.Id, SeasonKey = "spring", QueueId = 420, MatchId = overlap.Match.MatchId,
+                MatchDate = startMs, CountsTowardRankedTotal = true, ChampionId = 266, TeamPosition = "MIDDLE",
+                Win = false, Kills = 2, Deaths = 1, Assists = 8, DurationSeconds = 1800, TotalMinionsKilled = 128
+            },
+            new SummonerMatchFact
+            {
+                SummonerId = player.Id, SeasonKey = "spring", QueueId = 420, MatchId = excluded.Match.MatchId,
+                MatchDate = startMs + 1, CountsTowardRankedTotal = false
+            },
+            new SummonerMatchFact
+            {
+                SummonerId = player.Id, SeasonKey = "prior", QueueId = 420, MatchId = "NA1_older",
+                MatchDate = startMs - 2, CountsTowardRankedTotal = true, ChampionId = 222, TeamPosition = "bot",
+                Win = false, DurationSeconds = 1100
+            });
+        await harness.Db.SaveChangesAsync();
+        var service = harness.Service;
+        var pool = await service.GetChampionPoolAsync(player.Id, default);
+
+        pool.SeasonDisplayName.Should().Be("Spring");
+        pool.Records.Should().HaveCount(3);
+        var current = pool.Records.Single(r => r.CurrentSeason);
+        current.Should().Be(new ChampionPoolRecord(266, "MIDDLE", true, 2, 1, 6, 2, 13, 320, 25, 18000, 2400, startMs + 2));
+        pool.Records.Sum(r => r.Games).Should().Be(4);
+        var overview = await service.GetSummonerOverviewAsync(player.Id, 20, default);
+        overview.TotalMatches.Should().Be(4);
+        overview.Wins.Should().Be(2);
+        overview.RecentPerformance.Should().OnlyHaveUniqueItems(p => p.MatchId);
+        var champions = await service.GetChampionStatsAsync(player.Id, 10, default);
+        champions.Select(r => r.Games).Should().Equal(3, 1);
+        var roles = await service.GetRoleBreakdownAsync(player.Id, default);
+        roles.Select(r => (r.Role, r.Games)).Should().Equal(("MIDDLE", 3), ("BOTTOM", 1));
     }
 
     [Fact]

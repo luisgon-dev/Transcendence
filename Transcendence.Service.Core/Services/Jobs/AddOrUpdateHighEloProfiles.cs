@@ -7,6 +7,7 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Repositories.Interfaces;
+using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.RiotApi;
 using Transcendence.Service.Core.Services.RiotApi.Interfaces;
@@ -240,11 +241,7 @@ public class AddOrUpdateHighEloProfiles(
             {
                 try
                 {
-                    var summoner =
-                        await summonerService.GetSummonerByPuuidAsync(summonerPuuid, platform, stoppingToken);
-                    await summonerRepository.AddOrUpdateSummonerAsync(summoner, stoppingToken);
-                    var isOtp = pass == Pass.Apex
-                        && await ReconcileTrackedOtpAsync(summoner, platform, stoppingToken);
+                    var isOtp = await RefreshProfileAsync(summonerPuuid, platform, pass, stoppingToken);
                     updated++;
                     if (isOtp)
                         rosterUpdates++;
@@ -381,28 +378,27 @@ public class AddOrUpdateHighEloProfiles(
         }
     }
 
-    private async Task<bool> ReconcileTrackedOtpAsync(
-        Data.Models.LoL.Account.Summoner summoner,
-        PlatformRoute platform,
-        CancellationToken stoppingToken)
+    internal async Task<bool> RefreshProfileAsync(
+        string puuid, PlatformRoute platform, Pass pass, CancellationToken stoppingToken)
     {
-        if (string.IsNullOrWhiteSpace(summoner.Puuid))
+        var incoming = await summonerService.GetSummonerByPuuidAsync(puuid, platform, stoppingToken);
+        // The Riot payload does not know the database id. The upsert resolves existing
+        // accounts as well as ids allocated to new rows.
+        var summoner = await summonerRepository.AddOrUpdateSummonerAsync(incoming, stoppingToken);
+        if (pass != Pass.Apex || summoner.Id == Guid.Empty || string.IsNullOrWhiteSpace(summoner.Puuid))
             return false;
 
         var nowUtc = DateTime.UtcNow;
         var platformRegion = platform.ToString();
-        var championIds = await context.MatchParticipants
-            .AsNoTracking()
-            .Where(participant =>
-                participant.SummonerId == summoner.Id &&
-                participant.Match.PlatformRegion == platformRegion &&
-                participant.Match.Status == Data.Models.LoL.Match.FetchStatus.Success &&
-                (participant.Match.QueueId == QueueCatalog.RankedSoloDuoQueueId ||
-                 (participant.Match.QueueId == 0 &&
-                  participant.Match.QueueType == QueueCatalog.RankedSoloDuoQueueId.ToString())))
-            .OrderByDescending(participant => participant.Match.MatchDate)
-            .Take(50)
-            .Select(participant => participant.ChampionId)
+        var (facts, imports) = RankedSoloHistory.For(context, summoner.Id);
+        var championIds = await facts
+            .Where(f => f.PlatformRegion == platformRegion && f.ChampionId > 0 && f.MatchId != "")
+            .Select(f => new { f.MatchDate, f.MatchId, f.ChampionId })
+            .Concat(imports.Where(p => p.Match.PlatformRegion == platformRegion && p.ChampionId > 0 && p.Match.MatchId != "")
+                .Select(p => new { p.Match.MatchDate, p.Match.MatchId, p.ChampionId }))
+            .OrderByDescending(game => game.MatchDate).ThenByDescending(game => game.MatchId)
+            .Take(OtpSampleSize)
+            .Select(game => game.ChampionId)
             .ToListAsync(stoppingToken);
         var qualification = EvaluateOtp(championIds);
         var existing = await context.TrackedProSummoners
@@ -455,15 +451,16 @@ public class AddOrUpdateHighEloProfiles(
         return qualification.IsQualified;
     }
 
+    private const int OtpSampleSize = 50;
+
     public static OtpQualification EvaluateOtp(IReadOnlyCollection<int> championIds)
     {
-        const int sampleSize = 50;
         const int requiredChampionGames = 30;
-        if (championIds.Count < sampleSize)
+        if (championIds.Count < OtpSampleSize)
             return new OtpQualification(false, null, 0, championIds.Count);
 
         var topChampion = championIds
-            .Take(sampleSize)
+            .Take(OtpSampleSize)
             .GroupBy(championId => championId)
             .Select(group => new { ChampionId = group.Key, Games = group.Count() })
             .OrderByDescending(row => row.Games)
@@ -473,7 +470,7 @@ public class AddOrUpdateHighEloProfiles(
             topChampion.Games >= requiredChampionGames,
             topChampion.ChampionId,
             topChampion.Games,
-            sampleSize);
+            OtpSampleSize);
     }
 
     public sealed record OtpQualification(

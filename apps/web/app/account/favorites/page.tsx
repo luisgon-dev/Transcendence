@@ -1,5 +1,7 @@
+import { Suspense } from "react";
 import type { components } from "@transcendence/api-client";
 
+import { DeviceFavorites } from "@/components/DeviceFavorites";
 import { FavoriteListClient } from "@/components/FavoriteListClient";
 import { RiotAccountPanel } from "@/components/RiotAccountPanel";
 import { Toolbar } from "@/components/ui/Toolbar";
@@ -23,7 +25,7 @@ async function loadFavorites(): Promise<FavoritesLoadResult> {
       error:
         token.reason === "unavailable"
           ? "Account services are temporarily unavailable. Try again shortly."
-          : "Sign in to view saved players."
+          : null
     };
   }
 
@@ -54,24 +56,33 @@ async function loadFavorites(): Promise<FavoritesLoadResult> {
   }
 }
 
-export default async function FavoritesPage() {
+export default function FavoritesPage() {
+  return (
+    <div className="grid gap-4">
+      <Toolbar eyebrow="Players" title="Favorites" />
+      <Suspense fallback={<p role="status" className="text-sm text-muted">Loading favorites…</p>}>
+        <FavoritesData />
+      </Suspense>
+    </div>
+  );
+}
+
+async function FavoritesData() {
   const result = await loadFavorites();
 
   return (
-    <div className="grid gap-4">
-      <Toolbar
-        eyebrow="Account"
-        title="Favorites"
-        meta={<span>Saved players and their latest live game checks</span>}
-      />
-
+    <>
       {result.authenticated ? <RiotAccountPanel /> : null}
+      {result.authenticated && <h2 className="type-title">On your account</h2>}
 
-      <FavoriteListClient
-        initialItems={result.items}
-        initialError={result.error}
-        authenticated={result.authenticated}
-      />
-    </div>
+      {(result.authenticated || result.error) && (
+        <FavoriteListClient
+          initialItems={result.items}
+          initialError={result.error}
+          authenticated={result.authenticated}
+        />
+      )}
+      <DeviceFavorites authenticated={result.authenticated} />
+    </>
   );
 }

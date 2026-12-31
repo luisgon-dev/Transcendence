@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setDeviceFavorite } from "@/lib/deviceFavorites";
 import { GlobalCommandPalette } from "./GlobalCommandPalette";
 
 const router = vi.hoisted(() => ({
@@ -52,6 +53,28 @@ describe("GlobalCommandPalette", () => {
         });
       })
     );
+  });
+
+  it("opens the most recent device favorite first without prefetching the player", async () => {
+    const user = userEvent.setup();
+    const player = { region: "euw", gameName: "Fave Player", tagLine: "EUW" };
+    let saved: string | null = null;
+    vi.stubGlobal("localStorage", {
+      getItem: () => saved,
+      setItem: (_key: string, raw: string) => { saved = raw; }
+    });
+    setDeviceFavorite(player, true);
+    try {
+      render(<GlobalCommandPalette />);
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const option = await screen.findByRole("option", { name: /Fave Player#EUW/i });
+      await waitFor(() => expect(option.getAttribute("data-selected")).toBe("true"));
+      expect(router.prefetch).not.toHaveBeenCalled();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(router.push).toHaveBeenCalledWith("/lol/summoners/euw/Fave%20Player-EUW"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("opens as a focused modal and returns focus when dismissed", async () => {

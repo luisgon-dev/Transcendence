@@ -69,6 +69,7 @@ const MatchHistorySection = dynamic(
 );
 
 export function SummonerProfileClient({
+  hasSession = false,
   region,
   gameName,
   tagLine,
@@ -91,6 +92,7 @@ export function SummonerProfileClient({
   region: string;
   gameName: string;
   tagLine: string;
+  hasSession?: boolean;
   initialLookup: SummonerLookupResponse | null;
   splitProfileReads?: boolean;
   initialError: ApiErrorResponse | null;
@@ -189,6 +191,7 @@ export function SummonerProfileClient({
         data-trn-backend-error={lookup.error && !lookup.profile ? "summoner-profile" : undefined}
       >
         <ProfileHeroCard
+          hasSession={hasSession}
           queue={matches.queue}
           title={title}
           region={region}

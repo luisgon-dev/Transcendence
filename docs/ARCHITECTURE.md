@@ -805,6 +805,13 @@ The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. 
 
 ## Web Auth Boundary (BFF)
 
+On player profiles the server passes a session hint to the favorites control. The
+authenticated BFF still checks credentials for every account request. Signed-out
+visitors can save up to 50 public Riot IDs and region slugs in local storage on
+their current browser. The device list stays separate from account favorites and
+never uploads automatically. Search opens the last three saved links without
+prefetching those profiles. Favorites can remove local entries in either session.
+
 The web app never exposes backend tokens to browser JS:
 
 - User tokens are stored as HttpOnly cookies in Next.js domain

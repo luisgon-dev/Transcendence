@@ -27,7 +27,7 @@ public class AnalyticsController(
     /// <param name="role">Optional role filter (TOP, JUNGLE, MIDDLE, BOTTOM, UTILITY). Leave empty for unified tier list across all roles.</param>
     /// <param name="rankTier">Optional rank tier filter (ALL, EMERALD_PLUS, MASTER_PLUS, or an individual tier from IRON through CHALLENGER)</param>
     /// <param name="region">Optional platform region filter (for example NA1, EUW1, KR). Defaults to ALL/global.</param>
-    /// <param name="queue">Optional queue family. Defaults to ranked solo/duo.</param>
+    /// <param name="queue">Optional queue (solo, flex, aram, mayhem, arena). Defaults to ranked solo/duo.</param>
     /// <param name="patch">Optional patch version. Defaults to the newest published patch for the queue.</param>
     /// <param name="includeLowSample">Include low-sample rows in the board. Counts and sample metadata describe the full scope in either view.</param>
     /// <param name="includeOffMeta">Include otherwise eligible champions below 0.3% of picks in their role.</param>
@@ -45,7 +45,7 @@ public class AnalyticsController(
         CancellationToken ct = default)
     {
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
 
         var publication = await publicationService.ResolveBoardAsync(queue, patch, ct, rankTier);
         var tierList = await analyticsService.GetPublishedTierListAsync(role, rankTier, region, queue, publication, ct);
@@ -91,7 +91,7 @@ public class AnalyticsController(
         [FromQuery] string? rankTier = null)
     {
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
 
         return Ok(await publicationService.GetPatchOptionsAsync(queue, ct, rankTier));
     }
@@ -110,7 +110,7 @@ public class AnalyticsController(
         CancellationToken ct = default)
     {
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
 
         return Ok(await patchQueryService.GetPatchOptionsAsync(queue, ct));
     }

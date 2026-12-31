@@ -136,7 +136,7 @@ public class SummonerMaintenanceJobTests
         queued.Should().HaveCount(2);
         var samples = queued.Where(job => job.Method.Name == nameof(ISummonerRefreshJob.RefreshWithQueueSample)).ToList();
         samples.Should().HaveCount(expected ? 1 : 0);
-        if (expected) ((int)samples.Single().Args[6]).Should().BeOneOf(440, 450, 1700, 1710);
+        if (expected) ((int)samples.Single().Args[6]).Should().BeOneOf(440, 450, 1700, 1710, 2400);
         queued.Except(samples).Should().OnlyContain(job =>
             job.Method.Name == nameof(ISummonerRefreshJob.RefreshForAnalytics) && (bool)job.Args[6] == false);
     }

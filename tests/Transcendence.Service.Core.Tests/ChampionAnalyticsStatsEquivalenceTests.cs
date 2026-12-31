@@ -138,21 +138,24 @@ public class ChampionAnalyticsStatsEquivalenceTests
         champion.Movement.Should().Be(TierMovement.UP);
     }
 
-    [Fact]
-    public async Task Aram_StatsPath_EqualsRawCompute_AndCollapsesRoles()
+    [Theory]
+    [InlineData("aram", 4)]
+    [InlineData("mayhem", 6)]
+    public async Task Aram_StatsPath_EqualsRawCompute_AndCollapsesRoles(string queue, int games)
     {
         await using var ctx = await SeededAsync();
         await Refresh(ctx.Db);
         var svc = Service(ctx.Db);
-        var filter = new ChampionAnalyticsFilter(Region: "NA1", Role: "TOP", QueueFamily: "aram");
+        var filter = new ChampionAnalyticsFilter(Region: "NA1", Role: "TOP", QueueFamily: queue);
 
         var rawWinRates = await svc.ComputeWinRatesAsync(100, filter, Patch, CancellationToken.None);
         var statsWinRates = await svc.ComputeWinRatesFromStatsAsync(100, filter, Patch, CancellationToken.None);
         statsWinRates.Should().BeEquivalentTo(rawWinRates, options => options.WithStrictOrdering());
+        statsWinRates.Sum(row => row.Games).Should().Be(games);
         statsWinRates.Should().OnlyContain(row => row.Role == "ALL");
 
-        var rawTierList = await svc.ComputeTierListAsync(null, null, "NA1", "aram", Patch, CancellationToken.None);
-        var statsTierList = await svc.ComputeTierListFromStatsAsync(null, null, "NA1", "aram", Patch, CancellationToken.None);
+        var rawTierList = await svc.ComputeTierListAsync(null, null, "NA1", queue, Patch, CancellationToken.None);
+        var statsTierList = await svc.ComputeTierListFromStatsAsync(null, null, "NA1", queue, Patch, CancellationToken.None);
         statsTierList.Should().BeEquivalentTo(rawTierList, options => options.WithStrictOrdering()
             .Excluding(row => row.Movement).Excluding(row => row.PreviousTier));
         statsTierList.Should().OnlyContain(row => row.Role == "ALL");
@@ -256,6 +259,8 @@ public class ChampionAnalyticsStatsEquivalenceTests
         AddGames(db, "EUW1", "EMERALD", 300, "TOP", wins: 0, losses: 1);
         AddGames(db, "EUW1", "GOLD", 200, "TOP", wins: 1, losses: 1);
 
+        AddGames(db, "NA1", "EMERALD", 100, "", wins: 2, losses: 4, queueId: 2400, queueFamily: "ROTATING");
+        AddGames(db, "NA1", "EMERALD", 100, "", wins: 5, losses: 1, queueId: 2410, queueFamily: "ROTATING");
         AddGames(db, "NA1", "EMERALD", 100, "", wins: 3, losses: 1, queueId: 450, queueFamily: "ARAM");
         AddGames(db, "NA1", "EMERALD", 200, "", wins: 1, losses: 2, queueId: 450, queueFamily: "ARAM");
         AddGames(db, "NA1", "DIAMOND", 300, "", wins: 2, losses: 1, queueId: 450, queueFamily: "ARAM");

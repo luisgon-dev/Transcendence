@@ -59,7 +59,7 @@ public class ChampionAnalyticsController(
         if (!string.IsNullOrWhiteSpace(role) && normalizedRole == null)
             return BadRequest("Invalid role. Expected TOP, JUNGLE, MIDDLE, BOTTOM, or UTILITY.");
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
 
         var normalizedQueue = AnalyticsQueueCatalog.Normalize(queue);
         var hasRoles = AnalyticsQueueCatalog.HasRoles(normalizedQueue);
@@ -228,7 +228,7 @@ public class ChampionAnalyticsController(
         if (normalizedRole == null)
             return BadRequest("Invalid role. Expected TOP, JUNGLE, MIDDLE, BOTTOM, or UTILITY.");
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
         if (synergyService == null)
             return StatusCode(StatusCodes.Status503ServiceUnavailable);
 
@@ -262,7 +262,7 @@ public class ChampionAnalyticsController(
         if (championId <= 0)
             return BadRequest("Invalid champion ID. Must be positive integer.");
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
 
         var filter = new ChampionAnalyticsFilter(
             RankTier: rankTier,
@@ -299,7 +299,7 @@ public class ChampionAnalyticsController(
         CancellationToken ct = default)
     {
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
 
         var normalizedQueue = AnalyticsQueueCatalog.Normalize(queue);
         if (AnalyticsQueueCatalog.HasRoles(normalizedQueue) && string.IsNullOrEmpty(role))
@@ -375,7 +375,7 @@ public class ChampionAnalyticsController(
         CancellationToken ct = default)
     {
         if (!AnalyticsQueueCatalog.IsSupported(queue))
-            return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
+            return BadRequest(AnalyticsQueueCatalog.InvalidQueueMessage);
 
         var normalizedQueue = AnalyticsQueueCatalog.Normalize(queue);
         if (AnalyticsQueueCatalog.HasRoles(normalizedQueue) && string.IsNullOrEmpty(role))

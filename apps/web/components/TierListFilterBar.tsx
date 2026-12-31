@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
-import { ANALYTICS_QUEUE_OPTIONS, type AnalyticsQueue } from "@/lib/analyticsQueues";
+import { ANALYTICS_QUEUE_OPTIONS, analyticsQueueOption, type AnalyticsQueue } from "@/lib/analyticsQueues";
 import { type AnalyticsRegionOption } from "@/lib/analyticsRegionShared";
 import { type LolAnalyticsPatchOption } from "@/lib/lolPatchFilters";
 import { RANK_TIER_FILTERS } from "@/lib/ranks";
@@ -83,7 +83,7 @@ export function TierListFilterBar({
               const next = new URLSearchParams(searchParams.toString());
               if (queue === "solo") next.delete("queue");
               else next.set("queue", queue);
-              if (queue === "aram" || queue === "arena") next.delete("role");
+              if (!analyticsQueueOption(queue).hasRoles) next.delete("role");
               router.push(`${pathname}?${next.toString()}`, { scroll: false });
             }}
             options={ANALYTICS_QUEUE_OPTIONS.map(({ value, label }) => ({ value, label }))}

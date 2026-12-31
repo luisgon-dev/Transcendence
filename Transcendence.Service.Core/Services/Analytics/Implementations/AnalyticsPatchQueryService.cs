@@ -23,12 +23,13 @@ public sealed class AnalyticsPatchQueryService(TranscendenceContext db) : IAnaly
             .Where(m => m.Status == FetchStatus.Success)
             .Where(m => m.Patch != null && m.Patch != string.Empty);
 
-        var ids = QueueCatalog.IdsForFamily(normalizedQueue);
+        var mayhem = normalizedQueue == AnalyticsQueueCatalog.AramMayhem;
+        var ids = mayhem ? [QueueCatalog.AramMayhemQueueId] : QueueCatalog.IdsForFamily(normalizedQueue);
         var types = ids.Select(id => id.ToString()).ToArray();
         queueMatches = queueMatches.Where(m =>
             ids.Contains(m.QueueId) ||
             (m.QueueId == 0 && (types.Contains(m.QueueType!) ||
-                (!QueueCatalog.NumericTypes.Contains(m.QueueType!) && m.QueueFamily == normalizedQueue))));
+                (!mayhem && !QueueCatalog.NumericTypes.Contains(m.QueueType!) && m.QueueFamily == normalizedQueue))));
 
         var matchCounts = await queueMatches
             .GroupBy(m => m.Patch!)

@@ -33,9 +33,14 @@ public static class MatchParticipantQueries
 
     public static IQueryable<MatchParticipant> InAnalyticsQueue(
         this IQueryable<MatchParticipant> participants,
-        string queueFamily) => queueFamily == QueueCatalog.QueueFamilyRankedSoloDuo
-        ? participants.InRankedSoloQueue()
-        : participants.InQueueFamily(queueFamily);
+        string queueFamily) => queueFamily switch
+    {
+        QueueCatalog.QueueFamilyRankedSoloDuo => participants.InRankedSoloQueue(),
+        AnalyticsQueueCatalog.AramMayhem => participants.Where(p =>
+            p.Match.QueueId == QueueCatalog.AramMayhemQueueId ||
+            (p.Match.QueueId == 0 && p.Match.QueueType == QueueCatalog.AramMayhemQueueId.ToString())),
+        _ => participants.InQueueFamily(queueFamily)
+    };
 
     /// <summary>Use the stored family only for legacy rows without a recognized numeric queue.</summary>
     public static IQueryable<MatchParticipant> InQueueFamily(

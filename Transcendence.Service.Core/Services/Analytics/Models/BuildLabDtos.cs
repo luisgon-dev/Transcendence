@@ -1,5 +1,10 @@
 namespace Transcendence.Service.Core.Services.Analytics.Models;
 
+public sealed class BuildLabPublicationUnavailableException(Exception cause) : Exception(Reason, cause)
+{
+    public const string Reason = "Build Lab data is temporarily unavailable for these patches. Please try again.";
+}
+
 /// <summary>What the numbers were computed from.</summary>
 public record BuildLabCoverageDto(
     // Patches pooled into the answer, newest first.

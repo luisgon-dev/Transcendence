@@ -13,6 +13,7 @@ public sealed class BuildLabAnalyticsController(IBuildLabService service) : Cont
 {
     [HttpGet("{championId:int}")]
     [ProducesResponseType(typeof(BuildLabResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<BuildLabResponse>> Get(
         [FromRoute] int championId,
@@ -40,6 +41,11 @@ public sealed class BuildLabAnalyticsController(IBuildLabService service) : Cont
                     itemPath ?? [],
                     runeSelections ?? []),
                 ct));
+        }
+        catch (BuildLabPublicationUnavailableException)
+        {
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "Build Lab temporarily unavailable", detail: BuildLabPublicationUnavailableException.Reason);
         }
         catch (ArgumentException exception)
         {

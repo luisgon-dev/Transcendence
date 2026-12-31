@@ -134,12 +134,24 @@ public sealed class BuildLabAnalyticsControllerTests
     }
 
     [Fact]
+    public async Task Get_ReturnsRetryableProblemWithoutExposingStoreDetailsWhenPublicationIsMissing()
+    {
+        var controller = BuildController(ThrowingService(
+            new BuildLabPublicationUnavailableException(new HttpRequestException("internal diagnostic"))));
+        var response = await ActionResultExecution.ExecuteAsync((await controller.Get(103)).Result!);
+        response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        response.ContentType.Should().StartWith("application/problem+json");
+        response.Body.Should().Contain("temporarily unavailable").And.NotContain("internal diagnostic");
+    }
+
+    [Fact]
     public void Get_DeclaresTheProblemDetailsBadRequestBranchForTheGeneratedClient()
     {
         var declared = ResponseTypeContractAssertions.DeclaredResponses<BuildLabAnalyticsController>(nameof(BuildLabAnalyticsController.Get));
 
         declared.Should().Contain(StatusCodes.Status200OK, typeof(BuildLabResponse));
         declared.Should().Contain(StatusCodes.Status400BadRequest, typeof(ValidationProblemDetails));
+        declared.Should().Contain(StatusCodes.Status503ServiceUnavailable, typeof(ProblemDetails));
     }
 
     private static IBuildLabService ThrowingService(Exception exception)

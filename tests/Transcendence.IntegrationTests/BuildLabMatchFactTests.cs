@@ -4,6 +4,8 @@ using System.Text.Json;
 using DotNet.Testcontainers.Builders;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
@@ -105,6 +107,17 @@ public sealed partial class BuildLabRealPostgresTests
             }));
             await store.ExecuteAsync("INSERT INTO research.match_decisions_v1 FORMAT JSONEachRow", token,
                 data: string.Join('\n', records));
+            var earlier = patch + "a";
+            var extra = JsonSerializer.Serialize(new
+            {
+                MatchId = Guid.NewGuid(), Patch = earlier, ChampionId = 77777, Revision = 1, Present = true,
+                Region = "NA1", Decisions = new[] { new ParticipantDecision(77777, "BOTTOM", 0, 0, BuildLabFamily.Item,
+                    1, "900092", 0, true, 500, true) }
+            });
+            await store.ExecuteAsync("INSERT INTO research.match_decisions_v1 FORMAT JSONEachRow", token, data: extra);
+            var pooled = await reader.CellsAsync([patch, earlier, patch], 77777, "BOTTOM", 0, "ALL", [0], [BuildLabFamily.Item], token);
+            pooled.Where(cell => cell.Patch == patch).Sum(cell => cell.Games).Should().Be(330);
+            pooled.Single(cell => cell.Patch == earlier).ActionKey.Should().Be("900092");
             await projected.ExecuteUpdateAsync(u => u.SetProperty(s => s.Feature, ItemPurchaseSnapshots.LegacyFeature));
             (await projection.RefreshAsync(patch, token)).Should().BePositive();
             var timing = JsonSerializer.Deserialize<Dictionary<string, ItemPurchaseTimingDto>>(
@@ -153,6 +166,22 @@ public sealed partial class BuildLabRealPostgresTests
             corrected.Single(c => c.ChampionId == 98765).Size.Should().BePositive();
             var dropped = await server.ExecAsync(["clickhouse-client", "--query", "TRUNCATE TABLE research.match_decisions_v1"]);
             dropped.ExitCode.Should().Be(0);
+            // Legacy counts are still present. A missing published inventory cannot use
+            // them to fabricate a successful response or fail the surrounding draft.
+            var services = new ServiceCollection();
+            services.AddHybridCache();
+            await using var provider = services.BuildServiceProvider();
+            var lab = new BuildLabService(db, provider.GetRequiredService<HybridCache>(),
+                Options.Create(new BuildLabOptions { Enabled = true, ServeMatchFacts = true }), reader);
+            var query = new BuildLabQuery(before, "BOTTOM", null, patch, null, "items", "supported", [], []);
+            var fetchLab = () => lab.GetAsync(query, token);
+            await fetchLab.Should().ThrowAsync<BuildLabPublicationUnavailableException>();
+            var section = await lab.GetDecisionSectionAsync(query, token);
+            section.Available.Should().BeFalse();
+            section.UnavailableReason.Should().Be(BuildLabPublicationUnavailableException.Reason);
+            var recommendation = await lab.GetChampionRecommendationAsync(before, "BOTTOM", null, patch, null, token);
+            recommendation.Available.Should().BeFalse();
+            recommendation.UnavailableReason.Should().Be(BuildLabPublicationUnavailableException.Reason);
             var missing = async () => await projection.RefreshAsync(patch, token);
             await missing.Should().ThrowAsync<Exception>();
             (await projected.Where(s => s.ScopeKey == itemId.ToString()).Select(s => s.Payload).SingleAsync())
@@ -160,6 +189,7 @@ public sealed partial class BuildLabRealPostgresTests
             await pipeline.ReconcilePublicationAsync(token);
             await pipeline.PublishAsync(false, token);
             await pipeline.PublishAsync(true, token);
+            (await lab.GetAsync(query, token)).Coverage.IncludedPatches.Should().Equal(patch);
             (await reader.CoverageAsync([patch], token)).Single(r => r.Region == "ALL").Matches.Should().Be(matches.Count);
             (await projection.RefreshAsync(patch, token)).Should().BePositive();
             (await projected.AllAsync(s => s.ComputedAtUtc > old.AddMinutes(5))).Should().BeTrue();

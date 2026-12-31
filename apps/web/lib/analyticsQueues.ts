@@ -1,3 +1,5 @@
+import { resolveDefaultedRankTier } from "@/lib/ranks";
+
 export const ANALYTICS_QUEUE_OPTIONS = [
   { value: "solo", label: "Ranked Solo/Duo", family: "RANKED_SOLO_DUO", hasRoles: true },
   { value: "aram", label: "ARAM", family: "ARAM", hasRoles: false },
@@ -17,4 +19,9 @@ export function normalizeAnalyticsQueue(value: string | null | undefined): Analy
 export function analyticsQueueOption(value: string | null | undefined) {
   const queue = normalizeAnalyticsQueue(value);
   return ANALYTICS_QUEUE_OPTIONS.find((option) => option.value === queue)!;
+}
+
+/** An absent filter should not silently discard most of the observations in a smaller queue. */
+export function analyticsRank(queue: AnalyticsQueue, rankTier: string | null | undefined): string | null {
+  return queue === "solo" || rankTier?.trim() ? resolveDefaultedRankTier(rankTier) : null;
 }

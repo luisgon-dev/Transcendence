@@ -30,6 +30,14 @@ export function TierStoryBadge({
   offMeta?: boolean;
   lowSample?: boolean;
 }) {
+  if (lowSample) {
+    return (
+      <span className="flex items-center gap-2">
+        <TierBadge tier={tier} size="md" />
+        <span className="text-xs text-muted">Low sample · B is the default grade until more games are recorded.</span>
+      </span>
+    );
+  }
   const inner = (
     <span className={cn("flex items-center gap-2", story && "cursor-help")}>
       <TierBadge tier={tier} size="md" />
@@ -37,7 +45,6 @@ export function TierStoryBadge({
         <span className="type-tabular tabular-nums text-xs text-muted">
           vs role avg {delta}
           {offMeta ? " · Off-meta" : ""}
-          {lowSample ? " · low sample" : ""}
         </span>
       ) : null}
     </span>

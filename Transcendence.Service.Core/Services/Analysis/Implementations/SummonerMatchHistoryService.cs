@@ -343,9 +343,7 @@ public class SummonerMatchHistoryService(
                 !string.IsNullOrWhiteSpace(value.QueueType)
                     ? value.QueueType
                     : QueueCatalog.ResolveQueueLabel(value.QueueId),
-                !string.IsNullOrWhiteSpace(value.QueueFamily)
-                    ? value.QueueFamily
-                    : QueueCatalog.ResolveQueueFamily(value.QueueId))).ToList(),
+                QueueCatalog.StoredQueueFamily(value.QueueId, value.QueueType, value.QueueFamily))).ToList(),
             championIds);
     }
 
@@ -744,8 +742,7 @@ public class SummonerMatchHistoryService(
                 (mp.Match.QueueId == 0 && mp.Match.QueueType != null && queueTypeSet.Contains(mp.Match.QueueType)));
         }
 
-        if (!string.Equals(queueFamily, QueueCatalog.QueueFamilyAll, StringComparison.Ordinal))
-            query = query.Where(mp => mp.Match.QueueFamily == queueFamily);
+        query = query.InQueueFamily(queueFamily);
 
         if (championId is > 0)
             query = query.Where(mp => mp.ChampionId == championId.Value);

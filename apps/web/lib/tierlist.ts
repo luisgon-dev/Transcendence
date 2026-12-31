@@ -178,8 +178,9 @@ export function decodeGrade(raw: ApiChampionGrade | null | undefined): UIChampio
  */
 export function formatStrengthDelta(strengthScore: number, decimals = 1): string {
   const pct = (Number.isFinite(strengthScore) ? strengthScore : 0) * 100;
-  const sign = pct > 0 ? "+" : pct < 0 ? "−" : "";
-  return `${sign}${Math.abs(pct).toFixed(decimals)}%`;
+  const magnitude = Math.abs(pct).toFixed(decimals);
+  const sign = Number(magnitude) === 0 ? "" : pct > 0 ? "+" : "−";
+  return `${sign}${magnitude}%`;
 }
 
 export function movementLabel(movement: UITierMovement): string {

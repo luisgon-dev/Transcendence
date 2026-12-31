@@ -7,14 +7,16 @@ const QUEUE_ID_LABELS: Record<number, string> = {
   480: "Swiftplay",
   490: "Quickplay",
   700: "Clash",
+  720: "ARAM Clash",
   900: "ARURF",
   1700: "Arena",
   1710: "Arena",
-  1750: "Arena",
-  1810: "Arena",
-  1820: "Arena",
-  1830: "Arena",
-  1840: "Arena"
+  1810: "Swarm",
+  1820: "Swarm",
+  1830: "Swarm",
+  1840: "Swarm",
+  2300: "Brawl",
+  2400: "ARAM Mayhem"
 };
 
 const QUEUE_TOKEN_LABELS: Record<string, string> = {

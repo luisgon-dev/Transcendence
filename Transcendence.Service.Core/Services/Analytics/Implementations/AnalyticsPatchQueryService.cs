@@ -23,25 +23,12 @@ public sealed class AnalyticsPatchQueryService(TranscendenceContext db) : IAnaly
             .Where(m => m.Status == FetchStatus.Success)
             .Where(m => m.Patch != null && m.Patch != string.Empty);
 
-        queueMatches = normalizedQueue switch
-        {
-            QueueCatalog.QueueFamilyAram => queueMatches.Where(m =>
-                m.QueueFamily == QueueCatalog.QueueFamilyAram ||
-                m.QueueId == 450 ||
-                (m.QueueId == 0 && m.QueueType == "450")),
-            QueueCatalog.QueueFamilyArena => queueMatches.Where(m =>
-                m.QueueFamily == QueueCatalog.QueueFamilyArena ||
-                m.QueueId == 1700 || m.QueueId == 1710 || m.QueueId == 1810 ||
-                m.QueueId == 1820 || m.QueueId == 1830 || m.QueueId == 1840),
-            QueueCatalog.QueueFamilyRankedFlex => queueMatches.Where(m =>
-                m.QueueFamily == QueueCatalog.QueueFamilyRankedFlex ||
-                m.QueueId == QueueCatalog.RankedFlexQueueId ||
-                (m.QueueId == 0 && m.QueueType == QueueCatalog.RankedFlexQueueId.ToString())),
-            _ => queueMatches.Where(m =>
-                m.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo ||
-                m.QueueId == QueueCatalog.RankedSoloDuoQueueId ||
-                (m.QueueId == 0 && m.QueueType == QueueCatalog.RankedSoloDuoQueueId.ToString()))
-        };
+        var ids = QueueCatalog.IdsForFamily(normalizedQueue);
+        var types = ids.Select(id => id.ToString()).ToArray();
+        queueMatches = queueMatches.Where(m =>
+            ids.Contains(m.QueueId) ||
+            (m.QueueId == 0 && (types.Contains(m.QueueType!) ||
+                (!QueueCatalog.NumericTypes.Contains(m.QueueType!) && m.QueueFamily == normalizedQueue))));
 
         var matchCounts = await queueMatches
             .GroupBy(m => m.Patch!)

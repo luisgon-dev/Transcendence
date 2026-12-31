@@ -12,6 +12,15 @@ describe("formatQueueLabel", () => {
     expect(formatQueueLabel("900")).toBe("ARURF");
   });
 
+  it("keeps variants out of the standard mode labels", () => {
+    expect(formatQueueLabel("720")).toBe("ARAM Clash");
+    expect(formatQueueLabel("2400")).toBe("ARAM Mayhem");
+    expect(formatQueueLabel("2300")).toBe("Brawl");
+    expect(formatQueueLabel("1710")).toBe("Arena");
+    for (const id of [1810, 1820, 1830, 1840]) expect(formatQueueLabel("ARENA", id)).toBe("Swarm");
+    expect(formatQueueLabel("1750")).toBe("Other mode");
+  });
+
   it("normalizes known queue tokens", () => {
     expect(formatQueueLabel("RANKED_SOLO_DUO")).toBe("Ranked Solo/Duo");
     expect(formatQueueLabel("normal_sr")).toBe("Normal (SR)");

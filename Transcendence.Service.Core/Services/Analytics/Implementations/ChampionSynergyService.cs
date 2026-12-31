@@ -90,8 +90,8 @@ public sealed class ChampionSynergyService(
     }
 
     private static string CacheKey(int champion, string role, string tier, string region, string queue, string patch) =>
-        // Raw and compact results have the same contract; preserve warm Redis entries on rollout.
-        $"analytics:synergies:v1:{champion}:{role}:{tier}:{region}:{queue}:{patch}";
+        // Only Flex results could contain duplicate assignments. Preserve Solo/Duo cache and snapshot keys.
+        $"analytics:synergies:{(queue == QueueCatalog.QueueFamilyRankedFlex ? "v3" : "v1")}:{champion}:{role}:{tier}:{region}:{queue}:{patch}";
 
     // Durable scopes were introduced separately from the compatible Redis contract. Keeping that
     // storage version preserves snapshots already produced by the first deployment of this feature.
@@ -196,6 +196,13 @@ public sealed class ChampionSynergyService(
     {
         var query = context.ChampionSynergyFacts.AsNoTracking().Where(fact =>
             fact.Patch == patch && fact.QueueFamily == queueFamily && fact.ChampionId == championId && fact.Role == role);
+        // Older materializers duplicated a numeric Solo/Duo game into Flex when its stored family
+        // disagreed. The compact key survives raw archival. Keep the authoritative Solo/Duo copy.
+        if (queueFamily == QueueCatalog.QueueFamilyRankedFlex)
+            query = query.Where(fact => !context.ChampionSynergyFacts.Any(other =>
+                other.MatchId == fact.MatchId && other.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo &&
+                other.ParticipantId == fact.ParticipantId && other.PartnerParticipantId == fact.PartnerParticipantId));
+
         var platform = AnalyticsRegionCatalog.NormalizeToFilter(region);
         if (platform != null)
             query = query.Where(fact => fact.PlatformRegion == platform);

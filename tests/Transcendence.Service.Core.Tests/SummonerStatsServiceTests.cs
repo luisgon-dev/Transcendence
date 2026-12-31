@@ -8,6 +8,7 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Analysis.Exceptions;
 using Transcendence.Service.Core.Services.Analysis.Implementations;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -172,6 +173,49 @@ public class SummonerStatsServiceTests
         result.Losses.Should().Be(0);
         result.RecentPerformance.Should().ContainSingle();
         result.AvgKills.Should().Be(10);
+    }
+
+    [Theory]
+    [InlineData(480, "NORMAL_SR", "Swiftplay")]
+    [InlineData(720, "CLASH", "ARAM Clash")]
+    [InlineData(1700, "ARENA", "Arena")]
+    [InlineData(1710, "ARENA", "Arena")]
+    [InlineData(1810, "ROTATING", "Swarm")]
+    [InlineData(1820, "ROTATING", "Swarm")]
+    [InlineData(1830, "ROTATING", "Swarm")]
+    [InlineData(1840, "ROTATING", "Swarm")]
+    [InlineData(2300, "ROTATING", "Brawl")]
+    [InlineData(2400, "ROTATING", "ARAM Mayhem")]
+    public void MatchQueueLabelsAndImportFamiliesAgree(int id, string family, string label)
+    {
+        QueueCatalog.ResolveQueueFamily(id).Should().Be(family);
+        QueueCatalog.ResolveQueueLabel(id).Should().Be(label);
+    }
+
+    [Fact]
+    public async Task RecentHistoryFacetsAndAnalyticsPreferQueueIdsOverStaleFamilies()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var summoner = harness.CreateSummoner();
+        foreach (var (id, type, family) in new (int, string, string)[]
+        {
+            (1710, "1710", "ARENA"), (0, "1700", "CUSTOM"), (1810, "1810", "ARENA"),
+            (0, "1840", "ARENA"), (2400, "2400", "OTHER"), (480, "480", "OTHER"),
+            (0, "CHERRY", "ARENA"), (0, "0", "CUSTOM"), (55555, "55555", "OTHER")
+        })
+            harness.AddParticipant(summoner, id, family, type, 100000 + id, 1200, 6, 0, 4);
+        await harness.Db.SaveChangesAsync();
+
+        foreach (var (family, count) in new[] { ("ARENA", 3), ("ROTATING", 3), ("NORMAL_SR", 1), ("OTHER", 1), ("CUSTOM", 1) })
+        {
+            var page = await harness.MatchHistory.GetRecentMatchesAsync(
+                summoner.Id, 1, 20, family, null, null, true, CancellationToken.None);
+            page.TotalCount.Should().Be(count, family);
+            page.Facets!.Queues.Count(q => q.QueueFamily == family).Should().Be(count, family);
+        }
+        var arena = await harness.Db.MatchParticipants.AsNoTracking().InAnalyticsQueue("ARENA")
+            .Select(p => p.Match.QueueType).ToListAsync();
+        arena.Should().BeEquivalentTo("1710", "1700", "CHERRY");
     }
 
     [Fact]

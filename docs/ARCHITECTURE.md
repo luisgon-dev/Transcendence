@@ -102,7 +102,8 @@ Transcendence is a backend + web monorepo:
 - The home page hero's "Live dataset" strip and the `/about` page ("About the data") render `GET /api/lol/analytics/dataset` server-side (`lib/datasetStatsServer.ts`, 60 s fetch revalidate). The home page awaits it with the rest of the page instead of streaming it behind its own `<Suspense>`, because a fallback that collapsed when no snapshot exists yet would shift the panels below. A `404` (no snapshot yet) hides the strip and shows an explanatory empty state on `/about`.
 - LoL analytics pages (tier list, champion, pro-builds) carry a historical patch selector (`AnalyticsPatchFilter`, backed by `lib/lolPatchFilters.ts` + `lib/lolAnalyticsPatches.ts`, surfaced via `FilterBar`) that reads `GET /api/lol/analytics/patches` and drives the `patch` query parameter
 - Analytics filter defaults and feedback:
-  - The tier list and champion detail share rank filters and default to **Emerald+** when `rankTier` is absent. Their controls and internal champion links preserve `rankTier=all` for the explicit All Ranks selection. Master+ and each individual tier are available on both pages. The Champions directory uses global data and offers patch selection. Individual champion pages offer region selection.
+  - The tier list and champion detail default to **Emerald+** for Ranked Solo/Duo. Flex, ARAM and Arena default to **All Ranks** to avoid dropping unranked observations from smaller samples. Both pages preserve explicit rank selections, including `rankTier=all`. Rank filters for ARAM and Arena refer to Solo/Duo ranks. The Champions directory uses global data and offers patch selection. Individual champion pages offer region selection.
+  - A queue without a published patch offers a direct link to Solo/Duo. A published scope with no qualifying picks offers its hidden rows and wider filters. No page infers that a job is running from the absence of a snapshot.
   - Lane selectors use `LANE_ROLES` (`lib/roles.ts`). The tier list adds an All tab that removes `role` and shows the most-played lane for each champion. Shared comparisons pin the effective patch and filters and use `compare` for the two champion IDs.
   - The public tier list caches its rank breakdown with the same queue, role, region, patch, rank and publication stamp as its grades. It groups `ChampionRoleTierStats` by champion, role and rank, then includes only the graded champion and role pairs. Each pair must reconcile before the breakdown is shown. A single-rank selection uses its grade counts directly. Champion detail grade lookups skip this breakdown.
   - Navigation/filter pending feedback uses Next 16 primitives: segment-level `loading.tsx` skeletons (champion, tier list, pro-builds) for instant route fallback + partial prefetch, `useLinkStatus` spinners on lane/role `<Link>` tabs (`components/ui/LinkPendingDot.tsx`), and `useTransition` `isPending` spinners on the rank/region/patch controls.
@@ -669,7 +670,11 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   then keeps only actionable Bottom/Utility and Jungle/lane pairings. Results are filtered by the
   same rank, region, queue, and patch scopes as the champion page and ranked by Wilson lower-bound
   lift over the focal baseline. On fully materialized patches one grouped read computes the baseline
-  and partners against the same rank snapshot. The five-minute default-profile job refreshes expired
+  and partners against the same rank snapshot. A numeric queue ID takes priority over a stale family.
+  Older archives can contain a Solo/Duo fact and a spurious Flex copy of the same participant and
+  partner. Flex reads exclude the copy by compact key even after raw deletion. Flex uses the v3 key
+  to avoid reuse of a mixed result. Solo/Duo cache and snapshot keys stay unchanged.
+  The five-minute default-profile job refreshes expired
   synergy snapshots in an isolated per-champion DI scope.
 - Matchup aggregation and its resumable page query share a covering index ordered by patch,
   champion, update time and fact ID. Both fact tables trigger vacuum after 25,000 inserts to keep

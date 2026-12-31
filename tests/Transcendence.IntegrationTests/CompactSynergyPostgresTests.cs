@@ -38,7 +38,7 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
                 PlatformRegion = region, QueueId = queue, QueueType = queue.ToString(), Status = FetchStatus.Success };
             if (game == 0 && queue == 420) match.QueueId = 0; // legacy queue type
             if (game == 0 && queue == 440) { match.QueueId = 0; match.QueueType = ""; match.QueueFamily = "RANKED_FLEX"; }
-            if (game == 1 && queue == 420) match.QueueFamily = "RANKED_FLEX"; // qualifies for both raw scopes
+            if (game == 1 && queue == 420) match.QueueFamily = "RANKED_FLEX"; // stale family must not duplicate a ranked game
             db.Matches.Add(match);
             for (var participant = 0; participant < 10; participant++)
             {
@@ -63,6 +63,8 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
                 comparisons[(champions[i], roles[i], tier, region, queue)] =
                     await raw.GetSynergiesAsync(champions[i], roles[i], tier, region, queue, patch);
         }
+        comparisons[(266, "TOP", null, "ALL", "solo")].TotalGames.Should().Be(24);
+        comparisons[(266, "TOP", null, "ALL", "flex")].TotalGames.Should().Be(24);
         var materializer = new ChampionSynergyFactMaterializer(db, Options.Create(new ChampionSynergyFactOptions
         {
             PatchesToMaterialize = 1, MatchBatchSize = 7, MaxMatchesPerRun = 20, BatchDelayMilliseconds = 0
@@ -76,6 +78,15 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
         (await db.ChampionSynergySourceMatches.CountAsync(row => row.Patch == patch)).Should().Be(48);
         (await db.AnalyticsResponseSnapshots.AnyAsync(row => row.Feature == ChampionSynergyFactMaterializer.CoverageFeature && row.Patch == patch))
             .Should().BeTrue("only complete coverage enables the facts read path");
+        (await db.ChampionSynergyFacts.Where(f => f.Patch == patch && f.QueueFamily == "RANKED_FLEX")
+            .Select(f => f.MatchId).Distinct().CountAsync()).Should().Be(24);
+        // Simulate compact rows written by the previous materializer before the raw rows were archived.
+        var oldCopies = await db.ChampionSynergyFacts.AsNoTracking().Where(f => f.Patch == patch &&
+            db.Matches.Any(m => m.Id == f.MatchId && m.QueueId == 420 && m.QueueFamily == "RANKED_FLEX")).ToListAsync();
+        oldCopies.Should().NotBeEmpty();
+        foreach (var copy in oldCopies) copy.QueueFamily = "RANKED_FLEX";
+        db.ChampionSynergyFacts.AddRange(oldCopies);
+        await db.SaveChangesAsync();
         await db.Matches.IgnoreQueryFilters().Where(row => row.Patch == patch).ExecuteDeleteAsync();
         await using var factsCache = Cache();
         var facts = new ChampionSynergyService(db, factsCache.GetRequiredService<HybridCache>(), new AnalyticsPatchQueryService(db));

@@ -92,7 +92,7 @@ export function TierListFilterBar({
           />
         </label>
         <label className="grid gap-1.5">
-          <span className="type-kicker text-muted">Rank</span>
+          <span className="type-kicker text-muted">{showRoles ? "Rank" : "Solo/Duo rank"}</span>
           <RankFilterDropdown
             ranks={ranks}
             activeRank={activeRank}

@@ -70,10 +70,10 @@ export function AnalyticsSampleBanner({
   const chips = (
     <>
       <span className="surface-chip rounded-full px-3 py-1.5 text-xs text-fg/72">
-        {normalized.sampleSize} games
+        {normalized.sampleSize.toLocaleString("en-US")} {normalized.sampleSize === 1 ? "game" : "games"}
       </span>
       <span className="surface-chip rounded-full px-3 py-1.5 text-xs text-fg/72">
-        {patchAgeLabel}
+        Patch {patchAgeLabel}
       </span>
       <span className="surface-chip rounded-full px-3 py-1.5 text-xs text-fg/72">
         {coverage}% of recommended games

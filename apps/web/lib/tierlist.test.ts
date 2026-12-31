@@ -260,5 +260,8 @@ describe("formatStrengthDelta", () => {
     expect(formatStrengthDelta(0.032)).toBe("+3.2%");
     expect(formatStrengthDelta(-0.018)).toBe("−1.8%");
     expect(formatStrengthDelta(0)).toBe("0.0%");
+    expect(formatStrengthDelta(-0.0002)).toBe("0.0%");
+    expect(formatStrengthDelta(0.0002)).toBe("0.0%");
+    expect(formatStrengthDelta(-0.0002, 2)).toBe("−0.02%");
   });
 });

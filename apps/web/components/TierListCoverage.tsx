@@ -25,6 +25,7 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes }: {
   const top = ranks[0];
   const params = new URLSearchParams(scope);
   const selection = params.get("rankTier") ?? "all";
+  const soloRank = params.get("queue") === "arena" || params.get("queue") === "aram";
   const showMix = ranks.length > 1 || (top && top.rankTier !== selection);
 
   return (
@@ -69,7 +70,8 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes }: {
           ) : null}
           <p>Each pick counts one player’s game on a champion. The total includes hidden picks.
             {primaryLanes ? " The all-lanes view counts only each champion’s most played lane." : ""}
-            {" "}Ranks use the latest observation for each player. The summary win rate weights the visible picks by games played.
+            {" "}{soloRank ? "Ranks come from each player’s latest Solo/Duo record." : "Ranks use the latest observation for each player."}
+            {" "}The summary win rate weights the visible picks by games played.
           </p>
         </div>
       </div>

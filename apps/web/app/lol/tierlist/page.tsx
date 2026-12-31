@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 
 import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
 import { BackendErrorCard } from "@/components/BackendErrorCard";
+import { TierListEmpty } from "@/components/TierListEmpty";
 import { TierListCoverage } from "@/components/TierListCoverage";
 import { TierListFilterBar } from "@/components/TierListFilterBar";
 import { TierListTable } from "@/components/TierListTable";
@@ -15,15 +16,12 @@ import {
 import { fetchBackendJson } from "@/lib/backendCall";
 import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
 import { normalizeAnalyticsSample, type AnalyticsSampleLike } from "@/lib/analyticsSample";
-import { analyticsQueueOption, normalizeAnalyticsQueue } from "@/lib/analyticsQueues";
+import { analyticsQueueOption, analyticsRank, normalizeAnalyticsQueue } from "@/lib/analyticsQueues";
 import { GLOBAL_ANALYTICS_REGION } from "@/lib/analyticsRegionShared";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
 import { fetchPublishedAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import { latestPublishedPatchHref, normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
-import {
-  rankTierDisplayLabel,
-  resolveDefaultedRankTier
-} from "@/lib/ranks";
+import { rankTierDisplayLabel } from "@/lib/ranks";
 import { roleDisplayLabel } from "@/lib/roles";
 import { socialImageUrl } from "@/lib/seo";
 import { fetchChampionMap } from "@/lib/staticData";
@@ -53,7 +51,7 @@ export async function generateMetadata({
   const resolved = searchParams ? await searchParams : {};
   const role = (resolved.role ?? "ALL").toUpperCase();
   const queue = analyticsQueueOption(resolved.queue);
-  const rankTier = resolveDefaultedRankTier(resolved.rankTier);
+  const rankTier = analyticsRank(queue.value, resolved.rankTier);
   const rank = rankTierDisplayLabel(rankTier);
   let patch = normalizeAnalyticsPatch(resolved.patch);
   if (!patch) {
@@ -95,7 +93,7 @@ export default async function TierListPage({
   );
   const roleParam = queueOption.hasRoles ? (resolvedSearchParams?.role ?? "").toUpperCase() : "ALL";
   const selectedPatch = normalizeAnalyticsPatch(resolvedSearchParams?.patch);
-  const effectiveRankParam = resolveDefaultedRankTier(resolvedSearchParams.rankTier);
+  const effectiveRankParam = analyticsRank(activeQueue, resolvedSearchParams.rankTier);
   const includeLowSample = resolvedSearchParams.includeLowSample === "true";
   const includeOffMeta = resolvedSearchParams.includeOffMeta === "true";
 
@@ -175,8 +173,9 @@ export default async function TierListPage({
   const tierlist = res.body!;
   const patchSelection = tierlist.patchSelection;
   const ready = !patchSelection || patchSelection.state === "Ready";
-  const { version, champions } = ready ? await fetchChampionMap() : { version: "", champions: {} };
   const entries = tierListBoardRows(tierlist.entries);
+  const hasRows = ready && entries.length > 0;
+  const { version, champions } = hasRows ? await fetchChampionMap() : { version: "", champions: {} };
 
   const rankTierValue =
     typeof tierlist.rankTier === "string" && tierlist.rankTier.toLowerCase() !== "all"
@@ -227,8 +226,8 @@ export default async function TierListPage({
             <span aria-hidden="true">·</span>
             {queueOption.hasRoles ? <span>{roleDisplayLabel(tierlist.role ?? "ALL")}</span> : null}
             {queueOption.hasRoles ? <span aria-hidden="true">·</span> : null}
-            <span>{rankTierDisplayLabel(rankTierValue ?? "all")}</span>
-            {ready ? (
+            <span>{rankTierDisplayLabel(rankTierValue ?? "all")}{!queueOption.hasRoles && rankTierValue ? " (Solo/Duo)" : ""}</span>
+            {hasRows ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="type-tabular tabular-nums">{entries.length} {entries.length === 1 ? "champion" : "champions"}</span>
@@ -263,6 +262,8 @@ export default async function TierListPage({
 
       <AnalyticsPatchNotice
         selection={patchSelection}
+        queueLabel={queueOption.label}
+        soloHref={activeQueue === "solo" ? undefined : "/lol/tierlist"}
         latestHref={selectedPatch ? latestPublishedPatchHref("/lol/tierlist", resolvedSearchParams) : undefined}
       />
 
@@ -275,7 +276,7 @@ export default async function TierListPage({
         />
       ) : null}
 
-      {ready && tierScopeConfidence && tierScopeConfidence !== "RESOLVED" ? (
+      {hasRows && tierScopeConfidence && tierScopeConfidence !== "RESOLVED" ? (
         <Card
           role="status"
           className="border-warning/40 bg-warning/10 px-4 py-3"
@@ -295,7 +296,16 @@ export default async function TierListPage({
         </Card>
       ) : null}
 
-      {ready ? (
+      {ready && !hasRows ? (
+        <TierListEmpty
+          queue={activeQueue}
+          scope={scope}
+          lowSamples={!includeLowSample ? tierlist.lowSampleCount : 0}
+          offMeta={!includeOffMeta ? tierlist.offMetaCount : 0}
+        />
+      ) : null}
+
+      {hasRows ? (
         <TierListTable
           key={`${roleParam}:${rankTierValue}:${tierlist.patch}:${effectiveRegion}:${activeQueue}:${comparison ?? ""}`}
           shareScope={scope}

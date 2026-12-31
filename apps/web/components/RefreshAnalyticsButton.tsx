@@ -11,7 +11,7 @@ export function RefreshAnalyticsButton() {
       type="button"
       disabled={pending}
       onClick={() => startTransition(() => router.refresh())}
-      className="font-semibold text-primary hover:underline disabled:text-muted"
+      className="min-h-11 font-semibold text-primary hover:underline disabled:text-muted"
     >
       {pending ? "Checking…" : "Check again"}
     </button>

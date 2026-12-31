@@ -17,32 +17,34 @@ public static class QueueCatalog
     public const string QueueFamilyCustom = "CUSTOM";
     public const string QueueFamilyOther = "OTHER";
 
-    private static readonly HashSet<int> AramQueueIds = [450];
-    private static readonly HashSet<int> NormalSummonersRiftQueueIds = [400, 430, 490];
-    private static readonly HashSet<int> ClashQueueIds = [700];
-    private static readonly HashSet<int> ArenaQueueIds = [1700, 1710, 1810, 1820, 1830, 1840];
-    private static readonly HashSet<int> BotQueueIds = [820, 830, 840, 850];
-    private static readonly HashSet<int> CustomQueueIds = [0];
-    private static readonly HashSet<int> RotatingQueueIds =
-    [
-        76, 78, 83, 98, 100, 310, 313, 315, 317, 318, 325, 600, 610, 720, 900, 920, 940, 1020, 1300, 1400, 1900
-    ];
+    // Riot queue IDs are authoritative. Swarm and ARAM Mayhem play under different rules
+    // from Arena and standard ARAM. Keep those modes out of both statistical populations.
+    // https://static.developer.riotgames.com/docs/lol/queues.json
+    private static readonly Dictionary<string, int[]> Families = new()
+    {
+        [QueueFamilyRankedSoloDuo] = [RankedSoloDuoQueueId],
+        [QueueFamilyRankedFlex] = [RankedFlexQueueId],
+        [QueueFamilyNormalSummonersRift] = [400, 430, 480, 490],
+        [QueueFamilyAram] = [450],
+        [QueueFamilyClash] = [700, 720],
+        [QueueFamilyArena] = [1700, 1710],
+        [QueueFamilyRotating] =
+        [
+            76, 78, 83, 98, 100, 310, 313, 315, 317, 318, 325, 600, 610, 900, 920, 940, 1020, 1300,
+            1400, 1810, 1820, 1830, 1840, 1900, 2300, 2400
+        ],
+        [QueueFamilyBot] = [820, 830, 840, 850],
+        [QueueFamilyCustom] = [0]
+    };
 
-    private static readonly HashSet<int> ExcludedQueueIds = [.. CustomQueueIds, .. BotQueueIds];
-    private static readonly string[] KnownFamilies =
-    [
-        QueueFamilyAll,
-        QueueFamilyRankedSoloDuo,
-        QueueFamilyRankedFlex,
-        QueueFamilyNormalSummonersRift,
-        QueueFamilyAram,
-        QueueFamilyClash,
-        QueueFamilyArena,
-        QueueFamilyRotating,
-        QueueFamilyBot,
-        QueueFamilyCustom,
-        QueueFamilyOther
-    ];
+    private static readonly Dictionary<int, string> FamilyById = Families
+        .SelectMany(pair => pair.Value.Select(id => (id, pair.Key)))
+        .ToDictionary(entry => entry.id, entry => entry.Key);
+    private static readonly string[] KnownFamilies = [QueueFamilyAll, .. Families.Keys, QueueFamilyOther];
+    internal static readonly int[] KnownQueueIds = [.. FamilyById.Keys];
+    internal static readonly string[] NumericTypes = KnownQueueIds.Select(id => id.ToString()).ToArray();
+
+    internal static int[] IdsForFamily(string family) => Families.GetValueOrDefault(family) ?? [];
 
     public static bool IsRankedAnalyticsQueue(int queueId)
     {
@@ -51,7 +53,7 @@ public static class QueueCatalog
 
     public static bool IsInDefaultHistoryScope(int queueId)
     {
-        return !ExcludedQueueIds.Contains(queueId);
+        return ResolveQueueFamily(queueId) is not (QueueFamilyCustom or QueueFamilyBot);
     }
 
     public static IReadOnlyList<string> GetKnownQueueFamilies()
@@ -64,18 +66,14 @@ public static class QueueCatalog
         return int.TryParse(queueTypeOrId, out var queueId) ? queueId : 0;
     }
 
-    public static string ResolveQueueFamily(int queueId)
+    public static string ResolveQueueFamily(int queueId) => FamilyById.GetValueOrDefault(queueId, QueueFamilyOther);
+
+    // Older rows can store the ID in QueueType, or only have a textual family.
+    internal static string StoredQueueFamily(int queueId, string? type, string? family)
     {
-        if (queueId == RankedSoloDuoQueueId) return QueueFamilyRankedSoloDuo;
-        if (queueId == RankedFlexQueueId) return QueueFamilyRankedFlex;
-        if (AramQueueIds.Contains(queueId)) return QueueFamilyAram;
-        if (NormalSummonersRiftQueueIds.Contains(queueId)) return QueueFamilyNormalSummonersRift;
-        if (ClashQueueIds.Contains(queueId)) return QueueFamilyClash;
-        if (ArenaQueueIds.Contains(queueId)) return QueueFamilyArena;
-        if (RotatingQueueIds.Contains(queueId)) return QueueFamilyRotating;
-        if (BotQueueIds.Contains(queueId)) return QueueFamilyBot;
-        if (CustomQueueIds.Contains(queueId)) return QueueFamilyCustom;
-        return QueueFamilyOther;
+        if (queueId != 0) return ResolveQueueFamily(queueId);
+        if (int.TryParse(type, out var legacyId) && FamilyById.TryGetValue(legacyId, out var value)) return value;
+        return string.IsNullOrWhiteSpace(family) ? QueueFamilyCustom : family;
     }
 
     public static string ResolveQueueLabel(int queueId)
@@ -86,10 +84,15 @@ public static class QueueCatalog
             RankedFlexQueueId => "Ranked Flex",
             400 => "Normal Draft",
             430 => "Normal Blind",
+            480 => "Swiftplay",
             490 => "Quickplay",
             450 => "ARAM",
             700 => "Clash",
-            1700 => "Arena",
+            720 => "ARAM Clash",
+            1700 or 1710 => "Arena",
+            1810 or 1820 or 1830 or 1840 => "Swarm",
+            2300 => "Brawl",
+            2400 => "ARAM Mayhem",
             _ => queueId.ToString()
         };
     }

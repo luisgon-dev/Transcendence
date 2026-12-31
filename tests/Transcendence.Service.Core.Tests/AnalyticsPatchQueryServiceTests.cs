@@ -60,6 +60,27 @@ public class AnalyticsPatchQueryServiceTests
     }
 
     [Fact]
+    public async Task GetPatchOptionsAsync_DoesNotMixSwarmOrMayhemIntoTheirFormerFamilies()
+    {
+        await using var harness = await AnalyticsPatchHarness.CreateAsync();
+        foreach (var (id, type, family) in new (int, string, string)[]
+        {
+            (1700, "1700", "ARENA"), (1710, "1710", "OTHER"), (0, "1710", "CUSTOM"),
+            (0, "CHERRY", "ARENA"), (1810, "1810", "ARENA"), (0, "1840", "ARENA"),
+            (450, "450", "ARAM"), (2400, "2400", "ARAM")
+        })
+        {
+            var match = NewMatch("16.24", id, type, FetchStatus.Success);
+            match.QueueFamily = family;
+            harness.Db.Matches.Add(match);
+        }
+        await harness.Db.SaveChangesAsync();
+
+        (await harness.Service.GetPatchOptionsAsync("arena")).Single().MatchCount.Should().Be(4);
+        (await harness.Service.GetPatchOptionsAsync("aram")).Single().MatchCount.Should().Be(1);
+    }
+
+    [Fact]
     public async Task GetActivePatchStatusAsync_WhenNoActivePatch_ReturnsEmptyContract()
     {
         await using var harness = await AnalyticsPatchHarness.CreateAsync();

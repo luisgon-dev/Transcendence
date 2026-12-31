@@ -180,21 +180,35 @@ public partial class PrecomputedAnalyticsRefresher
             .GroupBy(r => new { r.ChampionId, r.Role })
             .Select(g => new { g.Key.ChampionId, g.Key.Role, Games = g.Sum(x => x.Games) })
             .ToListAsync(ct);
+        // The default lane boards are entry points too. Include their visible flex picks
+        // without turning every rare assignment into a scheduled sample.
+        var lanes = (await _context.ChampionScopeGradeStats.AsNoTracking()
+            .Where(r => r.Patch == patch && r.QueueFamily == queue && r.PlatformRegion == AllRegion &&
+                        r.RankScope == rank && !r.IsLowSample && r.PickRate >= TieringOptions.MinimumPickShare &&
+                        ChampionRoleResolver.LaneRoles.Contains(r.Role))
+            .Select(r => new { r.ChampionId, r.Role }).ToListAsync(ct))
+            .Select(r => (r.ChampionId, r.Role)).ToHashSet();
+        var primary = totals.Where(t => t.ChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(t.Role))
+            .OrderByDescending(t => t.Games).ThenBy(t => t.Role, StringComparer.Ordinal)
+            .DistinctBy(t => t.ChampionId).Select(t => (t.ChampionId, t.Role)).ToHashSet();
         // Keep older responses readable while the worker fills in replayed opening buys.
         const string openingField = "\"openingGames\":";
         var samples = await _context.AnalyticsResponseSnapshots.AsNoTracking()
             .Where(r => r.Feature == feature && r.Patch == patch && r.Payload.Contains(openingField))
             .ToDictionaryAsync(r => r.ScopeKey, r => r.ComputedAtUtc, ct);
-        var published = (await _context.ChampionBuildSnapshots.AsNoTracking()
-            .Where(r => r.Patch == patch && r.RankScope == rank && r.Payload.Contains(openingField))
-            .Select(r => new { r.ChampionId, r.Role }).ToListAsync(ct)).Select(r => (r.ChampionId, r.Role)).ToHashSet();
+        var existing = await _context.ChampionBuildSnapshots.AsNoTracking()
+            .Where(r => r.Patch == patch && r.RankScope == rank)
+            .Select(r => new { r.ChampionId, r.Role, HasOpening = r.Payload.Contains(openingField) })
+            .ToDictionaryAsync(r => (r.ChampionId, r.Role), r => r.HasOpening, ct);
         var refreshBefore = DateTime.UtcNow.AddMinutes(-Math.Clamp(_precomputedOptions.BuildRefreshMinutes, 1, 1440));
-        var defaults = totals.OrderByDescending(t => t.Games).ThenBy(t => t.Role, StringComparer.Ordinal)
-            .DistinctBy(t => t.ChampionId)
-            .Where(t => t.Games >= MinBuildGames && !published.Contains((t.ChampionId, t.Role)))
+        var defaults = totals
+            .Where(t => t.Games >= MinBuildGames && !existing.GetValueOrDefault((t.ChampionId, t.Role)) &&
+                        (primary.Contains((t.ChampionId, t.Role)) || lanes.Contains((t.ChampionId, t.Role))))
             .Select(t => new ChampionSectionScope(patch, queue, AllRegion, rank, t.Role, t.ChampionId))
             .Where(s => samples.GetValueOrDefault(s.Key) < refreshBefore)
+            // Fill blank pages before supplementing a legacy response or rotating a sample.
             .OrderBy(s => samples.GetValueOrDefault(s.Key))
+            .ThenBy(s => existing.ContainsKey((s.ChampionId, s.Role!)))
             .ThenBy(_ => Random.Shared.Next()) // Empty or cold pairs must not monopolize the first batch.
             .Take(Math.Clamp(_precomputedOptions.BuildPairsPerRun, 1, 32));
         foreach (var scope in defaults)

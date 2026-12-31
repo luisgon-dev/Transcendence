@@ -16958,6 +16958,36 @@
           "pickRate": {
             "type": "number",
             "format": "double"
+          },
+          "pointPath": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SkillPointPathDto"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillPointPathDto": {
+        "required": [
+          "games",
+          "reachedGames",
+          "sequence"
+        ],
+        "type": "object",
+        "properties": {
+          "sequence": {
+            "type": "string"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reachedGames": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false

@@ -97,7 +97,33 @@ internal sealed class ChampionBuildPathBuilder
         int Spell2Id,
         IReadOnlyList<BuildPurchaseRow> Purchases,
         string? SkillFirstThree,
-        string? SkillMaxOrder);
+        string? SkillMaxOrder,
+        string? SkillSequence = null);
+
+    // The most common opening and priority are independent. Continue only through
+    // games that actually shared both and every previous choice in this path.
+    private static SkillPointPathDto? ObservedPath(IEnumerable<BuildPathSample> priority, string opening)
+    {
+        if (opening.Length != 3) return null;
+        var sequences = priority.Select(s => s.SkillSequence).OfType<string>().ToList();
+        var minimum = Math.Max(2, (int)Math.Ceiling(sequences.Count * 0.03));
+        var matching = sequences.Where(s => s.StartsWith(opening, StringComparison.Ordinal)).ToList();
+        var length = opening.Length;
+        while (length < 18 && matching.Count >= minimum)
+        {
+            var next = matching.Where(s => s.Length > length)
+                .GroupBy(s => s[length])
+                .OrderByDescending(g => g.Count())
+                .ThenBy(g => "QWER".IndexOf(g.Key))
+                .FirstOrDefault();
+            if (next == null || next.Count() < minimum) break;
+            matching = next.ToList();
+            length++;
+        }
+
+        return length <= opening.Length ? null : new SkillPointPathDto(
+            matching[0][..length], matching.Count, sequences.Count(s => s.Length >= length));
+    }
 
     internal sealed record BuildPathSections(
         List<SummonerSpellPairDto> SummonerSpells,
@@ -173,7 +199,8 @@ internal sealed class ChampionBuildPathBuilder
                 var skill = skills.TryGetValue(player.Id, out var row)
                     ? TimelineBuildParser.ReadSkillOrder(championId, row.Sequence, row.FirstThree, row.MaxOrder) : null;
                 samples.Add(new BuildPathSample(player.Win, player.SummonerSpell1Id, player.SummonerSpell2Id,
-                    ordered[player.Id].OrderBy(p => p.PurchaseIndex).ToList(), skill?.FirstThree, skill?.MaxOrder));
+                    ordered[player.Id].OrderBy(p => p.PurchaseIndex).ToList(), skill?.FirstThree, skill?.MaxOrder,
+                    skill?.PointPath?.Sequence));
             }
         }
         if (!hasTimeline) return BuildPathSections.Empty;
@@ -216,11 +243,13 @@ internal sealed class ChampionBuildPathBuilder
             var dominantMax = skillSamples
                 .GroupBy(s => s.SkillMaxOrder!)
                 .OrderByDescending(g => g.Count())
+                .ThenBy(g => g.Key, StringComparer.Ordinal)
                 .First();
             var dominantFirstThree = samples
                 .Where(s => s.SkillFirstThree?.Length == 3)
                 .GroupBy(s => s.SkillFirstThree!)
                 .OrderByDescending(g => g.Count())
+                .ThenBy(g => g.Key, StringComparer.Ordinal)
                 .Select(g => g.Key)
                 .FirstOrDefault() ?? string.Empty;
             skillOrder = new SkillOrderDto(
@@ -228,7 +257,8 @@ internal sealed class ChampionBuildPathBuilder
                 dominantMax.Key,
                 dominantMax.Count(),
                 (double)dominantMax.Count(x => x.Win) / dominantMax.Count(),
-                (double)dominantMax.Count() / skillSamples.Count);
+                (double)dominantMax.Count() / skillSamples.Count,
+                ObservedPath(dominantMax, dominantFirstThree));
         }
 
         var startingItems = GroupStarters(samples.Select(s => (s.Win, s.Purchases

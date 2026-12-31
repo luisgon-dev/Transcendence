@@ -59,7 +59,8 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
             return new ChampionBuildInput(new ChampionBuildParticipant(r.Id, r.Win, r.MatchId, r.ParticipantId,
                 r.Spell1, r.Spell2, r.Items.ToList(), JsonSerializer.Deserialize<List<StoredRuneSelection>>(r.Runes)!),
                 r.Region, r.RankTiers, new ChampionBuildPathBuilder.BuildPathSample(r.Win, r.Spell1, r.Spell2,
-                    JsonSerializer.Deserialize<ChampionBuildPathBuilder.BuildPurchaseRow[]>(r.Purchases)!, skill?.FirstThree, skill?.MaxOrder));
+                    JsonSerializer.Deserialize<ChampionBuildPathBuilder.BuildPurchaseRow[]>(r.Purchases)!, skill?.FirstThree, skill?.MaxOrder,
+                    skill?.PointPath?.Sequence));
         }).ToList();
         return (Hash(rows.Select(r => (r.Id, r.Excluded ? Exclusion(r.Id) : r.Revision))), inputs);
     }

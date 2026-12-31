@@ -491,6 +491,14 @@ payload. Roleless queues return an empty pairing set. In `/profile` the field is
     first. Its most frequent order has its own `games`, `winRate` and `pickRate`. A player can
     open E, W, Q and max Q first. Timeline reads restore omitted mandatory points for Zeri (Q)
     and Azir (W). Free abilities do not consume the first point. Udyr's R counts as a basic ability.
+    Optional `pointPath` carries `sequence` (4–18 Q/W/E/R point allocations for aggregate builds),
+    `games` (matching the entire prefix) and `reachedGames` (recorded sequences with that max
+    priority long enough to compare). Within that priority, the path starts with `firstThree`
+    and extends by the most frequent next point among matching prefixes. Each extension requires
+    two games and at least 3% of the priority's recorded sequences. It is absent when the opening
+    and priority lack a supported continuation or only summary data exists. Games, win rate and
+    pick rate on the parent still describe the priority. Points are ordered allocations, which
+    may differ from champion levels.
   - `startingItems[]` — opening purchases with `games`/`winRate`/`pickRate`. Each ID in
     `items` represents one copy, so two Health Potions are encoded as `[2003, 2003]`.
     `openingGames` gives the number of validated Solo/Duo opening buys in the bounded replay.
@@ -560,6 +568,7 @@ Response includes:
 - `scope`
 - `observedGames` (also `sample.sampleSize`) and `observedPlayers` count the games and distinct tracked accounts before display limits. `isTruncated` indicates that older games fell outside this window.
 - `recentProMatches[]` contains the latest 25. `hasPurchaseOrder` indicates a timeline-derived sequence. Other rows show completed items from the final inventory, if available. Each game carries `spell1Id`, `spell2Id` and optional `skillOrder`.
+- A pro game's optional `skillOrder.pointPath` contains only that match's recorded points (up to 18) with `games` and `reachedGames` both 1. Older records can have just an opening and priority.
 - `topPlayers[]` contains up to ten accounts by games, then win rate. Both lists provide `player` context with platform, nullable Riot ID components, `isPro`, and the qualifying `oneTrickChampionId` when applicable.
 - `commonBuilds[]` contains up to ten non-empty item sets grouped independently of order, ranked by games and then win rate. Each set shows one observed ordering.
 

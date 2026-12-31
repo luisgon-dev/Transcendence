@@ -4,6 +4,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { useId, useState } from "react";
 
+import type { components } from "@transcendence/api-client";
+import { pointPathText, SkillPointPath } from "@/components/SkillPointPath";
 import { CopySetup } from "@/components/CopySetup";
 import { buttonClassName } from "@/components/ui/buttonStyles";
 import { cn } from "@/lib/cn";
@@ -12,13 +14,14 @@ type Selection = { name: string; icon?: string };
 export type ProLoadoutSection = { label: string; choices: Selection[] };
 
 export function ProMatchSetup({
-  player, title, date, sections, skills, reviewHref
+  player, title, date, sections, skills, pointPath, reviewHref
 }: {
   player: string;
   title: string;
   date: string | null;
   sections: ProLoadoutSection[];
   skills: string[];
+  pointPath?: components["schemas"]["SkillPointPathDto"] | null;
   reviewHref: string | null;
 }) {
   const [open, setOpen] = useState(false);
@@ -27,7 +30,8 @@ export function ProMatchSetup({
   const text = [
     title, date,
     ...recorded.map(({ label, choices }) => `${label} · ${choices.map((choice) => choice.name).join(" → ")}`),
-    ...skills
+    ...skills,
+    pointPathText(pointPath, true)
   ].filter(Boolean).join("\n");
 
   return (
@@ -88,6 +92,7 @@ export function ProMatchSetup({
                 {skills.map((line) => <span key={line}>{line}</span>)}
               </div>
             ) : null}
+            <SkillPointPath path={pointPath} single />
           </div>
         ) : null}
       </div>

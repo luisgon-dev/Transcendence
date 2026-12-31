@@ -158,5 +158,10 @@ public record SkillOrderDto(
     string MaxOrder,              // e.g., "Q>E>W"
     int Games = 0,
     double WinRate = 0,
-    double PickRate = 0
+    double PickRate = 0,
+    SkillPointPathDto? PointPath = null
 );
+
+/// <summary>Recorded skill points in order, games matching the whole prefix and games with
+/// that priority recording at least that many points. A single pro match reports 1 of 1.</summary>
+public record SkillPointPathDto(string Sequence, int Games, int ReachedGames);

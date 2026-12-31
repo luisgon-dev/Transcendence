@@ -641,7 +641,7 @@ function RecentGameRow({
   const opening = skillKeys(match.skillOrder?.firstThree);
   const priority = skillKeys(match.skillOrder?.maxOrder);
   const skills = [
-    opening.length === 3 ? `Levels 1–3 · ${opening.join(" → ")}` : "",
+    opening.length === 3 ? `Opening · ${opening.join(" → ")}` : "",
     priority.length ? `Max order · ${priority.join(" → ")}` : ""
   ].filter(Boolean);
   return (
@@ -686,6 +686,7 @@ function RecentGameRow({
         date={date}
         sections={sections}
         skills={skills}
+        pointPath={match.skillOrder?.pointPath}
         reviewHref={reviewHref}
       />
     </li>

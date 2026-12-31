@@ -54,7 +54,8 @@ function renderRecommendation(recommendation: ChampionRecommendationSummary, pag
   return render(
     <ChampionRecommendation
       recommendation={recommendation}
-      skillOrder={{ firstThree: "QEW", maxOrder: "Q>W>E", games: 32, winRate: 0.5, pickRate: 0.8 }}
+      skillOrder={{ firstThree: "QEW", maxOrder: "Q>W>E", games: 32, winRate: 0.5, pickRate: 0.8,
+        pointPath: { sequence: "QEWQQR", games: 17, reachedGames: 31 } }}
       observedItems={[6672]}
       sampledGames={40}
       championId={103}
@@ -89,8 +90,9 @@ describe("ChampionRecommendation", () => {
     expect(screen.getAllByText("51.7%")).toHaveLength(4);
     expect(screen.getAllByText("+1.4 pp")).toHaveLength(4);
     expect(screen.getAllByText("1,240 games")).toHaveLength(4);
-    expect(screen.getByText("Levels 1–3").parentElement?.textContent).toContain("Q › E › W");
+    expect(screen.getByText("Opening").parentElement?.textContent).toContain("Q › E › W");
     expect(screen.getByText("Max order").parentElement?.textContent).toContain("Q › W › E");
+    expect(screen.getByText("17 of 31")).toBeTruthy();
     expect(screen.getByText("Triumph")).toBeTruthy();
     expect(screen.getByText("Press the Attack")).toBeTruthy();
     expect(screen.getByText("Flash + Heal")).toBeTruthy();
@@ -113,6 +115,7 @@ describe("ChampionRecommendation", () => {
     const fallback = await screen.findByRole("textbox", { name: "Select and copy your setup" });
     expect((fallback as HTMLTextAreaElement).value).toContain("Item 2 · Infinity Edge · Global fallback");
     expect((fallback as HTMLTextAreaElement).value).toContain("Skills · Gold · Q → E → W");
+    expect((fallback as HTMLTextAreaElement).value).toContain("Skill points · Q → E → W → Q → Q → R · 17 of 31");
   });
 
   it("keeps every rune and repeated shard in order even with no supported core path", () => {

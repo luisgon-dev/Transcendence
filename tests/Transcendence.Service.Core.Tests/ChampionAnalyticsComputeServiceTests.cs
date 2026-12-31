@@ -482,6 +482,7 @@ public class ChampionAnalyticsComputeServiceTests
         response.SkillOrder!.FirstThree.Should().Be("QWE");
         response.SkillOrder!.MaxOrder.Should().Be("Q>E>W");
         response.SkillOrder!.Games.Should().Be(10);
+        response.SkillOrder.PointPath.Should().Be(new SkillPointPathDto("QWEQQRQEQEREEWWRWW", 10, 10));
         response.SkillOrder!.WinRate.Should().BeApproximately(0.6, 0.0001);
 
         response.StartingItems.Should().NotBeNull();

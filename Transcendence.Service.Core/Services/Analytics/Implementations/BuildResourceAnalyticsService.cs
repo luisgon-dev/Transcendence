@@ -133,17 +133,24 @@ public sealed class BuildResourceAnalyticsService(
         if (facts != null && await facts.UsesPublishedDecisionsAsync(patch, ct))
         {
             var snapshot = await context.AnalyticsResponseSnapshots.AsNoTracking()
-                .Where(s => s.Feature == ItemPurchaseSnapshots.Feature && s.Patch == patch && s.ScopeKey == actionKey)
-                .Select(s => new { s.Payload, s.ComputedAtUtc }).SingleOrDefaultAsync(ct);
+                .Where(s => (s.Feature == ItemPurchaseSnapshots.Feature || s.Feature == ItemPurchaseSnapshots.LegacyFeature)
+                            && s.Patch == patch && s.ScopeKey == actionKey)
+                .OrderByDescending(s => s.Feature == ItemPurchaseSnapshots.Feature)
+                .Select(s => new { s.Feature, s.Payload, s.ComputedAtUtc }).FirstOrDefaultAsync(ct);
             if (snapshot == null) return null;
             var byRegion = JsonSerializer.Deserialize<Dictionary<string, ItemPurchaseTimingDto>>(snapshot.Payload);
+            if (snapshot.Feature == ItemPurchaseSnapshots.LegacyFeature)
+                region = AnalyticsRegionCatalog.GlobalRegionCode;
             var timing = byRegion?.GetValueOrDefault(region) ?? byRegion?.GetValueOrDefault(AnalyticsRegionCatalog.GlobalRegionCode);
             return timing is null ? null : timing with { ComputedAtUtc = snapshot.ComputedAtUtc };
         }
 
         var item = await LoadPurchaseCountsAsync(patch, region, actionKey, ct);
+        // The legacy regional ledger only materializes the first legendary slot.
+        // Boots have a single slot, so their regional sample is complete.
         if (region != AnalyticsRegionCatalog.GlobalRegionCode &&
-            item.Sum(count => count.Games) < ItemPurchaseSnapshots.RegionalMinimum)
+            (item.Any(count => count.Family == BuildLabFamily.Item) ||
+             item.Sum(count => count.Games) < ItemPurchaseSnapshots.RegionalMinimum))
         {
             region = AnalyticsRegionCatalog.GlobalRegionCode;
             item = await LoadPurchaseCountsAsync(patch, region, actionKey, ct);

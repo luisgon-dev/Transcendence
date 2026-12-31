@@ -93,6 +93,27 @@ public sealed partial class BuildLabRealPostgresTests
             var itemId = snapshots.OrderByDescending(pair => pair.Value["ALL"].Games).First().Key;
             var own = await BuildResourceAnalyticsService.PurchaseCountsQuery(db, patch, "ALL", itemId.ToString()).ToListAsync();
             snapshots[itemId]["ALL"].Should().BeEquivalentTo(ItemPurchaseTiming.Estimate(itemId, patch, "ALL", own, purchases));
+            // Later legendary slots are intentionally absent from the regional path tree.
+            // They still belong to the item's purchase population, including at the regional cutoff.
+            var records = Enumerable.Range(0, 330).Select(i => JsonSerializer.Serialize(new
+            {
+                MatchId = Guid.NewGuid(), Patch = patch, ChampionId = 77777, Revision = 1, Present = true,
+                Region = i < 300 ? "NA1" : "KR",
+                Decisions = new[] { new ParticipantDecision(77777, "BOTTOM", 0, 0, BuildLabFamily.Item,
+                    (short)(i < 30 ? 1 : 3), "900091", 0, i % 2 == 0, i < 30 ? 600 : 1200, i < 30) }
+            }));
+            await store.ExecuteAsync("INSERT INTO research.match_decisions_v1 FORMAT JSONEachRow", token,
+                data: string.Join('\n', records));
+            await projected.ExecuteUpdateAsync(u => u.SetProperty(s => s.Feature, ItemPurchaseSnapshots.LegacyFeature));
+            (await projection.RefreshAsync(patch, token)).Should().BePositive();
+            var timing = JsonSerializer.Deserialize<Dictionary<string, ItemPurchaseTimingDto>>(
+                await projected.Where(s => s.ScopeKey == "900091").Select(s => s.Payload).SingleAsync())!;
+            timing.Keys.Should().BeEquivalentTo("ALL", "NA1");
+            timing["ALL"].Games.Should().Be(330);
+            timing["NA1"].Games.Should().Be(300);
+            timing["NA1"].AverageMinutes.Should().Be(19);
+            timing["NA1"].Stages.Select(s => (s.Stage, s.Games)).Should().BeEquivalentTo([(1, 30), (3, 270)]);
+
             var old = DateTime.UtcNow.AddHours(-2);
             await projected.ExecuteUpdateAsync(u => u.SetProperty(s => s.ComputedAtUtc, old));
             var itemPayload = await projected.Where(s => s.ScopeKey == itemId.ToString()).Select(s => s.Payload).SingleAsync();

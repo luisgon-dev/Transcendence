@@ -17,7 +17,8 @@ public sealed class ItemPurchaseSnapshots(
     TranscendenceContext db, BuildLabFactReader reader, ResearchClickHouse store,
     IStorageMaintenanceSliceGate? gate = null)
 {
-    internal const string Feature = "item-timing-v1";
+    internal const string Feature = "item-timing-v2";
+    internal const string LegacyFeature = "item-timing-v1";
     internal const int RegionalMinimum = 300;
     private const int RowsPerSlice = 80_000;
     private sealed record Size(int Champion, long Rows);
@@ -45,6 +46,8 @@ public sealed class ItemPurchaseSnapshots(
 
         // Size chunks by the number of source rows, including revisions. Never split one
         // champion across queries. FINAL resolves retries and tombstones before ARRAY JOIN.
+        // Narrow limits the size of Build Lab's branched recommendation tree. Item
+        // timing pools across prefixes and needs the match region at every stage.
         var totals = new List<Atom>();
         for (var start = 0; start < sizes.Count;)
         {
@@ -59,13 +62,12 @@ public sealed class ItemPurchaseSnapshots(
             };
             var page = await StorageMaintenanceSlices.RunAsync(gate, "item-timing-counts", token =>
                 store.ExecuteAsync("""
-                    SELECT toInt32(item) AS Item, if(narrow, Region, '') AS Area,
+                    SELECT toInt32(item) AS Item, Region AS Area,
                         kind AS Family, slot AS Stage, bucket AS GoldBucket,
                         count() AS Games, sum(won) AS Wins, sum(seconds) AS TimingSeconds
                     FROM research.match_decisions_v1 FINAL
                     ARRAY JOIN Decisions.Family AS kind, Decisions.Stage AS slot, Decisions.ActionKey AS item,
-                        Decisions.GoldBucket AS bucket, Decisions.Win AS won, Decisions.TimingSeconds AS seconds,
-                        Decisions.Narrow AS narrow
+                        Decisions.GoldBucket AS bucket, Decisions.Win AS won, Decisions.TimingSeconds AS seconds
                     WHERE Patch={patch:String} AND ChampionId BETWEEN {lo:Int32} AND {hi:Int32} AND kind IN (1,2)
                     GROUP BY item, slot, bucket, kind, Area
                     SETTINGS max_block_size=2048, max_threads=1 FORMAT JSONEachRow
@@ -85,7 +87,7 @@ public sealed class ItemPurchaseSnapshots(
         {
             var stamp = DateTime.UtcNow;
             await using var tx = await db.Database.BeginTransactionAsync(token);
-            await db.AnalyticsResponseSnapshots.Where(s => s.Feature == Feature && s.Patch == patch)
+            await db.AnalyticsResponseSnapshots.Where(s => (s.Feature == Feature || s.Feature == LegacyFeature) && s.Patch == patch)
                 .ExecuteDeleteAsync(token);
             db.AnalyticsResponseSnapshots.AddRange(results.Select(pair => new AnalyticsResponseSnapshot
             {

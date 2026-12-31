@@ -45,6 +45,7 @@ export type ProfileSeasonMetadata = {
   seasonKey: string;
   displayName: string;
   queueScope: string;
+  soloRecordInSeason?: boolean | null;
 };
 
 export type ProfileFullHistoryStatus = {

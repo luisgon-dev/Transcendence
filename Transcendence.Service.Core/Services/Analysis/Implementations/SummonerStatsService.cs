@@ -25,8 +25,8 @@ public class SummonerStatsService(
     private const string ChampionsCacheKeyPrefix = "stats:champions:v3:";
     private const string RolesCacheKeyPrefix = "stats:roles:v3:";
     private const string RankHistoryCacheKeyPrefix = "stats:rank-history:";
-    private const string ActiveSeasonCacheKeyPrefix = "stats:active-season:";
-    private const string ActiveSeasonProfileCacheKeyPrefix = "stats:active-season-profile:v2:";
+    private const string ActiveSeasonCacheKeyPrefix = "stats:active-season:v2:";
+    private const string ActiveSeasonProfileCacheKeyPrefix = "stats:active-season-profile:v3:";
     private const string PlayedWithCacheKeyPrefix = "stats:played-with:";
     private const string MasteryCacheKeyPrefix = "stats:mastery:";
     private const string SummonerStatsCacheTagPrefix = "summoner-stats:";
@@ -91,8 +91,9 @@ public class SummonerStatsService(
 
     public async Task<SummonerChampionPool> GetChampionPoolAsync(Guid summonerId, CancellationToken ct)
     {
-        var season = await ResolveActiveSeasonAsync(DateTime.UtcNow, ct);
-        var key = $"stats:champion-pool:v1:{summonerId}:{season.SeasonKey}:{season.StartMs}:{season.EndExclusiveMs}";
+        var platform = await PlayerPlatformAsync(summonerId, ct);
+        var season = await ResolveActiveSeasonAsync(DateTime.UtcNow, ct, platform);
+        var key = $"stats:champion-pool:v2:{summonerId}:{season.SeasonKey}:{season.StartMs}:{season.EndExclusiveMs}";
         return await ExecuteStatsRequestAsync(
             "Failed to compute champion pool.",
             async token => await cache.GetOrCreateAsync(key,
@@ -131,13 +132,15 @@ public class SummonerStatsService(
         Guid summonerId,
         int topChampions,
         int recentGamesCount,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? platformRegion = null)
     {
         if (topChampions <= 0) topChampions = 5;
         if (recentGamesCount <= 0) recentGamesCount = 20;
 
-        var season = await ResolveActiveSeasonAsync(DateTime.UtcNow, ct);
-        var cacheKey = $"{ActiveSeasonProfileCacheKeyPrefix}{summonerId}:{season.SeasonKey}:{topChampions}:{recentGamesCount}";
+        platformRegion ??= await PlayerPlatformAsync(summonerId, ct);
+        var season = await ResolveActiveSeasonAsync(DateTime.UtcNow, ct, platformRegion);
+        var cacheKey = $"{ActiveSeasonProfileCacheKeyPrefix}{summonerId}:{season.SeasonKey}:{season.StartMs}:{season.EndExclusiveMs}:{topChampions}:{recentGamesCount}";
         return await ExecuteStatsRequestAsync(
             "Failed to compute active-season profile stats.",
             async token => await cache.GetOrCreateAsync(
@@ -154,14 +157,22 @@ public class SummonerStatsService(
             ct);
     }
 
-    internal async Task<RankedSeasonWindow> ResolveActiveSeasonAsync(DateTime nowUtc, CancellationToken ct)
+    private Task<string?> PlayerPlatformAsync(Guid summonerId, CancellationToken ct) =>
+        db.Summoners.AsNoTracking().Where(s => s.Id == summonerId).Select(s => s.PlatformRegion).FirstOrDefaultAsync(ct);
+
+    internal async Task<RankedSeasonWindow> ResolveActiveSeasonAsync(
+        DateTime nowUtc, CancellationToken ct, string? platformRegion = null)
     {
         var bucket = nowUtc.Ticks / ActiveSeasonCacheBucket.Ticks;
-        return await cache.GetOrCreateAsync(
-            $"{ActiveSeasonCacheKeyPrefix}{bucket}",
-            async cancel => await RankedSeasonResolver.GetActiveSeasonAsync(db, nowUtc, cancel),
+        var window = await cache.GetOrCreateAsync(
+            $"{ActiveSeasonCacheKeyPrefix}{platformRegion}:{bucket}",
+            async cancel => await RankedSeasonResolver.GetActiveSeasonAsync(db, nowUtc, cancel, platformRegion),
             ActiveSeasonCacheOptions,
             cancellationToken: ct);
+        // A cutoff can fall inside the five-minute cache bucket.
+        return nowUtc < window.StartUtc || nowUtc >= window.EndUtc
+            ? await RankedSeasonResolver.GetActiveSeasonAsync(db, nowUtc, ct, platformRegion)
+            : window;
     }
 
     private async Task<SummonerSeasonProfileStats> ComputeActiveSeasonProfileStatsAsync(
@@ -204,13 +215,12 @@ public class SummonerStatsService(
     private IQueryable<RankedGame> RankedGames(Guid summonerId, RankedSeasonWindow? season = null)
     {
         var (facts, imports) = RankedSoloHistory.For(db, summonerId);
-        var seasonKey = season?.SeasonKey;
         var start = season?.StartMs ?? 0;
         var end = season?.EndExclusiveMs ?? 0;
         return facts.Select(f => new RankedGame
         {
             MatchId = f.MatchId, MatchDate = f.MatchDate, ChampionId = f.ChampionId, Win = f.Win,
-            TeamPosition = f.TeamPosition, CurrentSeason = f.SeasonKey == seasonKey,
+            TeamPosition = f.TeamPosition, CurrentSeason = f.MatchDate >= start && f.MatchDate < end,
             Kills = f.Kills, Deaths = f.Deaths, Assists = f.Assists, Vision = f.VisionScore,
             Damage = f.TotalDamageDealtToChampions, Cs = f.TotalMinionsKilled + f.NeutralMinionsKilled,
             Duration = f.DurationSeconds

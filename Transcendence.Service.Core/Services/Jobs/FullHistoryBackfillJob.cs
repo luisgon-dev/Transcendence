@@ -145,7 +145,7 @@ public sealed class FullHistoryBackfillJob(
 
         var regionalRoute = platformRoute.ToRegional();
         var configuredSeasons = await RankedSeasonResolver.GetConfiguredSeasonsAsync(db, ct);
-        var activeSeason = await RankedSeasonResolver.GetActiveSeasonAsync(db, now, ct);
+        var activeSeason = await RankedSeasonResolver.GetActiveSeasonAsync(db, now, ct, summoner.PlatformRegion);
 
         var backfill = await GetOrStartBackfillAsync(operationId, summonerId, requestedByUserAccountId, now, ct);
         if (IsTerminalStatus(backfill.Status))
@@ -465,7 +465,7 @@ public sealed class FullHistoryBackfillJob(
 
         var queueId = (int)info.QueueId;
         var matchUtc = DateTimeOffset.FromUnixTimeMilliseconds(info.GameCreation).UtcDateTime;
-        var seasonKey = RankedSeasonResolver.ResolveSeasonKey(matchUtc, configuredSeasons);
+        var seasonKey = RankedSeasonResolver.ResolveSeasonKey(matchUtc, configuredSeasons, platformRoute.ToString());
         var classification = RankedMatchCountClassifier.Classify(
             queueId,
             info.EndOfGameResult,
@@ -661,11 +661,16 @@ public sealed class FullHistoryBackfillJob(
         DateTime now,
         CancellationToken ct)
     {
+        // Historical rows may carry a year assigned before Riot published the closing date.
+        var current = seasonKey == activeSeason.SeasonKey;
+        var start = activeSeason.StartMs;
+        var end = activeSeason.EndExclusiveMs;
         var facts = await db.SummonerMatchFacts
             .AsNoTracking()
             .Where(f =>
                 f.SummonerId == summonerId &&
-                f.SeasonKey == seasonKey &&
+                (current ? f.MatchDate >= start && f.MatchDate < end
+                    : f.SeasonKey == seasonKey && (f.MatchDate < start || f.MatchDate >= end)) &&
                 f.QueueId == QueueCatalog.RankedSoloDuoQueueId &&
                 f.CountsTowardRankedTotal)
             .Select(f => new

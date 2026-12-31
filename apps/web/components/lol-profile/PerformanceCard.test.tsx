@@ -11,6 +11,11 @@ describe("ranked history coverage", () => {
     expect(formatHistoryCoverage(checkpoint, 308, current)).toBe("Matches the Solo/Duo record · 308 games");
   });
 
+  it("does not match an old rank or history checkpoint to a new season", () => {
+    expect(formatHistoryCoverage(checkpoint, 308, current, false)).toBe("308 tracked · No rank saved this season");
+    expect(formatHistoryCoverage(checkpoint, 0, current, false)).toBeNull();
+  });
+
   it("dates the scope of the previous check when the profile has no rank", () => {
     expect(formatHistoryCoverage(checkpoint, 282, null)).toContain("At last history check");
     expect(formatHistoryCoverage(null, 0, null)).toBeNull();

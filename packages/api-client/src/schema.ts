@@ -7887,6 +7887,7 @@ export interface components {
             seasonKey: string;
             displayName: string;
             queueScope: string;
+            soloRecordInSeason?: boolean | null;
         };
         PublishedAnalyticsPatchOptionDto: {
             patch: string;

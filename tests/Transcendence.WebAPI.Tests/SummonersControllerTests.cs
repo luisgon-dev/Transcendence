@@ -88,7 +88,7 @@ public class SummonersControllerTests : IDisposable
             .ReturnsAsync(summoner);
 
         statsService
-            .Setup(x => x.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, It.IsAny<CancellationToken>(), summoner.PlatformRegion))
             .ThrowsAsync(new SummonerStatsComputationException("Failed to compute active-season profile stats.", new Exception("boom")));
 
         var controller = BuildController(

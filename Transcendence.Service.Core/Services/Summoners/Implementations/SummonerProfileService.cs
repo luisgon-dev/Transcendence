@@ -148,7 +148,7 @@ public sealed class SummonerProfileService(
         };
 
         // These calls share a scoped DbContext and must remain sequential.
-        var activeSeasonStats = await MeasureStageAsync("season", () => statsService.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, ct));
+        var activeSeasonStats = await MeasureStageAsync("season", () => statsService.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, ct, summoner.PlatformRegion));
         // Only the newest match's date is shown (StatsAge). This used to load a 10-match history page
         // (items, runes and every participant for team-relative scores) and keep its first date: on
         // prod those three queries were ~75% of a cold profile's database time, and nearly every
@@ -198,7 +198,8 @@ public sealed class SummonerProfileService(
             {
                 SeasonKey = activeSeasonStats.SeasonKey,
                 DisplayName = activeSeasonStats.SeasonDisplayName,
-                QueueScope = activeSeasonStats.QueueScope
+                QueueScope = activeSeasonStats.QueueScope,
+                SoloRecordInSeason = comparison.Total.HasValue
             },
             FullHistory = activeSeasonStats.FullHistory is null ? null : new ProfileFullHistoryStatus
             {

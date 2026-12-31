@@ -72,8 +72,12 @@ function formatStat(value: number | null | undefined, decimals: number): string 
 export function formatHistoryCoverage(
   history: Pick<ProfileFullHistoryStatus, "status" | "completedMatchCount" | "riotTotal"> | null | undefined,
   tracked: number | undefined,
-  soloRank?: Pick<RankInfo, "wins" | "losses"> | null
+  soloRank?: Pick<RankInfo, "wins" | "losses"> | null,
+  soloRecordInSeason?: boolean | null
 ): string | null {
+  if (soloRecordInSeason === false) {
+    return tracked ? `${formatGames(tracked)} tracked · No rank saved this season` : null;
+  }
   // The history checkpoint can predate the rank shown in the profile header.
   if (soloRank && tracked != null) {
     const total = soloRank.wins + soloRank.losses;
@@ -163,7 +167,7 @@ export function PerformanceCard({
   const hasAverages = overviewStats != null;
   const recentForm = viewingSubset ? null : deriveRecentForm(ranked);
   const roleGames = roleRows.reduce((count, row) => count + row.games, 0);
-  const coverageLabel = formatHistoryCoverage(fullHistory, overviewStats?.totalMatches, soloRank);
+  const coverageLabel = formatHistoryCoverage(fullHistory, overviewStats?.totalMatches, soloRank, activeSeason?.soloRecordInSeason);
   if (!hasRoles && !hasAverages && !recentForm) return null;
 
   return (

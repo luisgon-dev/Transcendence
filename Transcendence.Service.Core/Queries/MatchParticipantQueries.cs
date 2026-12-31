@@ -39,19 +39,34 @@ public static class MatchParticipantQueries
 
     /// <summary>Use the stored family only for legacy rows without a recognized numeric queue.</summary>
     public static IQueryable<MatchParticipant> InQueueFamily(
-        this IQueryable<MatchParticipant> participants, string family)
+        this IQueryable<MatchParticipant> participants, string family) =>
+        family == QueueCatalog.QueueFamilyAll ? participants : participants.Select(mp => new QueueRow<MatchParticipant>
+        {
+            Value = mp, Id = mp.Match.QueueId, Type = mp.Match.QueueType, Family = mp.Match.QueueFamily
+        }).FilterQueue(family);
+
+    internal sealed class QueueRow<T>
     {
-        if (family == QueueCatalog.QueueFamilyAll) return participants;
+        public required T Value { get; init; }
+        public int Id { get; init; }
+        public string? Type { get; init; }
+        public string? Family { get; init; }
+    }
+
+    internal static IQueryable<T> FilterQueue<T>(this IQueryable<QueueRow<T>> source, string family)
+    {
+        if (family == QueueCatalog.QueueFamilyAll) return source.Select(row => row.Value);
         var other = family == QueueCatalog.QueueFamilyOther;
         var ids = other ? QueueCatalog.KnownQueueIds : QueueCatalog.IdsForFamily(family);
         var types = QueueCatalog.IdsForFamily(family).Select(id => id.ToString()).ToArray();
         var custom = family == QueueCatalog.QueueFamilyCustom;
-        return participants.Where(mp =>
-            (mp.Match.QueueId != 0 && ids.Contains(mp.Match.QueueId) != other) ||
-            (mp.Match.QueueId == 0 &&
-             (types.Contains(mp.Match.QueueType!) ||
-              (!QueueCatalog.NumericTypes.Contains(mp.Match.QueueType!) &&
-               (mp.Match.QueueFamily == family || (custom && string.IsNullOrWhiteSpace(mp.Match.QueueFamily)))))));
+        return source.Where(row =>
+            (row.Id != 0 && ids.Contains(row.Id) != other) ||
+            (row.Id == 0 &&
+             (types.Contains(row.Type!) ||
+              (!QueueCatalog.NumericTypes.Contains(row.Type!) &&
+               (row.Family == family || (custom && string.IsNullOrWhiteSpace(row.Family)))))))
+            .Select(row => row.Value);
     }
 
     public static IQueryable<MatchParticipant> WithAnalyticsRole(

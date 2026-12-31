@@ -171,7 +171,8 @@ public class SummonerStatsController(
                     m.RunesDetail.SubSelections,
                     m.RunesDetail.StatShards),
                 m.Performance,
-                m.EarlyEnd
+                m.EarlyEnd,
+                m.SummaryOnly
             )).ToList(),
             result.Page,
             result.PageSize,

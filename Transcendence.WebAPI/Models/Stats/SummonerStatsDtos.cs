@@ -84,8 +84,9 @@ public record RecentMatchSummaryDto(
     IReadOnlyList<int> Items,
     MatchRuneSummaryDto Runes,
     MatchRuneDetailDto RunesDetail,
-    MatchPerformanceSummary Performance,
-    bool EarlyEnd = false
+    MatchPerformanceSummary? Performance,
+    bool EarlyEnd = false,
+    bool SummaryOnly = false
 );
 
 public record MatchRuneSummaryDto(

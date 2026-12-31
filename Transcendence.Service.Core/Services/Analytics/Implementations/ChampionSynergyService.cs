@@ -138,8 +138,8 @@ public sealed class ChampionSynergyService(
             .AsNoTracking()
             .Where(participant => participant.ChampionId == championId && participant.TeamPosition == role)
             .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InAnalyticsQueue(queueFamily)
+            .ForChampionAnalytics(queueFamily)
+            .Where(p => p.TeamId == 100 || p.TeamId == 200)
             .InPlatformRegion(AnalyticsRegionCatalog.NormalizeToFilter(region));
         focalQuery = AnalyticsScopeMath.ApplyRankTierScopeToParticipants(
             focalQuery,
@@ -160,12 +160,14 @@ public sealed class ChampionSynergyService(
 
         var pairRows = await focalQuery
             .Join(
-                context.MatchParticipants.AsNoTracking(),
+                context.MatchParticipants.AsNoTracking()
+                    .Where(p => p.ChampionId > 0 && p.GameEndedInEarlySurrender != true &&
+                                ChampionRoleResolver.LaneRoles.Contains(p.TeamPosition!)),
                 focal => focal.MatchId,
                 partner => partner.MatchId,
                 (focal, partner) => new { Focal = focal, Partner = partner })
             .Where(pair =>
-                pair.Focal.TeamId == pair.Partner.TeamId &&
+                pair.Focal.TeamId == pair.Partner.TeamId && pair.Focal.Win == pair.Partner.Win &&
                 // ParticipantId, not Id: within one match it names the same participant, and unlike Id
                 // it is in both covering indexes, so neither side of the pair needs a heap fetch
                 // (Id cost a random heap read per partner row, 150K disk reads an hour on prod).
@@ -195,7 +197,9 @@ public sealed class ChampionSynergyService(
         string region, string queueFamily, string patch, CancellationToken ct)
     {
         var query = context.ChampionSynergyFacts.AsNoTracking().Where(fact =>
-            fact.Patch == patch && fact.QueueFamily == queueFamily && fact.ChampionId == championId && fact.Role == role);
+            fact.Patch == patch && fact.QueueFamily == queueFamily && fact.ChampionId == championId && fact.Role == role &&
+            (fact.PartnerParticipantId == 0 ||
+             (fact.PartnerChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(fact.PartnerRole))));
         // Older materializers duplicated a numeric Solo/Duo game into Flex when its stored family
         // disagreed. The compact key survives raw archival. Keep the authoritative Solo/Duo copy.
         if (queueFamily == QueueCatalog.QueueFamilyRankedFlex)

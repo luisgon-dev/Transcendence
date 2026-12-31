@@ -707,7 +707,11 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   service joins static patch metadata softly, excludes non-build-impact inventory and stat shards,
   and caches region/patch index and detail payloads in HybridCache for 24h (1h local).
 - Champion synergy analytics self-joins the focal champion-role to same-match, same-team partners,
-  then keeps only actionable Bottom/Utility and Jungle/lane pairings. Results are filtered by the
+  then keeps only actionable Bottom/Utility and Jungle/lane pairings. Raw reads and new compact
+  records require completed games of at least five minutes, known champions, assigned lanes,
+  no early surrender, a valid team and consistent results. Source receipts still advance on
+  excluded matches. Existing archived facts can lack the original duration and result evidence.
+  Compact reads reject missing partner champions and invalid partner roles. Results are filtered by the
   same rank, region, queue, and patch scopes as the champion page and ranked by Wilson lower-bound
   lift over the focal baseline. On fully materialized patches one grouped read computes the baseline
   and partners against the same rank snapshot. A numeric queue ID takes priority over a stale family.

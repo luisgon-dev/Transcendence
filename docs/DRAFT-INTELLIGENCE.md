@@ -90,7 +90,16 @@ itemPath and runeSelections query parameters. It reports:
   visible composition characteristics. An armor tag against observed physical damage
   indicates a possible trade-off, not a measured composition-conditioned win rate.
 
-The web workspace is available at `/lol/draft`. It uses the exact anonymous catalog/build
+The web workspace at `/lol/draft` keeps the public board in a versioned `draft` query
+parameter. Edits replace the current browser entry. A copied link pins the patch shown
+when one is available. The address bar can continue following the latest published patch.
+Links carry picks, role assignments, bans, the explored role, rank, region and patch.
+They exclude the personal pool, linked player, scenario name, revision and local identity.
+Opening a link never saves a scenario or runs analysis. Invalid or duplicate selections
+are rejected together. Up to 20 edits can be undone while the page remains open.
+The solo queue matchup table can open either side of a lane pairing on this board.
+
+The workspace uses the exact anonymous catalog/build
 allowlists and application-authenticated analyze endpoint. Signed-in user reads/writes
 use the user BFF with HttpOnly authentication:
 

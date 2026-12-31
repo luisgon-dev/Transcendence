@@ -61,6 +61,7 @@ describe("MatchupsTable", () => {
     render(<MatchupsTable title="Matchups" subtitle="Bot" version="16.14.1"
       linkQuery="role=BOTTOM&region=KR&rankTier=MASTER" minimumGames={50}
       rows={[{ ...rows[0], wins: 11, losses: 9, timelineGames: 7, gold: -108, xp: 0 }, rows[1]]}
+      draftScope={{ championId: 222, role: "BOTTOM", region: "KR", rankTier: "MASTER", patch: "16.14" }}
       buildLabHref="/lol/builds/222?role=BOTTOM&region=KR&patch=16.14" />);
     expect(screen.queryByText("Annie")).toBeNull();
     await user.type(screen.getByRole("searchbox"), "ann");
@@ -74,6 +75,8 @@ describe("MatchupsTable", () => {
     expect(screen.getByText("0")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Build vs Annie/ }).getAttribute("href"))
       .toBe("/lol/builds/222?role=BOTTOM&region=KR&patch=16.14&opponentChampionId=1");
+    expect(screen.getByRole("link", { name: /Open matchup in Draft Lab/ }).getAttribute("href"))
+      .toBe("/lol/draft?draft=1-BOTTOM-MASTER-KR-16.14-222.BOTTOM-1.BOTTOM-");
   });
 
   it("surfaces no-data states and omits unavailable Build Lab links", async () => {
@@ -82,6 +85,7 @@ describe("MatchupsTable", () => {
     await user.click(screen.getByRole("button", { name: "Details against Annie" }));
     expect(screen.getByText(/No paired/)).toBeTruthy();
     expect(screen.queryByRole("link", { name: /Build vs/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Open matchup in Draft Lab/ })).toBeNull();
     await user.type(screen.getByRole("searchbox"), "absent");
     expect(screen.getByText(/No recorded matchup/)).toBeTruthy();
   });

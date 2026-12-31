@@ -17,7 +17,7 @@ import {
   type ChampionRecommendationSummary
 } from "@/components/ChampionRecommendation";
 import { FilterBar } from "@/components/FilterBar";
-import { MatchupsTable, type MatchupRow } from "@/components/MatchupsTable";
+import { MatchupsTable } from "@/components/MatchupsTable";
 import { RefreshAnalyticsButton } from "@/components/RefreshAnalyticsButton";
 import { ItemBuildDisplay } from "@/components/ItemBuildDisplay";
 import { BuildVariants, ChevronGlyph } from "@/components/ChampionBuildVariants";
@@ -35,7 +35,8 @@ import { pickMostSevereAnalyticsSample, type AnalyticsSampleLike } from "@/lib/a
 import { buildLabChampionHref } from "@/lib/buildLab";
 import { championRoleSample } from "@/lib/championSample";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
-import { formatGames, formatPercent, matchupVerdict } from "@/lib/format";
+import { matchupTableRows } from "@/lib/championMatchups";
+import { formatGames, formatPercent } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { fetchPublishedAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import { latestPublishedPatchHref, normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
@@ -72,7 +73,6 @@ async function ProfileSection({ sections, children }: {
 
 const loadBuildAssets = cache(() => Promise.all([fetchItemMap(), fetchRunesReforged(), fetchSummonerSpellMap()]));
 
-type MatchupEntryDto = components["schemas"]["MatchupEntryDto"];
 type ChampionSearchParams = {
   role?: string;
   rankTier?: string;
@@ -561,30 +561,8 @@ async function ChampionSections({
   );
   const buildRows = builds?.builds ?? [];
   const globalCoreItems = builds?.globalCoreItems ?? [];
-  const counters = matchups?.counters ?? [];
-  const favorableMatchups = matchups?.favorableMatchups ?? [];
-  // Confidence threshold for build variants (omit -> Confidence falls back to DEFAULT_MIN_GAMES).
   const buildMinGames = builds?.sample?.minimumRecommendedSampleSize ?? winrates?.sample?.minimumRecommendedSampleSize;
-  const allMatchups = [...counters, ...favorableMatchups]
-    .filter((m): m is MatchupEntryDto => Boolean(m?.opponentChampionId))
-    .filter(
-      (entry, idx, rows) =>
-        rows.findIndex((candidate) => candidate.opponentChampionId === entry.opponentChampionId) === idx
-    )
-    // Default order: toughest first (ascending win rate). The table re-sorts client-side from here.
-    .sort((a, b) => (a.winRate ?? 0) - (b.winRate ?? 0));
-  const matchupRows: MatchupRow[] = allMatchups.map((entry) => {
-    const opponentId = entry.opponentChampionId ?? 0;
-    const opponent = champions[String(opponentId)];
-    return {
-      opponentChampionId: opponentId,
-      winRate: entry.winRate ?? null,
-      games: entry.games ?? null,
-      opponentSlug: opponent?.id ?? "Unknown",
-      opponentName: championDisplayName(opponent),
-      verdict: matchupVerdict(entry.winRate)
-    };
-  });
+  const matchupRows = matchupTableRows(matchups, champions);
   const linkParams = new URLSearchParams();
   linkParams.set("rankTier", normalizedRankTier ?? "all");
   if (activeRegion !== "ALL") linkParams.set("region", activeRegion);
@@ -592,7 +570,13 @@ async function ChampionSections({
   if (activeQueue !== "solo") linkParams.set("queue", activeQueue);
   const linkQuery = linkParams.toString();
 
-  const buildLabHref = buildLabChampionHref(championId, { role: effectiveRole, patch: selectedPatch, region: activeRegion });
+  const buildLabHref = flags.buildLab && activeQueue === "solo"
+    ? buildLabChampionHref(championId, {
+        role: effectiveRole,
+        patch: selectedPatch ?? profile.patchSelection?.effectivePatch,
+        region: activeRegion
+      })
+    : null;
 
   return (
     <>
@@ -678,10 +662,10 @@ async function ChampionSections({
       {/* ── Builds + Matchups (balanced two-up; matchups owned by the single sortable table) ── */}
       <div className={queueOption.hasRoles ? "grid min-w-0 gap-6 lg:grid-cols-2 lg:items-start" : "grid min-w-0 gap-6"}>
         {/* ── Builds ── */}
-        <Card className="min-w-0 scroll-mt-20 p-5" id="builds">
+        <Card className="min-w-0 p-5" id="builds">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <h2 className="type-section">Builds</h2>
-            {flags.buildLab && queueOption.hasRoles ? (
+            {buildLabHref ? (
               <Link href={buildLabHref} className="text-sm font-semibold text-primary hover:underline">
                 Compare alternatives in Build Lab
               </Link>
@@ -773,7 +757,7 @@ async function ChampionSections({
         </Card>
 
         {/* ── Matchups (one sortable table owns matchups; no redundant lists) ── */}
-        {queueOption.hasRoles ? <Card className="min-w-0 scroll-mt-20 p-5" id="matchups">
+        {queueOption.hasRoles ? <Card className="min-w-0 p-5" id="matchups">
           {profile.matchupsState === "Preparing" ? (
             <>
               <h2 className="type-section">Matchups</h2>
@@ -791,7 +775,9 @@ async function ChampionSections({
             <>
               <MatchupsTable
                 title="Matchups"
-                subtitle={`Lane matchups for ${champName} as ${roleDisplayLabel(effectiveRole)}`}
+                subtitle={`${champName} · ${roleDisplayLabel(effectiveRole)} · ${matchupRows.length} opponents`}
+                minimumGames={matchups.sample?.minimumRecommendedSampleSize}
+                buildLabHref={buildLabHref}
                 rows={matchupRows}
                 version={version}
                 linkQuery={`${linkQuery}&role=${effectiveRole}`}

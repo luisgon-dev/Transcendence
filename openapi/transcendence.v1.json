@@ -14099,6 +14099,11 @@
             "type": "number",
             "format": "double"
           },
+          "timelineGames": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
           "avgGoldDiffAt15": {
             "type": "number",
             "format": "double",

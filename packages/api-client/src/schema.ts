@@ -7344,6 +7344,8 @@ export interface components {
             losses: number;
             /** Format: double */
             winRate: number;
+            /** Format: int32 */
+            timelineGames?: number | null;
             /** Format: double */
             avgGoldDiffAt15?: number | null;
             /** Format: double */

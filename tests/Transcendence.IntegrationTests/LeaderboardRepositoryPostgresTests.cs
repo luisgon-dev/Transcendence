@@ -45,6 +45,7 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         foreach (var date in new[] { firstDay.AddMilliseconds(-1), firstDay, firstDay.AddYears(1), now, now })
             AddGame(db, player, region, date, "MIDDLE", true, 1, 2, 3);
         var games = db.MatchParticipants.Local.ToList();
+        games[1].Match.EndOfGameResult = "gamecomplete";
         games[^1].GameEndedInEarlySurrender = true;
         games[^2].Match.EndOfGameResult = "Abort";
         await db.SaveChangesAsync();
@@ -52,6 +53,8 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         var board = await new LeaderboardRepository(db).GetChampionAsync(region, 420, 157, null, 1, 10);
 
         board.Should().ContainSingle().Which.ChampionGames.Should().Be(1);
+        var excluded = await new LeaderboardRepository(db).GetChampionAsync(region, 420, 157, null, 2, 10);
+        excluded.Should().BeEmpty("early surrenders cannot satisfy the final minimum");
     }
 
     [Fact]
@@ -99,6 +102,10 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         AddGame(db, challenger, region, now, role: "MIDDLE", win: false, kills: 2, deaths: 4, assists: 4);
         AddGame(db, challenger, region, now, role: "TOP", win: true, kills: 5, deaths: 1, assists: 3);
         AddGame(db, diamond, region, now, role: "MIDDLE", win: true, kills: 6, deaths: 3, assists: 3);
+        AddGame(db, challenger, "OTHER", now, role: "MIDDLE", win: true, kills: 19, deaths: 5, assists: 13);
+        AddGame(db, challenger, region, now.AddDays(-2), role: "MIDDLE", win: true, kills: 16, deaths: 2, assists: 6);
+        AddGame(db, challenger, region, now, role: "MIDDLE", win: true, kills: 12, deaths: 1, assists: 4, queueId: 440);
+        AddGame(db, challenger, region, now, role: "MIDDLE", win: true, kills: 11, deaths: 2, assists: 2, status: FetchStatus.TemporaryFailure);
         await db.SaveChangesAsync();
 
         var repository = new LeaderboardRepository(db);
@@ -116,6 +123,16 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         alpha.TotalDeaths.Should().Be(6);
         alpha.TotalAssists.Should().Be(10);
         champion.Single(row => row.GameName == "Bravo").ChampionGames.Should().Be(1);
+
+        var allRoles = await repository.GetChampionAsync(
+            region, queueId: 420, championId: 157, role: null, minimumGames: 2, limit: 1);
+        var only = allRoles.Should().ContainSingle().Which;
+        only.GameName.Should().Be("Alpha");
+        only.ChampionGames.Should().Be(3);
+        only.ChampionWins.Should().Be(2);
+        only.TotalKills.Should().Be(15);
+        only.TotalDeaths.Should().Be(7);
+        only.TotalAssists.Should().Be(13);
     }
 
     private TranscendenceContext NewDb() =>
@@ -174,7 +191,9 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         bool win,
         int kills,
         int deaths,
-        int assists)
+        int assists,
+        int queueId = 420,
+        FetchStatus status = FetchStatus.Success)
     {
         var match = new Match
         {
@@ -183,9 +202,9 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
             MatchDate = new DateTimeOffset(now).ToUnixTimeMilliseconds(),
             Duration = 1800,
             EndOfGameResult = "GameComplete",
-            QueueId = 420,
-            QueueType = "420",
-            Status = FetchStatus.Success,
+            QueueId = queueId,
+            QueueType = queueId.ToString(),
+            Status = status,
             PlatformRegion = region,
             FetchedAt = now
         };

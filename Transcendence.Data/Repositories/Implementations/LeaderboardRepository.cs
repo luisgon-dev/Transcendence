@@ -6,6 +6,10 @@ namespace Transcendence.Data.Repositories.Implementations;
 
 public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboardRepository
 {
+    private sealed record ChampionCandidate(
+        Guid SummonerId, string GameName, string TagLine, int ProfileIconId,
+        int Games, int Wins, DateTime? UpdatedAtUtc, long Kills, long Deaths, long Assists);
+
     public async Task<IReadOnlyList<RegionalLeaderboardRow>> GetRegionalAsync(
         string platformRegion,
         bool rankedFlex,
@@ -86,63 +90,49 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? null : role.Trim().ToUpperInvariant();
         var candidateLimit = Math.Clamp(limit, 1, 100) * 4;
 
-        // Use one explicit participant/match/summoner join before grouping. Grouping directly over
-        // navigation properties made EF translate Max(participant.Match.FetchedAt) into a correlated
-        // subquery that re-joined the same three large tables for every aggregate row. Ignore the
-        // global "not permanently unfetchable" filters here because match.Status == Success below is
-        // stricter; otherwise the participant filter adds a second redundant Matches join.
-        var participantQuery =
-            from participant in db.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
-            join match in db.Matches.IgnoreQueryFilters().AsNoTracking() on participant.MatchId equals match.Id
-            join summoner in db.Summoners.AsNoTracking() on participant.SummonerId equals summoner.Id
-            where participant.ChampionId == championId &&
-                  match.Status == FetchStatus.Success &&
-                  match.MatchDate >= startMs &&
-                  match.MatchDate < endMs &&
-                  match.EndOfGameResult != null && match.EndOfGameResult.ToUpper() == "GAMECOMPLETE" &&
-                  participant.GameEndedInEarlySurrender != true &&
-                  (match.QueueId == queueId ||
-                   (match.QueueId == 0 && match.QueueType == queueId.ToString())) &&
-                  match.PlatformRegion == platformRegion &&
-                  summoner.GameName != null &&
-                  summoner.TagLine != null
-            select new
-            {
-                Participant = participant,
-                Match = match,
-                Summoner = summoner
-            };
-
-        if (normalizedRole is not null)
-            participantQuery = participantQuery.Where(row => row.Participant.TeamPosition == normalizedRole);
-
-        var aggregates = await participantQuery
-            .GroupBy(row => new
-            {
-                row.Participant.SummonerId,
-                row.Summoner.GameName,
-                row.Summoner.TagLine,
-                row.Summoner.ProfileIconId
-            })
-            .Select(group => new
-            {
-                group.Key.SummonerId,
-                GameName = group.Key.GameName!,
-                TagLine = group.Key.TagLine!,
-                group.Key.ProfileIconId,
-                Games = group.Count(),
-                Wins = group.Sum(row => row.Participant.Win ? 1 : 0),
-                Kills = group.Sum(row => (long)row.Participant.Kills),
-                Deaths = group.Sum(row => (long)row.Participant.Deaths),
-                Assists = group.Sum(row => (long)row.Participant.Assists),
-                UpdatedAtUtc = group.Max(row => row.Match.FetchedAt)
-            })
-            .Where(row => row.Games >= minimumGames)
-            .OrderByDescending(row => row.Games)
-            .ThenByDescending(row => row.Wins)
-            .ThenBy(row => row.SummonerId)
-            .Take(candidateLimit)
-            .ToListAsync(ct);
+        // Count possible games using the covering champion index. An early surrender can
+        // only reduce that count. Read the unique match/player row for potential qualifiers
+        // and recheck the minimum after exclusions, before ranking or limiting anyone.
+        // The exact GameComplete predicate also lets PostgreSQL use column statistics
+        // while the case-insensitive fallback retains older spellings.
+        var lane = normalizedRole ?? "";
+        var aggregates = await db.Database.SqlQuery<ChampionCandidate>($"""
+            WITH picks AS (
+                SELECT p."SummonerId", p."MatchId", m."FetchedAt",
+                       count(*) OVER (PARTITION BY p."SummonerId") AS potential_games
+                FROM "MatchParticipants" p
+                JOIN "Matches" m ON m."Id" = p."MatchId"
+                WHERE p."ChampionId" = {championId}
+                  AND ({lane} = '' OR p."TeamPosition" = {lane})
+                  AND m."Status" = {(int)FetchStatus.Success}
+                  AND m."MatchDate" >= {startMs} AND m."MatchDate" < {endMs}
+                  AND (m."EndOfGameResult" = 'GameComplete' OR upper(m."EndOfGameResult") = 'GAMECOMPLETE')
+                  AND (m."QueueId" = {queueId} OR (m."QueueId" = 0 AND m."QueueType" = {queueId.ToString()}))
+                  AND m."PlatformRegion" = {platformRegion}
+            ), totals AS (
+                SELECT e."SummonerId", count(*)::int AS "Games", (count(*) FILTER (WHERE a."Win"))::int AS "Wins",
+                       sum(a."Kills") AS "Kills", sum(a."Deaths") AS "Deaths", sum(a."Assists") AS "Assists",
+                       max(e."FetchedAt") AS "UpdatedAtUtc"
+                FROM picks e
+                CROSS JOIN LATERAL (
+                    SELECT p."Kills", p."Deaths", p."Assists", p."Win"
+                    FROM "MatchParticipants" p
+                    WHERE p."MatchId" = e."MatchId" AND p."SummonerId" = e."SummonerId"
+                      AND p."GameEndedInEarlySurrender" IS NOT TRUE
+                    LIMIT 1
+                ) a
+                WHERE e.potential_games >= {minimumGames}
+                GROUP BY e."SummonerId"
+                HAVING count(*) >= {minimumGames}
+            )
+            SELECT t."SummonerId", s."GameName", s."TagLine", s."ProfileIconId",
+                   t."Games", t."Wins", t."Kills", t."Deaths", t."Assists", t."UpdatedAtUtc"
+            FROM totals t
+            JOIN "Summoners" s ON s."Id" = t."SummonerId"
+            WHERE s."GameName" IS NOT NULL AND s."TagLine" IS NOT NULL
+            ORDER BY t."Games" DESC, t."Wins" DESC, t."SummonerId"
+            LIMIT {candidateLimit}
+            """).ToListAsync(ct);
 
         if (aggregates.Count == 0)
             return [];

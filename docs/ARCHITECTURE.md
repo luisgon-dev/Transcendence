@@ -640,6 +640,11 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
 - Regional leaderboard refreshes fetch the requested number of ranked rows first. When legacy
   queue aliases duplicate a player on a full page, the query expands to three times the limit
   and takes the highest ranked row for each player.
+- Champion leaderboards use the covering champion index to count possible games per player
+  within the selected queue, season, region and lane. Only players who could meet the minimum
+  require participant lookups by the unique match and player key. One PostgreSQL statement
+  excludes early surrenders before computing any totals, rechecks the minimum, joins Riot IDs
+  and applies the candidate limit. This preserves exact counts from one database snapshot.
 
 ### Public Dataset Stats
 

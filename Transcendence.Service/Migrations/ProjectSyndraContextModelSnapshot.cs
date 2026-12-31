@@ -17,14 +17,15 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261228050308_CoverSummonerSearchCandidates";
+    public override string LastMigrationId => "20261230212246_DatabaseOwnedLoadoutRevision";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
 #pragma warning disable 612, 618
         modelBuilder
-            .HasAnnotation("ProductVersion", "11.0.0")
-            .HasAnnotation("Relational:MaxIdentifierLength", 63);
+            .HasAnnotation("ProductVersion", "11.0.1")
+            .HasAnnotation("Relational:MaxIdentifierLength", 63)
+            .HasAnnotation("Transcendence:LoadoutRevisionProtocol", 1);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
@@ -3923,6 +3924,10 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.Property<int>("Kills")
                     .HasColumnType("integer");
 
+                b.Property<Guid?>("LoadoutRevision")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("uuid");
+
                 b.Property<int>("MagicDamageDealtToChampions")
                     .HasColumnType("integer");
 
@@ -3999,7 +4004,10 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex(new[] { "MatchId" }, "IX_MatchParticipants_MatchId_Covering");
 
-                b.ToTable("MatchParticipants");
+                b.ToTable("MatchParticipants", t =>
+                    {
+                        t.HasTrigger("TR_MatchParticipants_LoadoutRevision_Insert");
+                    });
             });
 
         modelBuilder.Entity("Transcendence.Data.Models.LoL.Match.MatchParticipantItem", b =>

@@ -131,6 +131,27 @@ index state before retrying. Application rollback keeps the index and table sett
 with `text_pattern_ops` for literal name prefixes. Verify the index is valid and ready, then exercise
 the public search probe with `region=NA1&q=Kr&limit=1`. The previous name index remains available.
 
+### Recent-match loadout revision adoption
+
+`DatabaseOwnedLoadoutRevision` adds a nullable token without rewriting existing participants
+and installs the parent and child triggers in the same migration transaction.
+DDL lock acquisition is bounded to five seconds; a busy-table failure aborts before candidate
+startup and leaves the prior application serving. Retry through the reviewed release flow after
+checking the failure evidence; do not mark the migration applied manually.
+
+Normal blue-green ordering remains migration -> candidate warmup -> worker replacement -> traffic
+switch. The old worker may keep writing during that overlap: PostgreSQL advances the revision
+for its old-column INSERT/UPDATE/DELETE statements too. Application rollback retains the column
+and triggers, so old-writer repairs and later re-adoption cannot reuse a pre-correction raw cache
+entry. No Redis flush, manual source-key cleanup or application-only writer fence is required.
+The API and worker need their existing table write privileges; the trigger functions use invoker
+privileges with a fixed search path. No new role or cache permission is introduced. Existing
+whole-response cache freshness remains up to five minutes.
+
+During staging, compare match import throughput and write latency at the same batch size
+before and after migration. Check lock waits during rune repair and verify that recent history
+reflects a repair after response invalidation. Image rollback retains the trigger cost.
+
 ### Adopting the analytical store
 
 CT104 runs ClickHouse as part of the signed Transcendence stack. The release controller starts the digest-pinned service on the existing private Docker network and allocates a local named volume. Its 2 CPU and 2 GiB limits apply independently of PostgreSQL. The WebAPI uses a read-only account. The worker publisher has table-level data privileges in the research database and read access to partition inventory.

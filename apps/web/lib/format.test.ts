@@ -4,9 +4,17 @@ import {
   formatCompactNumber,
   formatDurationSeconds,
   formatPercent,
+  formatShare,
   matchupVerdict,
   winRateColorClass
 } from "@/lib/format";
+
+describe("formatShare", () => {
+  it("distinguishes rare observations from zero and near-universal use from every use", () => {
+    expect([0, 7 / 1040199, 0.001, 0.47, 0.999, 0.99999, 1, 1.1, Number.NaN].map(formatShare))
+      .toEqual(["0.0%", "<0.1%", "0.1%", "47.0%", "99.9%", ">99.9%", "100.0%", "-", "-"]);
+  });
+});
 
 describe("formatPercent", () => {
   it("formats ratio inputs as percent", () => {

@@ -6035,6 +6035,9 @@ export interface components {
             resource: components["schemas"]["BuildResourceAnalyticsEntryDto"];
             championStats: components["schemas"]["BuildResourceChampionStatDto"][];
             purchases?: components["schemas"]["ItemPurchaseTimingDto"] | null;
+            /** Format: int32 */
+            championRoleCount: number;
+            roleStats: components["schemas"]["BuildResourceRoleStatDto"][];
         };
         BuildResourceAnalyticsEntryDto: {
             /** Format: int32 */
@@ -6071,6 +6074,15 @@ export interface components {
             winRate: number;
             /** Format: double */
             pickRate: number;
+            /** Format: double */
+            shareOfResourceUses: number;
+        };
+        BuildResourceRoleStatDto: {
+            role: string;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            wins: number;
             /** Format: double */
             shareOfResourceUses: number;
         };
@@ -7168,6 +7180,8 @@ export interface components {
             /** Format: double */
             averageMinutes?: number | null;
             stages: components["schemas"]["ItemPurchaseStageDto"][];
+            /** Format: date-time */
+            computedAtUtc?: string | null;
         };
         LeaderboardEntry: {
             /** Format: int32 */

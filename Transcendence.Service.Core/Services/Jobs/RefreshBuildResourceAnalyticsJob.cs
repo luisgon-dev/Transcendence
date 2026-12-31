@@ -7,7 +7,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
+using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
+using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Jobs;
@@ -22,7 +24,8 @@ public sealed class RefreshBuildResourceAnalyticsJob(
     TranscendenceContext db,
     IBuildResourceSnapshotRefresher refresher,
     ILogger<RefreshBuildResourceAnalyticsJob> logger,
-    IOptions<BuildResourceSnapshotOptions>? options = null)
+    IOptions<BuildResourceSnapshotOptions>? options = null,
+    ItemPurchaseSnapshots? purchases = null)
 {
     private const string ExecutionLockResource = "transcendence:build-atlas-refresh";
 
@@ -51,6 +54,29 @@ public sealed class RefreshBuildResourceAnalyticsJob(
 
         try
         {
+            if (!onlyIfMissing && purchases != null)
+            {
+                // Timelines are published independently, including while the inventory is idle.
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                budget.CancelAfter(TimeSpan.FromSeconds(150));
+                try
+                {
+                    var count = await purchases.RefreshAsync(patch, budget.Token);
+                    if (count > 0) logger.LogInformation("Published purchase timing for {Count} items on {Patch}.", count, patch);
+                }
+                catch (StorageMaintenanceDeferredException)
+                {
+                    logger.LogInformation("Deferring item timing for {Patch} until the next storage window.", patch);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    logger.LogWarning(ex, "Keeping previous purchase timings for {Patch}.", patch);
+                }
+                finally
+                {
+                    db.ChangeTracker.Clear();
+                }
+            }
             if (!onlyIfMissing && !forceFullRebuild && options is not null)
             {
                 var cutoff = DateTime.UtcNow.AddMinutes(-Math.Clamp(options.Value.IdleScanIntervalMinutes, 1, 60));

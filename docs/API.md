@@ -255,12 +255,19 @@ without legacy accepted DTOs or cross-version fallbacks.
 
 Rune descriptions in the library responses are plain text derived from the selected patch's rune metadata.
 
+Item and rune details return the three most common champion-role pairs in `resource.topChampions`.
+`championStats` includes at most 100 pairs by games. `championRoleCount` counts all pairs before that
+limit. `roleStats` covers every use in the selection, with games, wins and `shareOfResourceUses` for
+each role. The sum of its game counts equals `resource.games`.
+
 The item detail's `purchases` (null for runes, and until Build Lab has counted the item on the
 patch) says when the item is completed: one stage per legendary slot (`stage` 1 = first completed
 legendary) or a single first-boots stage (`kind: "BOOTS"`), each with games, share of the slot,
 raw win rate, average completion minute, and `adjustedWinRate` standardized to the slot's gold
 difference mix against `stageWinRate`. A region with fewer than 300 of the item's purchases reads
-the all-region counts and reports `region: "ALL"`.
+the all-region counts and reports `region: "ALL"`. When served from published match decisions,
+`purchases.computedAtUtc` identifies the last complete timing refresh. It may differ from the
+inventory snapshot time. A missing timing snapshot leaves the inventory and role counts available.
 
 Analytics cache invalidation is intentionally exposed only through the audited
 `POST /api/admin/cache/invalidate` operation.

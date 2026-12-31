@@ -76,6 +76,32 @@ public sealed class BuildResourceAnalyticsServiceTests
         item.Games.Should().Be(10);
         item.WinRate.Should().BeApproximately(0.6, 0.0001);
         item.PickRate.Should().BeApproximately(0.5, 0.0001);
+
+        // A second role entirely in the long tail must count, even beyond the display limit.
+        for (var champion = 1; champion <= 101; champion++)
+        {
+            var role = champion <= 99 ? "TOP" : "JUNGLE";
+            db.BuildResourceStats.Add(new BuildResourceStat
+            {
+                Id = Guid.NewGuid(), SnapshotId = snapshot.Id, PlatformRegion = "NA1", ResourceType = "item",
+                ResourceId = 3078, ChampionId = champion, Role = role, Games = 1, Wins = 0
+            });
+            db.BuildResourcePopulationStats.Add(new BuildResourcePopulationStat
+            {
+                Id = Guid.NewGuid(), SnapshotId = snapshot.Id, PlatformRegion = "NA1",
+                ChampionId = champion, Role = role, Games = 3
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var detail = await service.GetItemAsync(3078, "NA1", patch);
+        detail!.ChampionRoleCount.Should().Be(102);
+        detail.ChampionStats.Should().HaveCount(100).And.OnlyContain(row => row.Role == "TOP");
+        detail.Resource.TopChampions.Should().Equal(detail.ChampionStats.Take(3));
+        detail.RoleStats.Should().Equal(
+            new BuildResourceRoleStatDto("TOP", 109, 6, 109d / 111),
+            new BuildResourceRoleStatDto("JUNGLE", 2, 0, 2d / 111));
+        detail.RoleStats.Sum(row => row.Games).Should().Be(detail.Resource.Games);
     }
 
     [Fact]

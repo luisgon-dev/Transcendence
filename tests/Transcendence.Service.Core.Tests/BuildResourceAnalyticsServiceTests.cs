@@ -152,6 +152,8 @@ public sealed class BuildResourceAnalyticsServiceTests
             MatchId = "NA1_RESOURCE_TEST",
             Patch = patch,
             QueueId = 420,
+            Duration = 1600,
+            EndOfGameResult = "GameComplete",
             QueueFamily = "RANKED_SOLO_DUO",
             Status = FetchStatus.Success,
             PlatformRegion = "NA1"
@@ -359,12 +361,27 @@ public sealed class BuildResourceAnalyticsServiceTests
         await refresher.RefreshAsync(patch, forceFullRebuild: true, CancellationToken.None);
         await AssertWarmedPagesMatchAColdComputeAsync(db, warmed);
 
+        // Old generations may include entries that were never real champion/lane observations.
+        var oldId = (await db.BuildResourceSnapshots.SingleAsync(x => x.IsActive)).Id;
+        db.BuildResourceStats.Add(new BuildResourceStat
+        {
+            Id = Guid.NewGuid(), SnapshotId = oldId, PlatformRegion = "NA1", ResourceType = "item",
+            ResourceId = 3078, ChampionId = 20, Role = "Invalid", Games = 210, Wins = 1
+        });
+        db.BuildResourcePopulationStats.Add(new BuildResourcePopulationStat
+        {
+            Id = Guid.NewGuid(), SnapshotId = oldId, PlatformRegion = "NA1", ChampionId = 20, Role = "Invalid", Games = 310
+        });
+
         // An in-place add changes the generation version every key carries; the new keys are warmed too.
         AddMatch(db, "NA1_WARM_2", patch, "NA1", (1, 64, "JUNGLE", true, true), (2, 266, "TOP", false, true));
         await db.SaveChangesAsync();
         await refresher.RefreshAsync(patch, forceFullRebuild: false, CancellationToken.None);
         (await db.BuildResourceSnapshots.SingleAsync(x => x.IsActive)).ProcessedMatchCount.Should().Be(3);
         await AssertWarmedPagesMatchAColdComputeAsync(db, warmed);
+        var library = await warmed.GetItemsAsync(null, null);
+        library.TotalParticipantGames.Should().Be(6);
+        library.Entries.Single().Games.Should().Be(5);
     }
 
     private static async Task AssertWarmedPagesMatchAColdComputeAsync(
@@ -412,6 +429,8 @@ public sealed class BuildResourceAnalyticsServiceTests
         {
             Id = Guid.NewGuid(),
             MatchId = matchId,
+            Duration = 1600,
+            EndOfGameResult = "GameComplete",
             Patch = patch,
             QueueId = 420,
             QueueFamily = "RANKED_SOLO_DUO",

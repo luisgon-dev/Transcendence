@@ -4,10 +4,7 @@ namespace Transcendence.Service.Core.Services.Analytics;
 
 public static class ChampionRoleResolver
 {
-    private static readonly HashSet<string> LaneRoles = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"
-    };
+    internal static readonly string[] LaneRoles = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
 
     public static string? PickMostPlayed(IEnumerable<ChampionWinRateDto>? winRates)
     {

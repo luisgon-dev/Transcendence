@@ -20,6 +20,10 @@ public class BuildResourceSnapshot
     public bool IsActive { get; set; }
     public bool IsFullRebuild { get; set; }
     public bool DurableBatchCounts { get; set; }
+    // Zero identifies snapshots produced before the completed-game and lane checks.
+    public int EligibilityVersion { get; set; }
+    // Automatic repairs replay the previous generation's exact membership, even across restarts.
+    public Guid? ReplaySourceId { get; set; }
     public DateTime StartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
     public DateTime? LastScanCompletedAtUtc { get; set; }

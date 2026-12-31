@@ -340,6 +340,7 @@ public sealed class BuildResourceAnalyticsService(
         const string region = AnalyticsRegionCatalog.GlobalRegionCode;
         var version = new SnapshotSelection(snapshotId, patch, processedMatchCount).Version;
         var championTotals = populations
+            .Where(row => row.ChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(row.Role))
             .GroupBy(row => new ChampionRoleKey(row.ChampionId, row.Role))
             .ToDictionary(group => group.Key, group => group.Sum(row => row.Games));
         var totalParticipantGames = championTotals.Values.Sum();
@@ -348,7 +349,8 @@ public sealed class BuildResourceAnalyticsService(
         {
             var metadata = await LoadMetadataAsync(resourceType, patch, ct);
             var aggregates = stats
-                .Where(row => row.ResourceType == resourceType && metadata.ContainsKey(row.ResourceId))
+                .Where(row => row.ResourceType == resourceType && metadata.ContainsKey(row.ResourceId) &&
+                              row.ChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(row.Role))
                 .GroupBy(row => (row.ResourceId, row.ChampionId, row.Role))
                 .Select(group => new ResourceAggregateRow
                 {
@@ -395,9 +397,11 @@ public sealed class BuildResourceAnalyticsService(
         var stats = context.BuildResourceStats.AsNoTracking()
             .Where(row => row.SnapshotId == snapshotId &&
                           row.ResourceType == resourceType &&
-                          allowedIds.Contains(row.ResourceId));
+                          allowedIds.Contains(row.ResourceId) && row.ChampionId > 0 &&
+                          ChampionRoleResolver.LaneRoles.Contains(row.Role));
         var population = context.BuildResourcePopulationStats.AsNoTracking()
-            .Where(row => row.SnapshotId == snapshotId);
+            .Where(row => row.SnapshotId == snapshotId && row.ChampionId > 0 &&
+                          ChampionRoleResolver.LaneRoles.Contains(row.Role));
         if (regionFilter != null)
         {
             stats = stats.Where(row => row.PlatformRegion == regionFilter);
@@ -596,6 +600,6 @@ public sealed class BuildResourceAnalyticsService(
 
     private sealed record SnapshotSelection(Guid SnapshotId, string Patch, int ProcessedMatchCount)
     {
-        public string Version => $"{SnapshotId}:{ProcessedMatchCount}";
+        public string Version => $"eligible{BuildResourceSnapshotRefresher.EligibilityVersion}:{SnapshotId}:{ProcessedMatchCount}";
     }
 }

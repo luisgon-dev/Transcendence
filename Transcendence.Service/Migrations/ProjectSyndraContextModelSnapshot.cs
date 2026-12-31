@@ -17,7 +17,7 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261231075915_CoverChampionLeaderboards";
+    public override string LastMigrationId => "20261231120728_VersionBuildResourceEligibility";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2017,6 +2017,9 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("DurableBatchCounts")
                     .HasColumnType("boolean");
 
+                b.Property<int>("EligibilityVersion")
+                    .HasColumnType("integer");
+
                 b.Property<string>("FailureReason")
                     .HasMaxLength(512)
                     .HasColumnType("character varying(512)");
@@ -2037,6 +2040,9 @@ partial class ProjectSyndraContextModelSnapshot : ModelSnapshot
 
                 b.Property<int>("ProcessedMatchCount")
                     .HasColumnType("integer");
+
+                b.Property<Guid?>("ReplaySourceId")
+                    .HasColumnType("uuid");
 
                 b.Property<DateTime>("StartedAtUtc")
                     .HasColumnType("timestamp with time zone");

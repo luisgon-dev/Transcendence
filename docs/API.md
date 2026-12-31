@@ -91,7 +91,7 @@ Default stats scope:
   `refreshing`, or `missing`. `profile` is populated only for `ready`; `refreshing` includes the poll
   URL and retry hint. This keeps the read response single-typed. The separate signed-in refresh POST
   retains `202 Accepted` because it queues work.
-- `stats/overview`, `stats/champions`, `stats/roles` and multi-search use retained Solo/Duo matches across seasons. Eligible raw games have successful detail, a `GameComplete` result and no early-surrender flag. Queue 420 includes legacy records with queue ID 0 and queue type `420`.
+- `stats/overview`, `stats/champions` and `stats/roles` use retained Solo/Duo matches across seasons. Eligible raw games have successful detail, a `GameComplete` result and no early-surrender flag. Queue 420 includes legacy records with queue ID 0 and queue type `420`.
 - `GET /api/lol/summoners/{region}/{name}/{tag}` reports active-season Solo/Duo games. Each compact fact controls eligibility for its match. Eligible recent imports supplement compact history while their detail remains available. A player with no history backfill receives only the eligible retained sample.
 - Summoner win rates use percentages (0–100). Aggregate KDA divides total kills plus assists by total deaths, with a denominator of at least one. CS per minute divides total lane and neutral minions by total minutes played.
 - `matches/recent` defaults to full stored history and can be filtered by queue metadata.
@@ -153,7 +153,9 @@ Profile responses include additional season/history metadata:
 - `region` (required; platform route or alias such as `NA1` or `na`)
 - `summoners` (required array; min `1`, max `5`)
 - Each `summoners[]` entry requires `gameName` and `tagLine`
-- Returns only already-stored data (no refresh side effects); includes per-summoner stats plus team insights in a single response
+- Returns the first occurrence of each trimmed, case-insensitive Riot ID in input order. Only stored data is read. A miss has `found: false`. A player with a failed history read has `statsUnavailable: true` and keeps any known ranks.
+- Lobby form, most-played champions and role shares all use the same latest 20 completed Solo/Duo games available across seasons, including compact history. A compact fact's eligibility takes precedence over duplicate detail. `overviewStats.recentWins` is newest first and `lastMatchDate` is Unix milliseconds when available. Rates and role shares use 0–100. Missing form has a null overview.
+- Solo and Flex ranks include `observedAtUtc`. `teamInsights.rankedPlayers` counts the recognized Solo tiers used in the rounded mean tier (Iron = 1 through Challenger = 10, excluding division and LP). A tied or unknown most-played lane has no `primaryRole`. The legacy `potentialAutofills` array is always empty because lobby IDs cannot establish role assignments.
 
 Stats and profile read surfaces now fail closed on backend errors:
 - `GET /api/lol/summoners/{summonerId}/stats/*` and `GET /api/lol/summoners/{summonerId}/matches/*` return `500` ProblemDetails on internal failures.

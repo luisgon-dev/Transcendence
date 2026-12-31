@@ -1173,6 +1173,11 @@ maps, and expose a retry with a twelve-second client deadline and unmount abort.
 
 Scouting links share an encoded identity/region/queue vocabulary across profiles,
 multi-search and live views. Existing match-history filters survive refreshes.
+Lobby search batches up to five distinct visible identities per platform. Each
+player's form, lane shares and champion pool use one bounded Solo/Duo read over
+eligible compact history and new imports. Ties carry no main role. Missing
+profiles and interrupted history reads remain distinct from zero games. No
+refresh, hidden-identity resolution or autofill prediction runs on this path.
 Semantic text colors meet light/dark contrast targets; keyboard-scrollable tables
 and a delegated image recovery control preserve dense-table rendering costs.
 Closed anonymous event counters measure lookup/probe outcomes and return sessions

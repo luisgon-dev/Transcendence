@@ -1,3 +1,6 @@
+using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Service.Core.Queries;
 using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Analysis.Interfaces;
 using Transcendence.Service.Core.Services.Analysis.Models;
@@ -6,7 +9,7 @@ namespace Transcendence.Service.Core.Services.Analysis.Implementations;
 
 public class MultiSearchService(
     ISummonerRepository summonerRepository,
-    ISummonerStatsService statsService,
+    TranscendenceContext db,
     ILogger<MultiSearchService> logger
 ) : IMultiSearchService
 {
@@ -31,43 +34,37 @@ public class MultiSearchService(
         IReadOnlyList<(string GameName, string TagLine)> riotIds,
         CancellationToken ct = default)
     {
-        // Batch-load all summoners from DB in a single query.
-        var summoners = await summonerRepository.FindByRiotIdsAsync(platformRegion, riotIds, ct);
+        var unique = riotIds.Select(id => (GameName: id.GameName.Trim(), TagLine: id.TagLine.Trim()))
+            .DistinctBy(id => (id.GameName.ToUpperInvariant(), id.TagLine.ToUpperInvariant()))
+            .ToArray();
+        var summoners = await summonerRepository.FindByRiotIdsAsync(platformRegion, unique, ct);
+        var lookup = summoners.ToDictionary(s => (s.GameNameNormalized!, s.TagLineNormalized!));
+        var results = new List<MultiSearchSummoner>(unique.Length);
 
-        // Index by normalized gameName+tagLine for fast lookup.
-        var summonerLookup = summoners.ToDictionary(
-            s => ($"{s.GameNameNormalized}", $"{s.TagLineNormalized}"),
-            s => s,
-            EqualityComparer<(string, string)>.Default);
-
-        var results = new List<MultiSearchSummoner>();
-
-        // Process each requested summoner sequentially (scoped DbContext is not thread-safe).
-        foreach (var (gameName, tagLine) in riotIds)
+        foreach (var (gameName, tagLine) in unique)
         {
-            var normalizedName = gameName.Trim().ToUpperInvariant();
-            var normalizedTag = tagLine.Trim().ToUpperInvariant();
-            var key = (normalizedName, normalizedTag);
-
-            if (!summonerLookup.TryGetValue(key, out var summoner))
+            ct.ThrowIfCancellationRequested();
+            if (!lookup.TryGetValue((gameName.ToUpperInvariant(), tagLine.ToUpperInvariant()), out var summoner))
             {
                 results.Add(new MultiSearchSummoner(gameName, tagLine, Found: false));
                 continue;
             }
 
+            var player = new MultiSearchSummoner(
+                summoner.GameName ?? gameName, summoner.TagLine ?? tagLine, Found: true,
+                summoner.Id, summoner.ProfileIconId, (int)summoner.SummonerLevel,
+                RankInfo(summoner.Ranks.LatestSoloRank()), RankInfo(summoner.Ranks.LatestFlexRank()));
+
             try
             {
-                var result = await BuildSummonerResultAsync(summoner, gameName, tagLine, ct);
-                results.Add(result);
+                // One bounded, consistent sample per player for all three panels.
+                var games = await RankedSoloHistory.RecentAsync(db, summoner.Id, ct);
+                results.Add(WithForm(player, games));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
             {
-                logger.LogWarning(ex,
-                    "Failed to compute stats for summoner {GameName}#{TagLine} in multi-search. Returning partial data.",
-                    gameName, tagLine);
-
-                // Return found but with minimal data on failure.
-                results.Add(BuildMinimalResult(summoner, gameName, tagLine));
+                logger.LogWarning(ex, "Recent lobby stats unavailable for summoner {SummonerId}", summoner.Id);
+                results.Add(player with { StatsUnavailable = true });
             }
         }
 
@@ -75,69 +72,49 @@ public class MultiSearchService(
         return new MultiSearchResult(results, teamAnalysis);
     }
 
-    private async Task<MultiSearchSummoner> BuildSummonerResultAsync(
-        Data.Models.LoL.Account.Summoner summoner,
-        string gameName,
-        string tagLine,
-        CancellationToken ct)
+    private static MultiSearchRank? RankInfo(Rank? rank) =>
+        rank is not null && TierScores.ContainsKey(rank.Tier)
+            ? new MultiSearchRank(rank.Tier, rank.RankNumber, rank.LeaguePoints, rank.Wins, rank.Losses, rank.UpdatedAt)
+            : null;
+
+    private static MultiSearchSummoner WithForm(MultiSearchSummoner player, List<RecentSoloGame> games)
     {
-        // Sequential calls - DbContext is scoped and not thread-safe.
-        var overview = await statsService.GetSummonerOverviewAsync(summoner.Id, 20, ct);
-        var champions = await statsService.GetChampionStatsAsync(summoner.Id, 3, ct);
-        var roles = await statsService.GetRoleBreakdownAsync(summoner.Id, ct);
+        if (games.Count == 0) return player;
 
-        var soloRank = summoner.Ranks.LatestSoloRank();
-        var flexRank = summoner.Ranks.LatestFlexRank();
-
-        var primaryRole = roles.Count > 0 ? roles[0].Role : null;
-
-        return new MultiSearchSummoner(
-            GameName: summoner.GameName ?? gameName,
-            TagLine: summoner.TagLine ?? tagLine,
-            Found: true,
-            SummonerId: summoner.Id,
-            ProfileIconId: summoner.ProfileIconId,
-            SummonerLevel: (int)summoner.SummonerLevel,
-            SoloRank: soloRank != null
-                ? new MultiSearchRank(soloRank.Tier, soloRank.RankNumber, soloRank.LeaguePoints, soloRank.Wins,
-                    soloRank.Losses)
-                : null,
-            FlexRank: flexRank != null
-                ? new MultiSearchRank(flexRank.Tier, flexRank.RankNumber, flexRank.LeaguePoints, flexRank.Wins,
-                    flexRank.Losses)
-                : null,
-            Overview: overview.TotalMatches > 0 ? overview : null,
-            TopChampions: champions.Count > 0 ? champions : null,
-            Roles: roles.Count > 0 ? roles : null,
-            PrimaryRole: primaryRole
-        );
+        var wins = games.Count(g => g.Win);
+        var overview = new MultiSearchOverview(
+            games.Count, wins, games.Count - wins, 100d * wins / games.Count,
+            games.Average(g => g.Kills), games.Average(g => g.Deaths), games.Average(g => g.Assists),
+            Kda(games), games[0].MatchDate > 0 ? games[0].MatchDate : null,
+            games.Select(g => g.Win).ToList());
+        var champions = games.Where(g => g.ChampionId > 0)
+            .GroupBy(g => g.ChampionId)
+            .Select(g => new MultiSearchChampion(g.Key, g.Count(), g.Count(x => x.Win),
+                100d * g.Count(x => x.Win) / g.Count(), Kda(g)))
+            .OrderByDescending(c => c.Games).ThenByDescending(c => c.Wins).ThenBy(c => c.ChampionId)
+            .Take(3).ToList();
+        var roles = games.GroupBy(g => NormalizeRole(g.Role))
+            .Select(g => new MultiSearchRole(g.Key, g.Count()))
+            .OrderByDescending(r => r.Games).ThenBy(r => r.Role, StringComparer.Ordinal).ToList();
+        // Do not guess when players split roles evenly or the most common assignment is unknown.
+        var primary = roles[0].Role != "UNKNOWN" && (roles.Count == 1 || roles[0].Games > roles[1].Games)
+            ? roles[0].Role
+            : null;
+        return player with { Overview = overview, TopChampions = champions, Roles = roles, PrimaryRole = primary };
     }
 
-    private static MultiSearchSummoner BuildMinimalResult(
-        Data.Models.LoL.Account.Summoner summoner,
-        string gameName,
-        string tagLine)
-    {
-        var soloRank = summoner.Ranks.LatestSoloRank();
-        var flexRank = summoner.Ranks.LatestFlexRank();
+    private static double Kda(IEnumerable<RecentSoloGame> games) =>
+        games.Sum(g => (long)g.Kills + g.Assists) / Math.Max(1d, games.Sum(g => (long)g.Deaths));
 
-        return new MultiSearchSummoner(
-            GameName: summoner.GameName ?? gameName,
-            TagLine: summoner.TagLine ?? tagLine,
-            Found: true,
-            SummonerId: summoner.Id,
-            ProfileIconId: summoner.ProfileIconId,
-            SummonerLevel: (int)summoner.SummonerLevel,
-            SoloRank: soloRank != null
-                ? new MultiSearchRank(soloRank.Tier, soloRank.RankNumber, soloRank.LeaguePoints, soloRank.Wins,
-                    soloRank.Losses)
-                : null,
-            FlexRank: flexRank != null
-                ? new MultiSearchRank(flexRank.Tier, flexRank.RankNumber, flexRank.LeaguePoints, flexRank.Wins,
-                    flexRank.Losses)
-                : null
-        );
-    }
+    private static string NormalizeRole(string? value) => value?.Trim().ToUpperInvariant() switch
+    {
+        "SUPPORT" or "UTILITY" => "UTILITY",
+        "MID" or "MIDDLE" => "MIDDLE",
+        "BOT" or "BOTTOM" => "BOTTOM",
+        "TOP" => "TOP",
+        "JUNGLE" => "JUNGLE",
+        _ => "UNKNOWN"
+    };
 
     private static MultiSearchTeamAnalysis BuildTeamAnalysis(List<MultiSearchSummoner> summoners)
     {
@@ -146,7 +123,7 @@ public class MultiSearchService(
         // Compute average rank from solo queue ranks.
         var rankScores = foundSummoners
             .Where(s => s.SoloRank != null)
-            .Select(s => MapTierToScore(s.SoloRank!.Tier))
+            .Select(s => TierScores[s.SoloRank!.Tier])
             .ToList();
 
         var avgRankScore = rankScores.Count > 0 ? rankScores.Average() : 0.0;
@@ -164,60 +141,13 @@ public class MultiSearchService(
             .Where(r => !coveredRoles.Contains(r, StringComparer.OrdinalIgnoreCase))
             .ToList();
 
-        // Detect potential autofills: players whose primary role duplicates another player's,
-        // or players not found in the database.
-        var autofills = new List<MultiSearchAutofill>();
-
-        // Count how many players claim each role.
-        var roleCounts = foundSummoners
-            .Where(s => !string.IsNullOrWhiteSpace(s.PrimaryRole))
-            .GroupBy(s => s.PrimaryRole!.ToUpperInvariant())
-            .Where(g => g.Count() > 1)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
-        foreach (var (role, players) in roleCounts)
-        {
-            // All but the highest-ranked player in a contested role are potential autofills.
-            var sorted = players
-                .OrderByDescending(p => p.SoloRank != null ? MapTierToScore(p.SoloRank.Tier) : 0)
-                .Skip(1)
-                .ToList();
-
-            foreach (var player in sorted)
-            {
-                autofills.Add(new MultiSearchAutofill(
-                    player.GameName,
-                    player.TagLine,
-                    player.PrimaryRole,
-                    $"Contested role: {role} (may be autofilled)"
-                ));
-            }
-        }
-
-        // Flag not-found summoners.
-        foreach (var notFound in summoners.Where(s => !s.Found))
-        {
-            autofills.Add(new MultiSearchAutofill(
-                notFound.GameName,
-                notFound.TagLine,
-                null,
-                "Not found in database"
-            ));
-        }
-
         return new MultiSearchTeamAnalysis(
             AverageRankScore: avgRankScore,
             AverageRankLabel: avgRankLabel,
             RoleCoverage: coveredRoles,
             MissingRoles: missingRoles,
-            PotentialAutofills: autofills
+            RankedPlayers: rankScores.Count
         );
-    }
-
-    private static double MapTierToScore(string? tier)
-    {
-        if (string.IsNullOrWhiteSpace(tier)) return 0;
-        return TierScores.GetValueOrDefault(tier, 0);
     }
 
     private static string ScoreToTierLabel(double score)

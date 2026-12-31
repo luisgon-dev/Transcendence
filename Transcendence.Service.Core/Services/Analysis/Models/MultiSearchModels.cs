@@ -14,18 +14,28 @@ public record MultiSearchSummoner(
     int? SummonerLevel = null,
     MultiSearchRank? SoloRank = null,
     MultiSearchRank? FlexRank = null,
-    SummonerOverviewStats? Overview = null,
-    IReadOnlyList<ChampionStat>? TopChampions = null,
-    IReadOnlyList<RoleStat>? Roles = null,
-    string? PrimaryRole = null
+    MultiSearchOverview? Overview = null,
+    IReadOnlyList<MultiSearchChampion>? TopChampions = null,
+    IReadOnlyList<MultiSearchRole>? Roles = null,
+    string? PrimaryRole = null,
+    bool StatsUnavailable = false
 );
+
+public record MultiSearchOverview(
+    int TotalMatches, int Wins, int Losses, double WinRate, double AvgKills, double AvgDeaths,
+    double AvgAssists, double KdaRatio, long? LastMatchDate, IReadOnlyList<bool> RecentWins);
+
+public record MultiSearchChampion(int ChampionId, int Games, int Wins, double WinRate, double KdaRatio);
+
+public record MultiSearchRole(string Role, int Games);
 
 public record MultiSearchRank(
     string Tier,
     string Division,
     int LeaguePoints,
     int Wins,
-    int Losses
+    int Losses,
+    DateTime ObservedAtUtc
 );
 
 public record MultiSearchTeamAnalysis(
@@ -33,12 +43,5 @@ public record MultiSearchTeamAnalysis(
     string AverageRankLabel,
     IReadOnlyList<string> RoleCoverage,
     IReadOnlyList<string> MissingRoles,
-    IReadOnlyList<MultiSearchAutofill> PotentialAutofills
-);
-
-public record MultiSearchAutofill(
-    string GameName,
-    string TagLine,
-    string? PrimaryRole,
-    string Note
+    int RankedPlayers
 );

@@ -7423,6 +7423,9 @@ export interface components {
             avgAssists: number;
             /** Format: double */
             kdaRatio: number;
+            /** Format: int64 */
+            lastMatchDate?: number | null;
+            recentWins: boolean[];
         };
         MultiSearchRankInfo: {
             tier: string;
@@ -7433,6 +7436,8 @@ export interface components {
             wins: number;
             /** Format: int32 */
             losses: number;
+            /** Format: date-time */
+            observedAtUtc: string;
         };
         MultiSearchRequest: {
             region: string;
@@ -7469,6 +7474,7 @@ export interface components {
             topChampions?: components["schemas"]["MultiSearchChampionStat"][] | null;
             roleDistribution?: components["schemas"]["MultiSearchRoleStat"][] | null;
             primaryRole?: string | null;
+            statsUnavailable: boolean;
         };
         MultiSearchTeamInsights: {
             /** Format: double */
@@ -7477,6 +7483,8 @@ export interface components {
             roleCoverage: string[];
             missingRoles: string[];
             potentialAutofills: components["schemas"]["MultiSearchAutofillRisk"][];
+            /** Format: int32 */
+            rankedPlayers: number;
         };
         ObjectiveStatDto: {
             /** Format: int32 */

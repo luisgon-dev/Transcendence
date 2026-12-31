@@ -1,327 +1,171 @@
 "use client";
 
 import type { components } from "@transcendence/api-client";
-import Image from "next/image";
-import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
+import { LobbyResults } from "@/components/LobbyResults";
 import { Button } from "@/components/ui/Button";
-import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { Select } from "@/components/ui/Select";
-import { formatPercent, kdaColorClass, winRateColorClass } from "@/lib/format";
-import { championDisplayName } from "@/lib/gameDisplay";
+import { playerKey, useDeviceFavorites } from "@/lib/deviceFavorites";
+import { fetchAndConsumeWithTimeout, isAbortError } from "@/lib/fetchWithTimeout";
+import { recordJourney } from "@/lib/journeyMetrics";
 import { LOL_REGION_OPTIONS } from "@/lib/lolRegions";
 import { parseLobbyText } from "@/lib/multiSearch";
-import { playerRankLabel, rankTierColorClass, rankTierDisplayLabel } from "@/lib/ranks";
-import { recordJourney } from "@/lib/journeyMetrics";
-import { scoutingLinks } from "@/lib/scouting";
-import { roleDisplayLabel } from "@/lib/roles";
-import { championIconUrl } from "@/lib/staticData";
 
 type MultiSearchResponse = components["schemas"]["MultiSearchResponse"];
-type MultiSearchResult = components["schemas"]["MultiSearchSummonerResult"];
-type MultiSearchRank = components["schemas"]["MultiSearchRankInfo"];
 
-type ChampionStatic = {
-  version: string;
-  champions: Record<string, { id: string; name: string }>;
-};
-
-function problemMessage(body: unknown): string | null {
-  if (!body || typeof body !== "object") return null;
-  const record = body as Record<string, unknown>;
-  for (const key of ["detail", "message", "title"]) {
-    if (typeof record[key] === "string" && record[key].trim()) return record[key].trim();
+async function readLobby(response: Response): Promise<MultiSearchResponse> {
+  const body = await response.json().catch(() => null);
+  if (response.status === 429) throw new Error("Too many searches. Wait a moment, then try again.");
+  if (!response.ok || !Array.isArray(body?.results) || !body.teamInsights) {
+    throw new Error("Couldn’t load the lobby. Check your connection and try again.");
   }
-  return null;
+  return body;
 }
 
-function rankLabel(rank: MultiSearchRank | null | undefined): string {
-  if (!rank) return "Unranked";
-  return `${playerRankLabel(rank.tier, rank.division)}, ${rank.leaguePoints} LP`;
-}
-
-function profileIconUrl(version: string, profileIconId: number): string {
-  return `https://ddragon.leagueoflegends.com/cdn/${version}/img/profileicon/${profileIconId}.png`;
-}
-
-export function MultiSearchClient({ initialRegion = "na", initialRiotId = "", queue }: { initialRegion?: string; initialRiotId?: string; queue?: string } = {}) {
+export function MultiSearchClient({ initialRegion = "na", initialRiotId = "", queue }: {
+  initialRegion?: string;
+  initialRiotId?: string;
+  queue?: string;
+} = {}) {
   const [region, setRegion] = useState(initialRegion);
   const [lobbyText, setLobbyText] = useState(initialRiotId);
   const [response, setResponse] = useState<MultiSearchResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [staticData, setStaticData] = useState<ChampionStatic | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
   const parsed = useMemo(() => parseLobbyText(lobbyText), [lobbyText]);
+  const ready = parsed.summoners.length;
+  const saved = useDeviceFavorites().filter(player => player.region === region &&
+    !parsed.summoners.some(id => playerKey({ region, ...id }) === playerKey(player))).slice(0, 5);
 
-  useEffect(() => {
-    let active = true;
-    void fetch("/api/static/champions", { cache: "force-cache" })
-      .then(async (result) => {
-        if (!result.ok) return;
-        const data = (await result.json()) as ChampionStatic;
-        if (active) setStaticData(data);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
+  useEffect(() => () => active.current?.abort(), []);
+
+  function resetResults() {
+    active.current?.abort();
+    active.current = null;
+    setResponse(null);
+    setBusy(false);
+    setError(null);
+  }
+
+  function edit(value: string) {
+    resetResults();
+    setLobbyText(value);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (parsed.summoners.length === 0 || busy) return;
+    if (!ready || active.current) return;
 
+    const request = new AbortController();
+    active.current = request;
     setBusy(true);
     setError(null);
+    setResponse(null);
     try {
-      const result = await fetch("/api/trn/app/lol/summoners/multi-search", {
+      const body = await fetchAndConsumeWithTimeout("/api/trn/app/lol/summoners/multi-search", {
         method: "POST",
         headers: { "content-type": "application/json" },
+        signal: request.signal,
         body: JSON.stringify({ region, summoners: parsed.summoners })
-      });
-      const body = (await result.json().catch(() => null)) as MultiSearchResponse | null;
-      if (!result.ok || !body) {
-        throw new Error(problemMessage(body) ?? "Couldn't load lobby results. Try again.");
-      }
+      }, readLobby, { timeoutMs: 15000 });
+      if (request.signal.aborted) return;
       setResponse(body);
       recordJourney("multi_search_succeeded");
     } catch (caught) {
-      setResponse(null);
-      setError(caught instanceof Error ? caught.message : "Couldn't load lobby results. Try again.");
+      if (request.signal.aborted) return;
+      setError(isAbortError(caught) ? "The search timed out. Your IDs are still here. Try again."
+        : caught instanceof Error ? caught.message : "Couldn’t load the lobby. Try again.");
     } finally {
-      setBusy(false);
+      if (active.current === request) {
+        active.current = null;
+        setBusy(false);
+      }
     }
   }
 
-  const foundCount = response?.results.filter((result) => result.found).length ?? 0;
-
   return (
-    <div className="grid gap-6">
-      <header className="page-hero grid gap-5 p-5 md:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)] md:p-7">
-        <div className="max-w-2xl">
-          <h1 className="mt-3 type-page-title">Scout your lobby</h1>
-          <p className="mt-3 max-w-[62ch] text-fg/72">
-            Paste up to five Riot IDs to compare rank, main role, Solo/Duo stats, and champion pool.
-          </p>
-        </div>
-        <div className="surface-subtle self-end rounded-card px-4 py-3">
-          <p className="type-kicker text-muted">What to paste</p>
-          <p className="mt-2 text-sm leading-6 text-fg/78">
-            Paste lobby join messages or enter <span className="font-semibold text-fg">GameName#TAG</span> IDs on separate lines or separated by commas.
-          </p>
-        </div>
+    <div className="mx-auto grid w-full max-w-6xl gap-5">
+      <header>
+        <h1 className="type-page-title">Scout your lobby</h1>
+        <p className="mt-1 text-sm text-muted sm:text-base">
+          Compare up to five visible players by rank, recent form and champion pool.
+        </p>
       </header>
-
-      <Card className="p-5 md:p-6">
-        <form onSubmit={submit} className="grid gap-4">
-          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_140px] md:items-start">
-            <div>
-              <label htmlFor="multi-search-lobby" className="type-kicker text-fg/70">
-                Lobby Riot IDs
-              </label>
-              <textarea
-                id="multi-search-lobby"
-                value={lobbyText}
-                onChange={(event) => setLobbyText(event.target.value)}
-                rows={6}
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                placeholder={"Kronic#NA1\nPlayer Two#NA1 joined the lobby"}
-                className="mt-2 w-full resize-y rounded-control border border-border bg-surface px-4 py-3 text-sm leading-6 text-fg shadow-inset outline-none transition placeholder:text-muted focus:border-primary/60 focus:ring-2 focus:ring-primary/25"
-              />
-            </div>
-            <div>
-              <label className="type-kicker text-fg/70">Region</label>
-              <Select
-                value={region}
-                onValueChange={setRegion}
-                options={[...LOL_REGION_OPTIONS]}
-                ariaLabel="Lobby region"
-                className="mt-2 h-12 w-full"
-              />
+      <Card className="p-4 sm:p-5">
+        <form onSubmit={submit} className="grid min-w-0 gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-4">
+            <label htmlFor="multi-search-lobby" className="font-semibold">Lobby Riot IDs</label>
+            <div className="flex items-center gap-2 text-sm">
+              <span className="text-muted">Region</span>
+              <Select value={region} onValueChange={value => { resetResults(); setRegion(value); }}
+                options={[...LOL_REGION_OPTIONS]} ariaLabel="Lobby region" className="w-24" />
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/40 pt-4">
-            <div className="flex flex-wrap items-center gap-2" aria-live="polite">
-              <Badge className={parsed.summoners.length > 0 ? "border-success/35 text-success" : ""}>
-                {parsed.summoners.length}/5 ready
-              </Badge>
-              {parsed.rejected.length > 0 ? (
-                <span className="text-sm text-warning">
-                  {parsed.rejected.length === 1 ? "1 line needs" : `${parsed.rejected.length} lines need`} a #tag
-                </span>
-              ) : null}
-              {parsed.truncated ? <span className="text-sm text-warning">Only the first five IDs will be searched.</span> : null}
-            </div>
-            <Button type="submit" disabled={parsed.summoners.length === 0 || busy}>
-              {busy ? "Scouting…" : "Scout team"}
-            </Button>
+          <div className="grid min-w-0 gap-1.5">
+            <textarea
+              ref={field}
+              id="multi-search-lobby"
+              aria-describedby="lobby-hint lobby-status"
+              value={lobbyText}
+              onChange={event => edit(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              rows={Math.max(3, Math.min(6, lobbyText.split("\n").length + 1))}
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              placeholder={"Kronic#NA1\nPlayer Two#NA1 joined the lobby"}
+              className="w-full resize-y rounded-control border border-border bg-surface px-3 py-2 text-base leading-6 text-fg placeholder:text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
+            />
+            <p id="lobby-hint" className="text-sm text-muted">
+              Paste join messages or separate Name#Tag IDs with commas or new lines.
+            </p>
           </div>
-          {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+          {saved.length > 0 && ready < 5 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm text-muted">Saved on device</span>
+              {saved.map(player => {
+                const id = `${player.gameName}#${player.tagLine}`;
+                return (
+                  <Button key={playerKey(player)} type="button" variant="outline" size="sm"
+                    className="max-w-full" aria-label={`Add ${id}`}
+                    onClick={() => edit([lobbyText.trimEnd(), id].filter(Boolean).join("\n"))}>
+                    <span className="truncate">+ {id}</span>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div id="lobby-status" role="status" className="flex flex-wrap gap-x-3 gap-y-1 text-sm">
+              <span className="font-semibold tabular-nums">{ready}/5 ready</span>
+              {parsed.duplicates > 0 && <span className="text-muted">{parsed.duplicates} duplicate{parsed.duplicates === 1 ? "" : "s"} skipped</span>}
+              {parsed.rejected.length > 0 && <span className="text-warning">Check {parsed.rejected.length} incomplete or invalid {parsed.rejected.length === 1 ? "ID" : "IDs"}</span>}
+              {parsed.truncated && <span className="text-warning">Only the first five distinct IDs will be searched.</span>}
+            </div>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              {lobbyText && <Button variant="ghost" type="button" onClick={() => { edit(""); field.current?.focus(); }}>Clear</Button>}
+              <Button type="submit" disabled={!ready || busy} aria-keyshortcuts="Control+Enter Meta+Enter">
+                {busy ? "Scouting…" : "Scout team"}
+              </Button>
+            </div>
+          </div>
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         </form>
       </Card>
-
-      {response ? (
-        <div className="grid gap-5" aria-live="polite">
-          <TeamInsights response={response} foundCount={foundCount} />
-          <ResultsTable results={response.results} region={region} queue={queue} staticData={staticData} />
-        </div>
-      ) : (
-        <div className="rounded-card border border-dashed border-border px-6 py-10 text-center">
-          <p className="type-section mx-auto">No players searched yet</p>
-          <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-muted">
-            Roles, win rates, and champion pools use stored Solo/Duo games across seasons.
-          </p>
-        </div>
+      {response ? <LobbyResults response={response} region={region} queue={queue} /> : (
+        <p className="text-sm text-muted">
+          Form uses each player’s last 20 available Solo/Duo games. Only stored profiles are checked.
+        </p>
       )}
     </div>
-  );
-}
-
-function TeamInsights({ response, foundCount }: { response: MultiSearchResponse; foundCount: number }) {
-  const insights = response.teamInsights;
-  return (
-    <section className="grid gap-3 lg:grid-cols-[0.75fr_1.25fr]" aria-labelledby="team-read-heading">
-      <Card className="p-5">
-        <h2 id="team-read-heading" className={`mt-2 type-section ${rankTierColorClass(insights.averageRankLabel)}`}>
-          {rankTierDisplayLabel(insights.averageRankLabel)} average rank
-        </h2>
-        <p className="mt-2 text-sm text-muted">Based on {foundCount} of {response.results.length} profiles found.</p>
-        <div className="mt-4 flex flex-wrap gap-2">
-          {insights.roleCoverage.map((role) => <Badge key={role}>{roleDisplayLabel(role)}</Badge>)}
-          {insights.roleCoverage.length === 0 ? <Badge>No known main roles</Badge> : null}
-        </div>
-      </Card>
-      <Card className="p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="mt-2 type-section">Main roles and possible autofills</h2>
-          </div>
-          {insights.missingRoles.length > 0 ? (
-            <Badge className="border-warning/35 text-warning">
-              Missing {insights.missingRoles.map(roleDisplayLabel).join(", ")}
-            </Badge>
-          ) : (
-            <Badge className="border-success/35 text-success">All roles covered</Badge>
-          )}
-        </div>
-        {insights.potentialAutofills.length > 0 ? (
-          <ul className="mt-4 grid gap-2">
-            {insights.potentialAutofills.map((risk) => (
-              <li key={`${risk.gameName}-${risk.tagLine}-${risk.note}`} className="surface-subtle rounded-control px-3 py-2.5 text-sm text-fg/78">
-                <span className="font-semibold text-fg">{risk.gameName}#{risk.tagLine}</span>: {risk.note}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-4 text-sm text-muted">No overlapping main roles in the profiles found.</p>
-        )}
-      </Card>
-    </section>
-  );
-}
-
-function ResultsTable({
-  results,
-  region,
-  staticData,
-  queue
-}: {
-  results: MultiSearchResult[];
-  queue?: string;
-  region: string;
-  staticData: ChampionStatic | null;
-}) {
-  return (
-    <Card className="overflow-hidden p-0">
-      <div className="border-b border-border/50 px-5 py-4">
-        <h2 className="mt-1 type-section">Lobby players</h2>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[920px] text-left text-sm">
-          <thead className="type-overline text-muted">
-            <tr className="border-b border-border/40 bg-surface-2/45">
-              <th className="px-5 py-3">Player</th>
-              <th className="px-4 py-3">Solo rank</th>
-              <th className="px-4 py-3">Main role</th>
-              <th className="px-4 py-3">Stored Solo/Duo games</th>
-              <th className="px-4 py-3">Top champions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {results.map((result) => (
-              <PlayerRow
-                key={`${result.gameName}-${result.tagLine}`}
-                result={result}
-                region={region}
-                queue={queue}
-                staticData={staticData}
-              />
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Card>
-  );
-}
-
-function PlayerRow({ result, region, staticData, queue }: { queue?: string; result: MultiSearchResult; region: string; staticData: ChampionStatic | null }) {
-  const links = scoutingLinks({ region, gameName: result.gameName, tagLine: result.tagLine, queue });
-  const href = links.profile;
-  return (
-    <tr className="border-b border-border/30 align-middle last:border-b-0">
-      <td className="px-5 py-4">
-        <Link href={href} className="group flex items-center gap-3 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35">
-          {staticData && result.profileIconId != null ? (
-            <Image src={profileIconUrl(staticData.version, result.profileIconId)} alt="" width={40} height={40} className="h-10 w-10 rounded-control border border-border/55" />
-          ) : (
-            <span className="inline-flex h-10 w-10 items-center justify-center rounded-control border border-border/55 bg-surface-2 text-muted">?</span>
-          )}
-          <span>
-            <span className="block font-semibold text-fg group-hover:text-primary">{result.gameName}#{result.tagLine}</span>
-            <span className="type-caption text-muted">{result.found ? `Level ${result.summonerLevel ?? "?"}` : "Profile not found"}</span>
-          </span>
-        </Link>
-        <Link href={links.live} className="mt-2 inline-flex min-h-11 items-center text-xs font-semibold text-primary">Check live game</Link>
-      </td>
-      <td className={`px-4 py-4 font-medium ${rankTierColorClass(result.soloRank?.tier)}`}>
-        {rankLabel(result.soloRank)}
-      </td>
-      <td className="px-4 py-4">{roleDisplayLabel(result.primaryRole)}</td>
-      <td className="px-4 py-4">
-        {result.overviewStats ? (
-          <div className="grid gap-1">
-            <span className={winRateColorClass(result.overviewStats.winRate / 100)}>
-              {formatPercent(result.overviewStats.winRate, { input: "percent" })} WR
-            </span>
-            <span className={`type-caption ${kdaColorClass(result.overviewStats.kdaRatio)}`}>
-              {result.overviewStats.kdaRatio.toFixed(2)} KDA, {result.overviewStats.totalMatches} games
-            </span>
-          </div>
-        ) : <span className="text-muted">No Solo/Duo games on file</span>}
-      </td>
-      <td className="px-4 py-4">
-        {(result.topChampions?.length ?? 0) > 0 ? (
-          <div className="flex items-center gap-2">
-            {result.topChampions!.slice(0, 3).map((champion) => {
-              const identity = staticData?.champions[String(champion.championId)];
-              return (
-                <span key={champion.championId} className="group/champion relative" title={`${championDisplayName(identity)}: ${champion.games} games, ${formatPercent(champion.winRate, { input: "percent" })} WR`}>
-                  {identity && staticData ? (
-                    <Image src={championIconUrl(staticData.version, identity.id)} alt={identity.name} width={34} height={34} className="h-[34px] w-[34px] rounded-md border border-border/55" />
-                  ) : (
-                    <span className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border border-border/55 bg-surface-2 text-xs text-muted">?</span>
-                  )}
-                </span>
-              );
-            })}
-          </div>
-        ) : <span className="text-muted">No recent champions on file</span>}
-      </td>
-    </tr>
   );
 }

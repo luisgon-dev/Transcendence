@@ -14276,6 +14276,7 @@
           "avgKills",
           "kdaRatio",
           "losses",
+          "recentWins",
           "totalMatches",
           "winRate",
           "wins"
@@ -14313,6 +14314,17 @@
           "kdaRatio": {
             "type": "number",
             "format": "double"
+          },
+          "lastMatchDate": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "recentWins": {
+            "type": "array",
+            "items": {
+              "type": "boolean"
+            }
           }
         },
         "additionalProperties": false
@@ -14322,6 +14334,7 @@
           "division",
           "leaguePoints",
           "losses",
+          "observedAtUtc",
           "tier",
           "wins"
         ],
@@ -14344,6 +14357,10 @@
           "losses": {
             "type": "integer",
             "format": "int32"
+          },
+          "observedAtUtc": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "additionalProperties": false
@@ -14437,6 +14454,7 @@
         "required": [
           "found",
           "gameName",
+          "statsUnavailable",
           "tagLine"
         ],
         "type": "object",
@@ -14506,6 +14524,9 @@
           "primaryRole": {
             "type": "string",
             "nullable": true
+          },
+          "statsUnavailable": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -14516,6 +14537,7 @@
           "averageRankScore",
           "missingRoles",
           "potentialAutofills",
+          "rankedPlayers",
           "roleCoverage"
         ],
         "type": "object",
@@ -14544,6 +14566,10 @@
             "items": {
               "$ref": "#/components/schemas/MultiSearchAutofillRisk"
             }
+          },
+          "rankedPlayers": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false

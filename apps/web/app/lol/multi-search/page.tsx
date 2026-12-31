@@ -6,7 +6,7 @@ import { socialImageUrl } from "@/lib/seo";
 
 const title = "Champ Select Lobby Search";
 const description = "Compare ranks, roles, recent form, and champion pools for up to five Riot IDs.";
-const image = socialImageUrl(title, "Lobby search", "Ranks, main roles, champion pools, and possible autofills");
+const image = socialImageUrl(title, "Lobby search", "Ranks, recent roles, champion pools and form");
 
 export const metadata: Metadata = {
   title,
@@ -24,5 +24,5 @@ export const metadata: Metadata = {
 
 export default async function MultiSearchPage({ searchParams }: { searchParams: Promise<{ region?: string; riotId?: string; queue?: string }> }) {
   const params = await searchParams;
-  return <MultiSearchClient initialRegion={normalizeLolRegionSlug(params.region)} initialRiotId={params.riotId?.slice(0, 512)} queue={params.queue?.slice(0, 64)} />;
+  return <MultiSearchClient key={JSON.stringify([params.region, params.riotId?.slice(0, 512)])} initialRegion={normalizeLolRegionSlug(params.region)} initialRiotId={params.riotId?.slice(0, 512)} queue={params.queue?.slice(0, 64)} />;
 }

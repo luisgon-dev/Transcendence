@@ -24,6 +24,13 @@ public static class MatchParticipantQueries
             (mp.Match.QueueId == 0 &&
              mp.Match.QueueType == QueueCatalog.RankedSoloDuoQueueId.ToString()));
 
+    /// <summary>SQL equivalent of RankedMatchCountClassifier for retained participant rows.</summary>
+    public static IQueryable<MatchParticipant> FromCompletedRankedSoloGames(
+        this IQueryable<MatchParticipant> participants) =>
+        participants.InRankedSoloQueue().FromSuccessfulMatches()
+            .Where(p => p.Match.EndOfGameResult != null && p.Match.EndOfGameResult.ToUpper() == "GAMECOMPLETE" &&
+                        p.GameEndedInEarlySurrender != true);
+
     public static IQueryable<MatchParticipant> InAnalyticsQueue(
         this IQueryable<MatchParticipant> participants,
         string queueFamily) => queueFamily switch

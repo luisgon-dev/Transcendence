@@ -1,3 +1,5 @@
+using Transcendence.Data;
+
 namespace Transcendence.Service.Core.Services.Analysis.Models;
 
 public record MatchHistoryQueueFacet(int QueueId, string QueueType, string QueueFamily);
@@ -64,7 +66,10 @@ public record SummonerSeasonProfileStats(
     string QueueScope,
     SummonerOverviewStats Overview,
     IReadOnlyList<ChampionStat> Champions,
-    SummonerFullHistoryProfileStatus? FullHistory);
+    SummonerFullHistoryProfileStatus? FullHistory)
+{
+    public RankedSeasonWindow? Window { get; init; }
+}
 
 public record SummonerFullHistoryProfileStatus(
     string Status,

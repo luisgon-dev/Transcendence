@@ -45,6 +45,95 @@ public class SummonerStatsServiceTests
     }
 
     [Fact]
+    public async Task ActiveSeason_UnifiesCompactedAndRetainedGamesWithoutRevivingExcludedFacts()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var summoner = harness.CreateSummoner();
+        var start = DateTime.UtcNow.Date.AddDays(-2);
+        var startMs = new DateTimeOffset(start).ToUnixTimeMilliseconds();
+        const string queue = QueueCatalog.QueueFamilyRankedSoloDuo;
+        harness.Db.RankedSeasons.Add(new RankedSeason
+        {
+            SeasonKey = "current", DisplayName = "Current", StartUtc = start, EndUtc = start.AddDays(5), IsActive = true
+        });
+        MatchParticipant Add(long offset, int queueId = 420) =>
+            harness.AddParticipant(summoner, queueId, queue, "420", startMs + offset, 600, 5, 0, 5);
+
+        var overlap = Add(0);
+        var excluded = Add(1);
+        var imported = Add(2, 0);
+        imported.Match.EndOfGameResult = "gamecomplete";
+        Add(3).GameEndedInEarlySurrender = true;
+        Add(4).Match.Status = FetchStatus.TemporaryFailure;
+        Add(5).Match.EndOfGameResult = "Abort";
+        Add(6).Match.EndOfGameResult = null;
+        Add(7, 440);
+        Add(-1);
+        Add(5 * 86_400_000L);
+        harness.Db.SummonerMatchFacts.AddRange(
+            new SummonerMatchFact
+            {
+                SummonerId = summoner.Id, SeasonKey = "current", QueueId = 420, MatchId = overlap.Match.MatchId,
+                MatchDate = startMs, CountsTowardRankedTotal = true, ChampionId = 266, Win = false,
+                Kills = 2, Assists = 8, Deaths = 1, DurationSeconds = 1800, TotalMinionsKilled = 128
+            },
+            new SummonerMatchFact
+            {
+                SummonerId = summoner.Id, SeasonKey = "current", QueueId = 420, MatchId = excluded.Match.MatchId,
+                MatchDate = startMs + 1, CountsTowardRankedTotal = false
+            },
+            new SummonerMatchFact
+            {
+                SummonerId = summoner.Id, SeasonKey = "current", QueueId = 420, MatchId = "NA1_archived",
+                MatchDate = startMs + 1, CountsTowardRankedTotal = true, ChampionId = 222, Win = true,
+                Kills = 1, Assists = 2, Deaths = 0, DurationSeconds = 1200, TotalMinionsKilled = 100
+            });
+        harness.Db.SummonerSeasonOverviewStats.Add(new SummonerSeasonOverviewStat
+        {
+            SummonerId = summoner.Id, SeasonKey = "current", QueueScope = queue, TotalMatches = 2
+        });
+        await harness.Db.SaveChangesAsync();
+
+        var profile = await harness.Service.GetActiveSeasonProfileStatsAsync(summoner.Id, 1, 2, CancellationToken.None);
+
+        profile.Overview.TotalMatches.Should().Be(3);
+        profile.Overview.Wins.Should().Be(2);
+        profile.Overview.Losses.Should().Be(1);
+        profile.Overview.WinRate.Should().BeApproximately(66.6667, 0.001);
+        profile.Overview.KdaRatio.Should().Be(23);
+        profile.Overview.AvgCsPerMin.Should().Be(7);
+        profile.Overview.RecentPerformance.Select(x => x.MatchId).Should().Equal(imported.Match.MatchId, "NA1_archived");
+        var champion = profile.Champions.Should().ContainSingle().Subject;
+        champion.ChampionId.Should().Be(266);
+        champion.Games.Should().Be(2);
+        champion.Wins.Should().Be(1);
+        champion.KdaRatio.Should().Be(20);
+        champion.AvgCsPerMin.Should().Be(8);
+    }
+
+    [Fact]
+    public async Task RetainedStats_UseCompletedGamesAndTotalDeathsAcrossAllViews()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var summoner = harness.CreateSummoner();
+        MatchParticipant Add(long date) => harness.AddParticipant(
+            summoner, 420, QueueCatalog.QueueFamilyRankedSoloDuo, "420", date, 1200, 6, 0, 4);
+        Add(1);
+        Add(2);
+        Add(3).GameEndedInEarlySurrender = true;
+        Add(4).Match.Status = FetchStatus.TemporaryFailure;
+        await harness.Db.SaveChangesAsync();
+
+        var overview = await harness.Service.GetSummonerOverviewAsync(summoner.Id, 20, CancellationToken.None);
+        var champions = await harness.Service.GetChampionStatsAsync(summoner.Id, 5, CancellationToken.None);
+        var roles = await harness.Service.GetRoleBreakdownAsync(summoner.Id, CancellationToken.None);
+        overview.TotalMatches.Should().Be(2);
+        overview.KdaRatio.Should().Be(20);
+        champions.Should().ContainSingle().Which.KdaRatio.Should().Be(20);
+        roles.Should().ContainSingle().Which.Games.Should().Be(2);
+    }
+
+    [Fact]
     public async Task GetSummonerOverviewAsync_FiltersToRankedSoloQueue()
     {
         await using var harness = await SummonerStatsHarness.CreateAsync();
@@ -811,6 +900,7 @@ public class SummonerStatsServiceTests
                 QueueId = queueId,
                 QueueFamily = queueFamily,
                 QueueType = queueType,
+                EndOfGameResult = "GameComplete",
                 Status = FetchStatus.Success
             };
 

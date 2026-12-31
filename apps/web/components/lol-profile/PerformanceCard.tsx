@@ -8,7 +8,6 @@ import { deriveRecentForm, type RecentFormTone } from "@/lib/matchPerformance";
 import { LANE_ROLES, roleDisplayLabel } from "@/lib/roles";
 
 import {
-  matchKdaRatio,
   normalizeRoleKey,
   type ChampionStatic,
   type MatchSummary,
@@ -21,7 +20,7 @@ type RoleRow = {
   role: string;
   games: number;
   winRate: number;
-  avgKda: number;
+  kda: number;
   topChampion: string | null;
 };
 
@@ -108,14 +107,15 @@ export function PerformanceCard({
 
   const buckets = new Map<
     string,
-    { games: number; wins: number; kdaSum: number; champCounts: Map<number, number> }
+    { games: number; wins: number; takedowns: number; deaths: number; champCounts: Map<number, number> }
   >();
   for (const match of matches) {
     const role = normalizeRoleKey(match.teamPosition);
-    const bucket = buckets.get(role) ?? { games: 0, wins: 0, kdaSum: 0, champCounts: new Map() };
+    const bucket = buckets.get(role) ?? { games: 0, wins: 0, takedowns: 0, deaths: 0, champCounts: new Map() };
     bucket.games += 1;
     if (match.win) bucket.wins += 1;
-    bucket.kdaSum += matchKdaRatio(match);
+    bucket.takedowns += match.kills + match.assists;
+    bucket.deaths += match.deaths;
     bucket.champCounts.set(match.championId, (bucket.champCounts.get(match.championId) ?? 0) + 1);
     buckets.set(role, bucket);
   }
@@ -139,7 +139,7 @@ export function PerformanceCard({
         role,
         games: bucket.games,
         winRate: bucket.wins / bucket.games,
-        avgKda: bucket.kdaSum / bucket.games,
+        kda: bucket.takedowns / Math.max(1, bucket.deaths),
         topChampion: resolveChampionName(topChampionId)
       };
     })
@@ -239,7 +239,7 @@ export function PerformanceCard({
                   <span className="min-w-0 truncate">
                     {formatGames(row.games)} {plural(row.games, "game")}{row.topChampion ? ` · ${row.topChampion}` : ""}
                   </span>
-                  <span className="shrink-0 tabular-nums">{row.avgKda.toFixed(2)} KDA</span>
+                  <span className="shrink-0 tabular-nums">{row.kda.toFixed(2)} KDA</span>
                 </div>
               </div>
             ))}

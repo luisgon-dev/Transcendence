@@ -2,9 +2,11 @@ using FluentAssertions;
 using Moq;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
+using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Analysis.Interfaces;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Analysis.Models;
 using Transcendence.Service.Core.Services.Summoners.Implementations;
 
@@ -12,6 +14,27 @@ namespace Transcendence.Service.Core.Tests;
 
 public class SummonerProfileServiceTests
 {
+    [Theory]
+    [InlineData("current", 0, 10, "MATCHED_RIOT_TOTAL", 0)]
+    [InlineData("current", 1, 8, "COUNT_MISMATCH", -2)]
+    [InlineData("current", -1, 10, "NO_RIOT_RANK_TOTAL", null)]
+    [InlineData("current", 15, 10, "NO_RIOT_RANK_TOTAL", null)]
+    [InlineData("previous", 1, 10, "NO_RIOT_RANK_TOTAL", null)]
+    public void Coverage_RequiresRankFromTheSameActiveWindow(
+        string key, int offset, int games, string status, int? delta)
+    {
+        var start = DateTime.UtcNow.Date;
+        var season = new RankedSeasonWindow("current", "Current", start, start.AddDays(15));
+        var rank = new Rank { Wins = 6, Losses = 4, UpdatedAt = start.AddDays(offset) };
+
+        var result = RankedCoverageComparison.Compare(games, rank, season, key);
+
+        result.Status.Should().Be(status);
+        result.Delta.Should().Be(delta);
+        result.Total.Should().Be(delta.HasValue ? 10 : null);
+        RankedCoverageComparison.Compare(games, null, season, key).Total.Should().BeNull();
+    }
+
     [Fact]
     public async Task GetProfileByRiotIdAsync_ReadsOnlyTheLatestMatchDate_NotAHistoryPage()
     {

@@ -58,6 +58,29 @@ public class ChampionMatchupStatsEquivalenceTests
     }
 
     [Fact]
+    public async Task Matchups_TimelineTotalsUseOnlyTheOpponentsInTheReturnedSample()
+    {
+        await using var ctx = await SeededAsync();
+        SeedLanePair(ctx.Db, "rare", 100, "EMERALD", "MIDDLE", win: true, opponent: 500,
+            (cg: 10000, cx: 7100, og: 500, ox: 400, at: T0.AddHours(3)));
+        await ctx.Db.SaveChangesAsync();
+        await Refresher(ctx.Db).RefreshMatchupsAsync(Patch, CancellationToken.None);
+        var service = Service(ctx.Db);
+        var raw = await service.ComputeMatchupsAsync(100, "MIDDLE", null, null, Patch, default);
+        var stored = await service.ComputeMatchupsFromStatsAsync(100, "MIDDLE", null, null, Patch, default);
+
+        foreach (var result in new[] { raw, stored })
+        {
+            result.AllMatchups.Select(x => x.OpponentChampionId).Should().BeEquivalentTo([200, 300, 400]);
+            result.AllMatchups.Single(x => x.OpponentChampionId == 200).TimelineGames.Should().Be(3);
+            result.TimelineSampleSize.Should().Be(8);
+            result.TimelineSampleSize.Should().Be(result.AllMatchups.Sum(row => row.TimelineGames ?? 0));
+            result.TimelineCoverageRatio.Should().Be(0.8);
+            result.TimelineDataFreshnessUtc.Should().Be(T0.AddMinutes(10));
+        }
+    }
+
+    [Fact]
     public async Task Matchups_SingleChampionTimeout_RetriesOnceWithALongerBudget()
     {
         var timeouts = new TimeoutFirstMatchupAggregation();

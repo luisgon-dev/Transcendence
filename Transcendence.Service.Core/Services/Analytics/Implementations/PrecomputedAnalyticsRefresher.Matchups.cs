@@ -562,7 +562,7 @@ public partial class PrecomputedAnalyticsRefresher
                     HasTimeline = hasTimeline,
                     GoldDiffAt15 = hasTimeline ? championTimeline!.Gold - opponentTimeline!.Gold : 0,
                     XpDiffAt15 = hasTimeline ? championTimeline!.Xp - opponentTimeline!.Xp : 0,
-                    TimelineDerivedAtUtc = hasChampionTimeline ? championTimeline!.DerivedAtUtc : null,
+                    TimelineDerivedAtUtc = hasTimeline ? championTimeline!.DerivedAtUtc : null,
                     CreatedAtUtc = now,
                     UpdatedAtUtc = now
                 });

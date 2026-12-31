@@ -26,7 +26,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     private const string ProBuildsCacheKeyPrefix = "analytics:probuilds:v2:";
     private const string ProPlayrateCacheKeyPrefix = "analytics:proplayrate:";
     private const string ProRosterCacheKeyPrefix = "analytics:proroster:";
-    private const string MatchupsCacheKeyPrefix = "analytics:matchups:";
+    private const string MatchupsCacheKeyPrefix = "analytics:matchups:v2:";
     private const string AnalyticsCacheTag = "analytics";
     private const string PublishedCacheKeyPrefix = "analytics:published:";
 

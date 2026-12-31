@@ -31,6 +31,11 @@ public record MatchupEntryDto
     public double WinRate { get; init; }
 
     /// <summary>
+    /// Games with 15-minute snapshots for both opponents. Older stored results may lack this count.
+    /// </summary>
+    public int? TimelineGames { get; init; }
+
+    /// <summary>
     /// Average gold difference at 15 minutes from timeline frame-derived snapshots.
     /// </summary>
     public double? AvgGoldDiffAt15 { get; init; }

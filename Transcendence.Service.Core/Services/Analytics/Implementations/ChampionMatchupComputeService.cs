@@ -141,7 +141,7 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
                         .Select(x => (double?)(x.championTimeline!.Xp - x.opponentTimeline!.Xp))
                         .Average(),
                     LatestTimelineAtUtc = g
-                        .Where(x => x.championTimeline != null)
+                        .Where(x => x.championTimeline != null && x.opponentTimeline != null)
                         .Select(x => (DateTime?)x.championTimeline!.DerivedAtUtc)
                         .Max()
                 })
@@ -191,15 +191,6 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
         string queueFamily = QueueCatalog.QueueFamilyRankedSoloDuo)
     {
         var totalMatchupGames = matchupData.Sum(m => m.Games);
-        var totalTimelineGames = matchupData.Sum(m => m.TimelineGames);
-        var timelineCoverage = totalMatchupGames > 0
-            ? (double)totalTimelineGames / totalMatchupGames
-            : (double?)null;
-        var timelineFreshness = matchupData
-            .Where(x => x.LatestTimelineAtUtc.HasValue)
-            .Select(x => x.LatestTimelineAtUtc)
-            .Max();
-
         var effectiveMatchupSampleSize = AnalyticsScopeMath.ResolveEffectiveSampleSize(MinMatchupSampleSize, totalMatchupGames, floor: 2);
 
         static MatchupEntryDto ToEntry(MatchupAggregate m) => new()
@@ -209,22 +200,24 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
             Wins = m.Wins,
             Losses = m.Losses,
             WinRate = m.Games > 0 ? (double)m.Wins / m.Games : 0.0,
+            TimelineGames = m.TimelineGames,
             AvgGoldDiffAt15 = m.AvgGoldDiffAt15,
             AvgXpDiffAt15 = m.AvgXpDiffAt15
         };
 
-        var matchups = matchupData
-            .Where(m => m.Games >= effectiveMatchupSampleSize)
-            .Select(ToEntry)
-            .ToList();
+        var included = matchupData.Where(m => m.Games >= effectiveMatchupSampleSize).ToList();
+        if (included.Count == 0)
+            included = matchupData.Where(m => m.Games > 0).ToList();
 
-        if (matchups.Count == 0)
-        {
-            matchups = matchupData
-                .Where(m => m.Games >= 1)
-                .Select(ToEntry)
-                .ToList();
-        }
+        // Keep coverage on the same opponents as AllMatchups and the response sample.
+        var includedGames = included.Sum(m => m.Games);
+        var totalTimelineGames = included.Sum(m => m.TimelineGames);
+        var timelineCoverage = includedGames > 0 ? (double)totalTimelineGames / includedGames : (double?)null;
+        var timelineFreshness = included
+            .Where(m => m.TimelineGames > 0)
+            .Select(m => m.LatestTimelineAtUtc)
+            .Max();
+        var matchups = included.Select(ToEntry).ToList();
 
         var allMatchups = matchups
             .OrderByDescending(m => m.Games)

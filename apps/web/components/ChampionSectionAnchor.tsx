@@ -9,9 +9,12 @@ export function ChampionSectionAnchor() {
     const target = window.location.hash.slice(1);
     if (!["builds", "matchups", "synergies"].includes(target)) return;
     const frame = requestAnimationFrame(() => {
-      if (window.location.hash === `#${target}` && window.scrollY === 0) {
-        document.getElementById(target)?.scrollIntoView({ block: "start" });
-      }
+      const section = document.getElementById(target);
+      if (!section || window.location.hash !== `#${target}` || document.activeElement !== document.body) return;
+      // An earlier native jump can leave a nonzero scroll position when a
+      // recommendation inserts content above the target. Check the target itself.
+      const top = section.getBoundingClientRect().top;
+      if (top < 64 || top > window.innerHeight / 3) section.scrollIntoView({ block: "start" });
     });
     return () => cancelAnimationFrame(frame);
   }, []);

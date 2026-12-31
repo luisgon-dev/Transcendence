@@ -13,11 +13,12 @@ function share(count: number, total: number) {
   return count > 0 && count / total < 0.001 ? "<0.1%" : formatPercent(count / total, { input: "ratio" });
 }
 
-export function TierListCoverage({ sample, rankSamples, scope, primaryLanes }: {
+export function TierListCoverage({ sample, rankSamples, scope, primaryLanes, directory = false }: {
   sample: NormalizedAnalyticsSample;
   rankSamples: TierListBoardResponse["rankSamples"];
   scope: string;
   primaryLanes: boolean;
+  directory?: boolean;
 }) {
   const total = sample.sampleSize;
   const ranks = rankSamples && total > 0 && rankSamples.reduce((sum, row) => sum + row.picks, 0) === total
@@ -49,7 +50,7 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes }: {
               return (
                 <li key={rankTier} className="grid grid-cols-[7rem_1fr_4rem_3.5rem] items-center gap-1 tabular-nums sm:gap-3">
                   {RANK_TIER_FILTERS.some(value => value === rankTier) ? (
-                    <Link href={`/lol/tierlist?${query}`} prefetch={false}
+                    <Link href={`${directory ? "/lol/champions" : "/lol/tierlist"}?${query}`} prefetch={false}
                       className="flex min-h-10 items-center underline decoration-muted/50 underline-offset-4 hover:text-primary">
                       {rankName(rankTier)}
                     </Link>
@@ -66,12 +67,12 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes }: {
         ) : null}
         <div className="max-w-prose space-y-2 leading-relaxed">
           {showMix ? (
-            <p>These shares describe the picks we tracked. Ranks with more picks have more influence on the results. {ranks.some(row => row.rankTier !== "UNRANKED") ? "Select a rank to see its tier list." : ""}</p>
+            <p>These shares describe the picks we tracked. Ranks with more picks have more influence on the results. {ranks.some(row => row.rankTier !== "UNRANKED") ? "Select a rank to see its picks." : ""}</p>
           ) : null}
           <p>Each pick counts one player’s game on a champion. The total includes hidden picks.
             {primaryLanes ? " The all-lanes view counts only each champion’s most played lane." : ""}
             {" "}{soloRank ? "Ranks come from each player’s latest Solo/Duo record." : "Ranks use the latest observation for each player."}
-            {" "}The summary win rate weights the visible picks by games played.
+            {!directory && " The summary win rate weights the visible picks by games played."}
           </p>
         </div>
       </div>

@@ -1,130 +1,112 @@
-import { AnalyticsPatchFilter } from "@/components/AnalyticsPatchFilter";
 import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
-import { AnalyticsSampleBanner } from "@/components/AnalyticsSampleBanner";
-import { BackendErrorCard } from "@/components/BackendErrorCard";
+import { ChampionsGridClient, type ChampionGridEntry } from "@/components/ChampionsGridClient";
+import { TierListCoverage } from "@/components/TierListCoverage";
+import { TierListFilterBar } from "@/components/TierListFilterBar";
+import { Badge } from "@/components/ui/Badge";
 import { Toolbar } from "@/components/ui/Toolbar";
-import {
-  ChampionsGridClient,
-  type ChampionGridEntry
-} from "@/components/ChampionsGridClient";
+import { UpdatedAgo } from "@/components/UpdatedAgo";
+import { analyticsQueueOption, analyticsRank, normalizeAnalyticsQueue } from "@/lib/analyticsQueues";
+import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
+import { GLOBAL_ANALYTICS_REGION } from "@/lib/analyticsRegionShared";
+import { normalizeAnalyticsSample } from "@/lib/analyticsSample";
 import { fetchBackendJson } from "@/lib/backendCall";
-import { type AnalyticsSampleLike } from "@/lib/analyticsSample";
-import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
+import { getBackendBaseUrl } from "@/lib/env";
 import { fetchPublishedAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
-import { normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
-import { DEFAULT_TIERLIST_RANK_TIER } from "@/lib/ranks";
-import { fetchChampionMap } from "@/lib/staticData";
-import {
-  tierListBoardRows,
-  type TierListBoardResponse,
-  type UITierGrade
-} from "@/lib/tierlist";
+import { latestPublishedPatchHref, normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
+import { rankTierDisplayLabel } from "@/lib/ranks";
+import { LANE_ROLES, roleDisplayLabel } from "@/lib/roles";
+import { fetchChampionDirectory } from "@/lib/staticData";
+import { tierListBoardRows, type TierListBoardResponse } from "@/lib/tierlist";
 
-export default async function ChampionsPage({
-  searchParams
-}: {
-  searchParams?: Promise<{ patch?: string }>;
-}) {
-  const resolvedSearchParams = searchParams ? await searchParams : {};
-  const verbosity = getErrorVerbosity();
-  const tierListQuery = new URLSearchParams({
-    rankTier: DEFAULT_TIERLIST_RANK_TIER,
-    includeLowSample: "true",
-    includeOffMeta: "true"
+type Filters = { patch?: string; rankTier?: string; region?: string; role?: string; queue?: string };
+
+export default async function ChampionsPage({ searchParams }: { searchParams?: Promise<Filters> }) {
+  const filters = searchParams ? await searchParams : {};
+  const queue = normalizeAnalyticsQueue(filters.queue);
+  const option = analyticsQueueOption(queue);
+  const role = option.hasRoles ? LANE_ROLES.find(lane => lane === filters.role?.toUpperCase()) : undefined;
+  const patch = normalizeAnalyticsPatch(filters.patch);
+  const rank = analyticsRank(queue, filters.rankTier);
+  const { activeRegion: region, activeRegionLabel, options: regions } = await resolveAnalyticsRegion(filters.region);
+  const shared = {
+    ...(queue !== "solo" ? { queue } : {}),
+    ...(patch ? { patch } : {}),
+    ...(region !== GLOBAL_ANALYTICS_REGION ? { region } : {})
+  };
+  const scope = new URLSearchParams({
+    ...shared, rankTier: rank ?? "all", ...(role ? { role } : {})
   });
-  const selectedPatch = normalizeAnalyticsPatch(resolvedSearchParams.patch);
-  if (selectedPatch) tierListQuery.set("patch", selectedPatch);
-  const [{ version, champions }, tierListRes, patchOptions] = await Promise.all([
-    fetchChampionMap(),
+  const request = new URLSearchParams(scope);
+  request.set("includeLowSample", "true");
+  request.set("includeOffMeta", "true");
+  const [{ version, champions }, response, patches] = await Promise.all([
+    fetchChampionDirectory(),
     fetchBackendJson<TierListBoardResponse>(
-      `${getBackendBaseUrl()}/api/lol/analytics/tierlist?${tierListQuery.toString()}`,
-      { cache: "no-store" }
+      `${getBackendBaseUrl()}/api/lol/analytics/tierlist?${request}`, { cache: "no-store" }
     ),
-    fetchPublishedAnalyticsPatches()
+    fetchPublishedAnalyticsPatches(queue, rank)
   ]);
 
-  if (!tierListRes.ok) {
-    return (
-      <BackendErrorCard
-        title="Champions"
-        message={
-          tierListRes.errorKind === "timeout"
-            ? "This page is taking too long to load."
-            : tierListRes.errorKind === "unreachable"
-              ? "We couldn't load champion data right now."
-              : "Couldn't load champion stats. Check back shortly."
-        }
-        requestId={tierListRes.requestId}
-        detail={
-          verbosity === "verbose"
-            ? JSON.stringify({ status: tierListRes.status, errorKind: tierListRes.errorKind }, null, 2)
-            : null
-        }
-      />
-    );
-  }
-
-  // Build a map of championId -> best tier/role/winRate from the tier list
-  const tierMap = new Map<
-    number,
-    { tier: UITierGrade | null; role: string; winRate: number; games: number }
-  >();
-
-  if (tierListRes.body) {
-    const entries = tierListBoardRows(tierListRes.body.entries);
-    for (const entry of entries) {
-      const existing = tierMap.get(entry.championId);
-      // Keep the entry with the most games (most relevant role)
-      if (!existing || entry.games > existing.games) {
-        tierMap.set(entry.championId, {
-          // Low-sample champions are below the games floor — show their win rate but no (misleading) grade.
-          tier: entry.isLowSample ? null : entry.tier,
-          role: entry.role,
-          winRate: entry.winRate,
-          games: entry.games
-        });
-      }
-    }
-  }
-
-  const list: ChampionGridEntry[] = Object.entries(champions)
-    .map(([key, value]) => {
-      const id = Number(key);
-      const tierInfo = tierMap.get(id);
-      return {
-        championId: id,
-        ...value,
-        tier: tierInfo?.tier ?? null,
-        winRate: tierInfo?.winRate ?? null,
-        primaryRole: tierInfo?.role ?? null
-      };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const board = response.ok ? response.body : null;
+  const published = board?.patchSelection ? board.patchSelection.effectivePatch
+    : board?.patch !== "Unknown" ? board?.patch : null;
+  if (published) scope.set("patch", published);
+  const rows = new Map(tierListBoardRows(board?.entries ?? []).map(row => [row.championId, row]));
+  const sample = normalizeAnalyticsSample(board?.sample);
+  // The overview includes every champion. A lane uses observations from that lane,
+  // including secondary picks that would be absent from a primary-role filter.
+  const list: ChampionGridEntry[] = champions.map(champion => {
+    const row = rows.get(champion.championId);
+    return {
+      ...champion,
+      stats: row ? {
+        tier: row.isLowSample ? null : row.tier,
+        role: row.role,
+        winRate: row.winRate,
+        pickRate: row.pickRate,
+        games: row.games,
+        offMeta: !!row.isOffMeta,
+        rank: row.rank
+      } : null
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name, "en"));
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-3">
       <Toolbar
-        eyebrow="Champions"
         title="Champions"
         meta={
-          <span>{tierListRes.body?.patchSelection?.effectivePatch
-            ? `Builds, win rates, and matchups for patch ${tierListRes.body.patchSelection.effectivePatch}`
-            : "Builds, win rates, and matchups"}</span>
+          <>
+            {published && <Badge className="border-primary/40 bg-primary/10 text-primary">Patch {published}</Badge>}
+            <span>{option.label}</span>
+            <span aria-hidden="true">·</span>
+            <span>{activeRegionLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span>{rankTierDisplayLabel(rank ?? "all")}{!option.hasRoles && rank ? " (Solo/Duo)" : ""}</span>
+            {role && <><span aria-hidden="true">·</span><span>{roleDisplayLabel(role)}</span></>}
+            {board?.computedAtUtc && <><span aria-hidden="true">·</span><UpdatedAgo timestamp={board.computedAtUtc} /></>}
+          </>
         }
         filters={
-          <AnalyticsPatchFilter patches={patchOptions} activePatch={selectedPatch} preserveSearchParams={false} />
+          <TierListFilterBar className="w-full" baseHref="/lol/champions" activeRole={role ?? "ALL"} activeQueue={queue}
+            activeRank={rank ?? "all"} activeRegion={region} regionOptions={regions} activePatch={patch}
+            patchOptions={patches} showRoles={option.hasRoles} extraParams={shared} />
         }
       />
-      <AnalyticsPatchNotice
-        selection={tierListRes.body?.patchSelection}
-        latestHref={selectedPatch ? "/lol/champions" : undefined}
-      />
-      {!tierListRes.body?.patchSelection || tierListRes.body.patchSelection.state === "Ready" ? (
-        <AnalyticsSampleBanner
-          sample={(tierListRes.body as { sample?: unknown } | null)?.sample as AnalyticsSampleLike}
-        />
+      <AnalyticsPatchNotice selection={board?.patchSelection} queueLabel={option.label}
+        soloHref={queue === "solo" ? undefined : "/lol/champions"}
+        latestHref={patch ? latestPublishedPatchHref("/lol/champions", filters) : undefined} />
+      {!response.ok ? (
+        <p role="status" className="text-sm text-muted">Stats are temporarily unavailable. You can still browse all champions.</p>
+      ) : rows.size === 0 && (!board?.patchSelection || board.patchSelection.state === "Ready") ? (
+        <p role="status" className="text-sm text-muted">No recorded picks for these filters. Showing the full roster without grades.</p>
       ) : null}
-      <ChampionsGridClient champions={list} version={version} activePatch={selectedPatch} />
+      {sample && rows.size > 0 && (
+        <TierListCoverage scope={scope.toString()} sample={sample} rankSamples={board?.rankSamples}
+          primaryLanes={option.hasRoles && !role} directory />
+      )}
+      <ChampionsGridClient champions={list} version={version} scope={scope.toString()}
+        lane={role} hasStats={rows.size > 0} showRoles={option.hasRoles} />
     </div>
   );
 }

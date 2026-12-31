@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
+
+import { deviceList } from "@/lib/deviceList";
 
 import { LOL_REGION_OPTIONS } from "@/lib/lolRegions";
 import { encodeRiotIdPath, type RiotId } from "@/lib/riotid";
 
-const key = "trn:device-favorites:v1";
-const changed = "trn:device-favorites-change";
+const { read, useRaw, write } = deviceList("trn:device-favorites:v1", "trn:device-favorites-change");
 const limit = 50;
 export type DeviceFavorite = RiotId & { region: string };
 
@@ -16,26 +17,6 @@ export function playerKey(player: DeviceFavorite) {
 
 export function savedPlayerPath(player: DeviceFavorite) {
   return `/lol/summoners/${player.region}/${encodeRiotIdPath(player)}`;
-}
-
-function read() {
-  try {
-    return window.localStorage.getItem(key) ?? "[]";
-  } catch {
-    return null;
-  }
-}
-
-function subscribe(notify: () => void) {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key == null || event.key === key) notify();
-  };
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(changed, notify);
-  return () => {
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(changed, notify);
-  };
 }
 
 function validPart(value: unknown): value is string {
@@ -68,7 +49,7 @@ function parse(value: string | null) {
 }
 
 export function useDeviceFavorites() {
-  const saved = useSyncExternalStore(subscribe, read, () => "[]");
+  const saved = useRaw();
   return useMemo(() => parse(saved), [saved]);
 }
 
@@ -82,12 +63,5 @@ export function setDeviceFavorite({ region, gameName, tagLine }: DeviceFavorite,
   const others = parse(raw).filter(entry => playerKey(entry) !== playerKey(player));
   if (save && others.length >= limit) return `You have ${limit} saved players on this device. Remove one to make room.`;
   const next = save ? [player, ...others] : others;
-  try {
-    if (next.length) window.localStorage.setItem(key, JSON.stringify(next));
-    else window.localStorage.removeItem(key);
-    window.dispatchEvent(new Event(changed));
-    return null;
-  } catch {
-    return unavailable;
-  }
+  return write(next) ? null : unavailable;
 }

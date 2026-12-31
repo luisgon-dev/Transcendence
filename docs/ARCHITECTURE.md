@@ -845,6 +845,12 @@ their current browser. The device list stays separate from account favorites and
 never uploads automatically. Search opens the last three saved links without
 prefetching those profiles. Favorites can remove local entries in either session.
 
+The champion directory uses queue, lane, rank, region and patch filters from the
+published tier board. A selected lane includes eligible secondary picks and
+offers rare picks separately. Class tags come from the current Data Dragon
+roster. The directory and champion header share a separate list of bookmarked
+champion IDs in local storage. The list stays on the device in either session.
+
 The web app never exposes backend tokens to browser JS:
 
 - User tokens are stored as HttpOnly cookies in Next.js domain

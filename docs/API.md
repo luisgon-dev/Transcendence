@@ -730,6 +730,11 @@ runePage, spellPair, skillPriority }`): the recommended choice at every decision
 `BuildLabEstimator.Recommend` -- the highest adjusted win rate among choices with at least 5% of the
 decision's games and no low-sample flag. `items` follows the path: the second item is the
 recommendation given the first, up to three, stopping at the first step with nothing to recommend.
+Each summary choice carries its own patch-weighted game count and an optional `isGlobalFallback`.
+A true value means this decision used all games because its regional or opponent sample was too
+small. A false value means the requested scope was used, including a global request. An absent or
+null value on an older summary means the scope is unknown. For options in `stages` use the enclosing
+stage's `isFallback` field.
 
 `GET /api/lol/analytics/champions/{championId}/profile` includes an optional `recommendation`
 (`ChampionRecommendationSummary { available, coverage, summary, unavailableReason }`) for Ranked

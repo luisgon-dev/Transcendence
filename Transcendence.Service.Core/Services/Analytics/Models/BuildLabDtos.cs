@@ -31,7 +31,7 @@ public record BuildLabOptionDto(
     double PickRate,
     double WinRate,
     // Win rate after standardizing to the decision's own gold-difference mix, so an option usually
-    // bought while ahead is not credited for the lead. Equals WinRate for pregame choices.
+    // bought while ahead is not credited for the lead. Pregame rates still receive sample-size shrinkage.
     double AdjustedWinRate,
     // AdjustedWinRate minus the decision's overall win rate.
     double Lift,
@@ -39,7 +39,9 @@ public record BuildLabOptionDto(
     double ConfidenceHigh,
     double? AverageTimingMinutes,
     // Too few games for the interval to mean much; shown, but never ranked first.
-    bool IsLowSample);
+    bool IsLowSample,
+    // Summary choices have no enclosing stage. Preserve whether this step used all games.
+    bool? IsGlobalFallback = null);
 
 public record BuildLabStageDto(
     string Family,

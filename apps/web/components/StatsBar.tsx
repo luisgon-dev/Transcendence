@@ -1,8 +1,5 @@
 import { cn } from "@/lib/cn";
 import { formatGames, formatPercent, winRateColorClass } from "@/lib/format";
-import { type UITierGrade } from "@/lib/tierlist";
-
-import { TierBadge } from "./TierBadge";
 
 type StatCell = {
   label: string;
@@ -11,22 +8,19 @@ type StatCell = {
 };
 
 export function StatsBar({
-  tier,
+  banRate,
   winRate,
   pickRate,
   games,
   className
 }: {
-  tier?: UITierGrade | null;
+  banRate?: number | null;
   winRate?: number | null;
   pickRate?: number | null;
   games?: number | null;
   className?: string;
 }) {
   const cells: (StatCell | null)[] = [
-    tier
-      ? null // rendered separately as TierBadge
-      : null,
     winRate != null
       ? {
           label: "Win Rate",
@@ -37,6 +31,9 @@ export function StatsBar({
     pickRate != null
       ? { label: "Pick Rate", value: formatPercent(pickRate, { decimals: 1 }) }
       : null,
+    banRate != null
+      ? { label: "Ban Rate", value: formatPercent(banRate, { decimals: 1 }) }
+      : null,
     games != null
       ? { label: "Matches", value: formatGames(games) }
       : null
@@ -44,32 +41,24 @@ export function StatsBar({
 
   const validCells = cells.filter(Boolean) as StatCell[];
 
+  if (validCells.length === 0) return null;
   return (
-    <div
+    <dl
       className={cn(
-        "flex flex-wrap items-center gap-3 rounded-lg border border-border/60 bg-surface/35 px-4 py-3",
+        "flex flex-wrap items-center justify-between gap-x-2 gap-y-3 border-y border-border/50 py-2.5 sm:justify-start sm:gap-x-10",
         className
       )}
     >
-      {tier ? (
-        <div className="grid gap-1 text-center">
-          <span className="type-overline text-muted">
-            Tier
-          </span>
-          <TierBadge tier={tier} size="md" />
-        </div>
-      ) : null}
-
       {validCells.map((cell) => (
-        <div key={cell.label} className="grid gap-1 text-center">
-          <span className="type-overline text-muted">
+        <div key={cell.label} className="grid gap-0.5">
+          <dt className="text-xs text-muted">
             {cell.label}
-          </span>
-          <span className={cn("text-sm font-semibold", cell.colorClass)}>
+          </dt>
+          <dd className={cn("text-base font-bold tabular-nums sm:text-xl", cell.colorClass)}>
             {cell.value}
-          </span>
+          </dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }

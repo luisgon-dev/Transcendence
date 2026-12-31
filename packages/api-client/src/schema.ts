@@ -5983,6 +5983,7 @@ export interface components {
             /** Format: double */
             averageTimingMinutes?: number | null;
             isLowSample: boolean;
+            isGlobalFallback?: boolean | null;
         };
         BuildLabResponse: {
             available: boolean;

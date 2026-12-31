@@ -16,7 +16,7 @@ import {
   ChampionRecommendation,
   type ChampionRecommendationSummary
 } from "@/components/ChampionRecommendation";
-import { FilterBar } from "@/components/FilterBar";
+import { TierListFilterBar } from "@/components/TierListFilterBar";
 import { MatchupsTable } from "@/components/MatchupsTable";
 import { RefreshAnalyticsButton } from "@/components/RefreshAnalyticsButton";
 import { ItemBuildDisplay } from "@/components/ItemBuildDisplay";
@@ -41,7 +41,7 @@ import { championDisplayName } from "@/lib/gameDisplay";
 import { fetchPublishedAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import { latestPublishedPatchHref, normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
 import { resolveDefaultedRankTier, rankTierDisplayLabel, rankTierLadderOrdinal } from "@/lib/ranks";
-import { roleDisplayLabel } from "@/lib/roles";
+import { LANE_ROLES as ROLES, roleDisplayLabel } from "@/lib/roles";
 import {
   championIconUrl,
   fetchChampionMap,
@@ -82,7 +82,6 @@ type ChampionSearchParams = {
   sort?: string;
 };
 
-const ROLES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"] as const;
 
 export async function generateMetadata({
   params,
@@ -239,9 +238,9 @@ export default async function ChampionDetailPage({
   const champName = championDisplayName(champ);
   const champSlug = champ?.id ?? "Unknown";
   return (
-    <div className="grid gap-8">
+    <div className="grid gap-4 lg:gap-6">
       {/* ── Champion Header (identity is instant; meta streams) ── */}
-      <header className="page-hero relative p-5 md:p-8">
+      <header className="page-hero relative px-3.5 py-4 sm:p-5">
         <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden opacity-30">
           <Image
             src={`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${champSlug}_0.jpg`}
@@ -261,7 +260,7 @@ export default async function ChampionDetailPage({
           />
         </div>
 
-        <div className="relative flex flex-col gap-5">
+        <div className="relative flex flex-col gap-3">
           <div className="flex items-start gap-3 sm:items-center sm:gap-4">
             <Image
               src={championIconUrl(version, champSlug)}
@@ -356,7 +355,7 @@ async function ChampionHeroMeta({
     ...(activeQueue !== "solo" ? { queue: activeQueue } : {})
   };
   const filters = (
-    <FilterBar
+    <TierListFilterBar
       roles={ROLES}
       activeRole={ready ? effectiveRole : explicitRole ?? "ALL"}
       activeRank={normalizedRankTier ?? "all"}
@@ -384,7 +383,7 @@ async function ChampionHeroMeta({
   return (
     <>
       {patchNotice}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {heroTier ? (
           <TierStoryBadge
             tier={heroTier}
@@ -407,7 +406,7 @@ async function ChampionHeroMeta({
             Unrated
           </span>
         )}
-        <p className="text-sm text-muted">
+        <p className="text-xs text-muted sm:text-sm">
           {queueOption.hasRoles ? `${roleDisplayLabel(effectiveRole)} · ` : ""}{queueOption.label} &middot; {rankTierDisplayLabel(normalizedRankTier ?? "all")} &middot; {activeRegionLabel}
           {patchSelection?.effectivePatch ? ` · Patch ${patchSelection.effectivePatch}` : null}
         </p>
@@ -418,14 +417,15 @@ async function ChampionHeroMeta({
           />
         ) : null}
       </div>
-      <div className="-mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <nav aria-label="Champion sections" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold">
+        <Link href="#builds" className="inline-flex min-h-8 items-center text-fg/85 hover:text-primary">Builds</Link>
         {queueOption.hasRoles ? (
           <>
             <Suspense fallback={null}>
               <ProfileSection sections={data.sections}>{extra => extra?.synergies ? (
               <Link
                 href="#synergies"
-                className="rounded-lg border border-border/60 bg-surface-2/50 px-2.5 py-1 font-medium text-fg/80 transition-colors hover:bg-surface-2/80"
+                className="inline-flex min-h-8 items-center text-fg/85 hover:text-primary"
               >
                 Partners
               </Link>
@@ -433,23 +433,23 @@ async function ChampionHeroMeta({
             </Suspense>
             <Link
               href="#matchups"
-              className="rounded-lg border border-border/60 bg-surface-2/50 px-2.5 py-1 font-medium text-fg/80 transition-colors hover:bg-surface-2/80"
+              className="inline-flex min-h-8 items-center text-fg/85 hover:text-primary"
             >
               Matchups
             </Link>
           </>
         ) : null}
-        <Link
+        {activeQueue === "solo" ? <Link
           href={`/lol/pro-builds/${championId}${linkQuery ? `?${linkQuery}` : ""}`}
-          className="rounded-lg border border-border/60 bg-surface-2/50 px-2.5 py-1 font-medium text-fg/80 transition-colors hover:bg-surface-2/80"
+          className="inline-flex min-h-8 items-center text-fg/85 hover:text-primary"
         >
-          Pro Solo Queue
-        </Link>
-      </div>
+          Pro builds
+        </Link> : null}
+      </nav>
 
       {/* ── Stats Bar ── */}
       <StatsBar
-        tier={heroTier}
+        banRate={heroGrade?.banRate}
         winRate={heroGrade?.winRate ?? heroEntry?.winRate}
         pickRate={heroGrade?.pickRate ?? heroEntry?.pickRate}
         games={heroGrade?.games ?? heroEntry?.games}
@@ -464,9 +464,9 @@ async function ChampionHeroMeta({
 
       {/* ── Filters ── */}
       {filters}
-      <div className="mt-3">
-        <AnalyticsSampleBanner sample={sampleNotice} />
-      </div>
+      {sampleNotice && (sampleNotice.status !== "sufficient" || sampleNotice.isProvisional) ? (
+        <AnalyticsSampleBanner sample={sampleNotice} variant="strip" />
+      ) : null}
     </>
   );
 }
@@ -488,6 +488,7 @@ async function ChampionSections({
   const data = await loadChampionData(championId, searchParams);
   const {
     activeRegion,
+    activeRegionLabel,
     activeQueue,
     queueOption,
     explicitRole,
@@ -589,13 +590,15 @@ async function ChampionSections({
               <ChampionSectionAnchor />
               {flags.championRecommendations && (extra?.recommendation || (queueOption.hasRoles && buildRows.length > 0)) ? (
                 <ChampionRecommendation
-                  recommendation={extra?.recommendation}
+                  recommendation={activeQueue === "solo" ? extra?.recommendation : null}
+                  championName={champName}
+                  showBuildLab={Boolean(buildLabHref)}
                   observedItems={builds?.coreBuildPath?.length ? builds.coreBuildPath.map(step => step.itemId) : buildRows[0]?.items}
                   sampledGames={builds?.sampledGames}
                   skillOrder={builds?.skillOrder}
                   championId={championId}
                   role={effectiveRole}
-                  patch={selectedPatch}
+                  patch={selectedPatch ?? profile.patchSelection?.effectivePatch}
                   region={activeRegion}
                   pageRankTier={normalizedRankTier ?? "ALL"}
                   itemVersion={assets.version}
@@ -671,6 +674,9 @@ async function ChampionSections({
               </Link>
             ) : null}
           </div>
+          <p className="mt-1 text-xs text-muted">
+            {rankTierDisplayLabel(normalizedRankTier ?? "ALL")} · {activeRegionLabel} · {queueOption.label}
+          </p>
           {profile.buildsComputedAtUtc ? <UpdatedAgo timestamp={profile.buildsComputedAtUtc} className="mt-1 text-xs" /> : null}
           {profile.buildsState === "Preparing" ? (
             <div role="status" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg/75">
@@ -685,7 +691,8 @@ async function ChampionSections({
             <div className="mt-4 grid gap-4">
               {builds?.sampledGames != null ? (
                 <p className="text-sm text-muted">
-                  Based on a sample of {formatGames(builds.sampledGames)} games while the full patch builds are calculated.
+                  {builds.sampledGames < (buildMinGames ?? 100) ? "Low sample · " : ""}
+                  Based on {formatGames(builds.sampledGames)} sampled games. Win rates only include matches that reached each purchase.
                 </p>
               ) : null}
               {/* Sectioned, timing-aware build path (spells, skills, starters, boots, core, situational) */}

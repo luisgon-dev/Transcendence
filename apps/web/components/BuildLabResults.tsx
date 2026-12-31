@@ -152,7 +152,8 @@ export function RecommendedBuild({
         </Button>
       </div>
       <p className="mt-1 text-xs text-muted">
-        Common choices backed by enough games at each step. Items are listed in purchase order.
+        Core items follow the previous purchases. Other choices are counted separately.
+        {pieces.some(piece => piece.option.isGlobalFallback) ? " Global choices use all games because this sample was too small." : ""}
       </p>
       <ol className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
         {pieces.map((piece) => (
@@ -170,7 +171,10 @@ export function RecommendedBuild({
                   : optionName(piece.option.actionIds, piece.section, lookups)}
               </p>
               <p className="text-[0.6875rem] tabular-nums text-muted">
-                {formatPercent(piece.option.adjustedWinRate)} · {formatPercent(piece.option.pickRate)} pick
+                {formatPercent(piece.option.adjustedWinRate)} adj. · {formatPercent(piece.option.pickRate)} pick
+              </p>
+              <p className="text-xs tabular-nums text-muted">
+                {formatCompactCount(piece.option.games)} games{piece.option.isGlobalFallback ? " · Global" : ""}
               </p>
             </div>
           </li>

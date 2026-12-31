@@ -467,8 +467,13 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   The patch lock protects a per-patch `LANE_15_V2` cursor. Its fixed scan upper bound marks
   the start of clock validation. Both the SQL and paged rollups retain game counts and accept
   lane evidence only from facts updated since that bound. Pre-cutover generations still serve
-  outcomes with no verified lane sample. Normal source pages revisit earlier timeline-bearing
-  ledgers within the existing pressure limits. Rechecking a previously counted pair stamps
+  outcomes with no verified lane sample. Between publications, while the active snapshot is
+  fresh and no generation is building, `LANE_15_FIX_V2` walks pre-cutover ledgers once in
+  descending (processed time, match ID) order. Each tick admits up to 20 pages of at most 50
+  rows, stops starting pages after 15 seconds and reacquires a maintenance slice per page.
+  Even soft pressure pauses this repair. Only timeline-bearing rows with retained sources
+  are rematerialized. A page advances after the facts commit and the new values first appear
+  in the next complete generation. Rechecking a previously counted pair stamps
   the new evidence once, including when the values match by coincidence. Archived outcomes
   remain usable even when the original frames have left the raw store. Scoped matchup results
   use v2 and the direct read cache uses v3.

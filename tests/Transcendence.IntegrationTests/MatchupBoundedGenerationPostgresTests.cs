@@ -319,6 +319,79 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
     }
 
     [Fact]
+    public async Task Cooldown_repairs_old_timeline_ledgers_in_bounded_resumable_pages_without_mutating_the_active_generation()
+    {
+        var patch = $"repair-{Guid.NewGuid():N}"[..20];
+        var captured = DateTime.UtcNow.AddDays(-1);
+        await using var db = NewDb();
+        for (var i = 0; i < 5; i++)
+        {
+            var match = AddMatch(db, patch, i, captured);
+            foreach (var id in new[] { 1, 6 })
+                db.MatchParticipantTimelineSnapshots.Add(new MatchParticipantTimelineSnapshot
+                {
+                    Match = match, MatchId = match.Id, ParticipantId = id, MinuteMark = 16,
+                    FrameTimestampMs = i == 4 && id == 6 ? 900_304 : 900_244, Gold = id == 1 ? 5000 : 4600,
+                    Xp = id == 1 ? 4900 : 4700, DerivedAtUtc = captured
+                });
+        }
+        await db.SaveChangesAsync();
+        var gate = new DeferralGate();
+        var active = await PublishAsync(patch, gate, null, new PrecomputedAnalyticsOptions());
+        var sources = db.ChampionMatchupSourceMatches.Where(row => row.Patch == patch);
+        var facts = db.ChampionMatchupFacts.Where(row => row.Patch == patch);
+        var rows = db.ChampionMatchupStats.Where(row => row.SnapshotId == active.Id);
+        // All timestamps tie. One ledger no longer has a raw match and must not stall the scan.
+        await sources.ExecuteUpdateAsync(set => set.SetProperty(row => row.ProcessedAtUtc, captured));
+        await facts.ExecuteUpdateAsync(set => set.SetProperty(row => row.UpdatedAtUtc, captured)
+            .SetProperty(row => row.GoldDiffAt15, -321).SetProperty(row => row.HasTimeline, true));
+        await rows.ExecuteUpdateAsync(set => set.SetProperty(row => row.TimelineGames, 0));
+        db.ChampionMatchupSourceMatches.Add(new ChampionMatchupSourceMatch
+        {
+            MatchId = Guid.NewGuid(), Patch = patch, TimelineSnapshotCount = 10, ProcessedAtUtc = captured
+        });
+        await db.SaveChangesAsync();
+        var cursor = db.Set<ChampionMatchupSourceScanCursor>().AsNoTracking()
+            .Where(row => row.Patch == patch && row.Scope == MatchupLaneClock.RepairScope);
+        var options = new PrecomputedAnalyticsOptions { MatchupSourceMatchBatchSize = 2, MatchupMaxSourcePagesPerRun = 1 };
+        await AdvanceAsync(patch, gate, options, new TestAnalyticsPressure(hard: false));
+        await AdvanceAsync(patch, gate, options, new TestAnalyticsPressure(hard: true));
+        (await cursor.AnyAsync()).Should().BeFalse();
+
+        await AdvanceAsync(patch, gate, options);
+        (await sources.CountAsync(row => row.ProcessedAtUtc > captured)).Should().BeInRange(1, 2);
+        var first = await cursor.SingleAsync();
+        first.LastSourceAtUtc.Should().BeCloseTo(captured, TimeSpan.FromMilliseconds(1));
+        first.LastMatchId.Should().NotBeNull();
+        gate.DenyNextRepair = true;
+        await AdvanceAsync(patch, gate, options);
+        (await cursor.SingleAsync()).LastMatchId.Should().Be(first.LastMatchId);
+        for (var i = 0; i < 3; i++) await AdvanceAsync(patch, gate, options);
+        (await cursor.SingleAsync()).LastCompletedAtUtc.Should().NotBeNull();
+        (await sources.CountAsync(row => row.ProcessedAtUtc > captured)).Should().Be(5);
+        (await facts.CountAsync()).Should().Be(10);
+        (await facts.CountAsync(row => row.HasTimeline && Math.Abs(row.GoldDiffAt15) == 400)).Should().Be(8);
+        (await facts.CountAsync(row => !row.HasTimeline)).Should().Be(2);
+        (await rows.SumAsync(row => row.TimelineGames)).Should().Be(0);
+        (await db.ChampionMatchupSnapshots.SingleAsync(row => row.Patch == patch)).Id.Should().Be(active.Id);
+
+        // Start another generation, then restore cooldown. A resumable generation
+        // must own its source cutoff, even while the previous publication is fresh.
+        await AdvanceAsync(patch, gate, new PrecomputedAnalyticsOptions
+        {
+            MatchupMinimumRefreshMinutes = 0, MatchupMaxRankBatchesPerRun = 1, MatchupRankBatchSize = 1
+        });
+        (await db.ChampionMatchupSnapshots.AnyAsync(r => r.Patch == patch && r.Status == ChampionMatchupSnapshotStatus.Building))
+            .Should().BeTrue();
+        gate.DenyNextRepair = true;
+        var next = await PublishAsync(patch, gate, active.Id, new PrecomputedAnalyticsOptions());
+        gate.DenyNextRepair.Should().BeTrue();
+        var published = db.ChampionMatchupStats.Where(row => row.SnapshotId == next.Id);
+        (await published.SumAsync(row => row.Games)).Should().Be(10);
+        (await published.SumAsync(row => row.TimelineGames)).Should().Be(8);
+    }
+
+    [Fact]
     public async Task Matchup_source_preserves_pending_rows_under_hard_pressure_and_limits_soft_pressure_writes()
     {
         var patch = $"matchup-{Guid.NewGuid():N}"[..20];
@@ -534,6 +607,7 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
 
     private sealed class DeferralGate : IStorageMaintenanceSliceGate
     {
+        public bool DenyNextRepair { get; set; }
         public bool DenyNextChampion { get; set; }
         public bool TimeoutNextChampion { get; set; }
         public int Denied { get; private set; }
@@ -542,6 +616,11 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         public List<string> RankPages { get; } = [];
         public StorageMaintenanceSlice? TryAcquire(string workload, CancellationToken cancellationToken, int? maximumSeconds = null)
         {
+            if (DenyNextRepair && workload == "matchup-lane-repair")
+            {
+                DenyNextRepair = false;
+                return null;
+            }
             if (DenyNextChampion && workload == "matchup-champion")
             {
                 DenyNextChampion = false;

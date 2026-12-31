@@ -52,6 +52,14 @@ public partial class PrecomputedAnalyticsRefresher
                     if (recent is { } ready)
                     {
                         await Slice("matchup-cleanup", async token => { await CleanupMatchupSnapshotsAsync(patch, ready, token); return true; });
+                        // Only repair source facts between generations. Advancing UpdatedAtUtc
+                        // while a resumable build owns a cutoff would remove games from that build.
+                        for (var page = 0; page < Math.Clamp(_precomputedOptions.MatchupMaxSourcePagesPerRun, 1, 20) &&
+                             generationStopwatch.Elapsed.TotalSeconds < Math.Min(15, runLimit); page++)
+                        {
+                            if (!await BuildBudgetAvailableAsync(AnalyticsProjectionMode.Backfill, ct)) break;
+                            if (await Slice("matchup-lane-repair", token => RepairMatchupLanePageAsync(patch, token))) break;
+                        }
                         return await ActiveMatchupRowsAsync(patch, ct);
                     }
                 }
@@ -322,6 +330,46 @@ public partial class PrecomputedAnalyticsRefresher
         clock.ScanUpperBoundUtc = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
         return clock.ScanUpperBoundUtc.Value;
+    }
+
+    // Walk the existing (patch, processed time) index once, newest first. A bounded
+    // discovery page also limits work across runs of missing or archived timelines.
+    private async Task<bool> RepairMatchupLanePageAsync(string patch, CancellationToken ct)
+    {
+        var floor = await MatchupLaneFloorAsync(patch, ct);
+        var cursor = await MatchupCursorAsync(patch, MatchupLaneClock.RepairScope, ct);
+        if (cursor.ScanUpperBoundUtc != floor)
+        {
+            cursor.ScanUpperBoundUtc = floor;
+            cursor.LastSourceAtUtc = cursor.LastCompletedAtUtc = null;
+            cursor.LastMatchId = null;
+        }
+        if (cursor.LastCompletedAtUtc.HasValue) return true;
+
+        var query = _context.ChampionMatchupSourceMatches.AsNoTracking()
+            .Where(row => row.Patch == patch && row.ProcessedAtUtc < floor);
+        if (cursor.LastSourceAtUtc is { } stamp && cursor.LastMatchId is { } id)
+            query = IsMatchupPostgres
+                ? query.Where(row => EF.Functions.LessThan(ValueTuple.Create(row.ProcessedAtUtc, row.MatchId), ValueTuple.Create(stamp, id)))
+                : query.Where(row => row.ProcessedAtUtc < stamp || (row.ProcessedAtUtc == stamp && row.MatchId.CompareTo(id) < 0));
+
+        var size = Math.Clamp(_precomputedOptions.MatchupSourceMatchBatchSize, 1, 50);
+        var page = await query.OrderByDescending(row => row.ProcessedAtUtc).ThenByDescending(row => row.MatchId)
+            .Take(size).Select(row => new { row.MatchId, row.ProcessedAtUtc, row.TimelineSnapshotCount }).ToListAsync(ct);
+        var ids = page.Where(row => row.TimelineSnapshotCount > 0).Select(row => row.MatchId).ToArray();
+        // The regular materializer rechecks retained raw sources, both players,
+        // duration and frame timestamps. Missing raw matches keep their outcomes.
+        if (ids.Length > 0) await MaterializeMatchupSourceBatchAsync(patch, ids, floor, ct);
+
+        // Replaying after a crash is safe. The committed ledgers are now above the floor.
+        if (page.Count < size) cursor.LastCompletedAtUtc = DateTime.UtcNow;
+        else
+        {
+            cursor.LastSourceAtUtc = page[^1].ProcessedAtUtc;
+            cursor.LastMatchId = page[^1].MatchId;
+        }
+        await _context.SaveChangesAsync(ct);
+        return cursor.LastCompletedAtUtc.HasValue;
     }
 
     private async Task<bool> MaterializeNextSourcePageAsync(string patch, CancellationToken ct)

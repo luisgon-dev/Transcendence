@@ -76,6 +76,15 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
             IsPro = r.Pro, IsHighEloOtp = r.HighElo, OtpEvaluatedAtUtc = patch.ReleaseDate,
             OtpSampleSize = 50, OtpGames = 30, OtpChampionId = r.Champion
         }).ToList();
+        // The release fixture includes an active legacy flag with expired evidence.
+        // Sort it first so a one-player maintenance slice cannot hide wasted work.
+        var expired = new TrackedProSummoner
+        {
+            Id = Guid.NewGuid(), Puuid = "aaa-expired-qualification", PlatformRegion = "NA1",
+            IsActive = true, IsPro = false, IsHighEloOtp = true, OtpEvaluatedAtUtc = patch.ReleaseDate.AddDays(-1),
+            OtpSampleSize = 50, OtpGames = 30, OtpChampionId = 157
+        };
+        db.Add(expired);
         db.AddRange(roster);
         db.AddRange(players.Values);
         var participants = live.Select((r, i) => new MatchParticipant
@@ -103,6 +112,7 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
         (await prepared.CountAsync()).Should().Be(0);
         await new ProPlayrateProjection(db, computeOptions, new BootstrapPressure(true)).RefreshAsync(default);
         (await prepared.CountAsync()).Should().Be(1);
+        (await prepared.AnyAsync(p => p.Puuid == expired.Puuid)).Should().BeFalse();
         (await projection.ReadAsync(patch.Version, default)).Should().BeNull();
 
         async Task CompareRosterAsync()
@@ -111,6 +121,7 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
                 await projection.RefreshAsync(default);
             var snapshot = await projection.ReadAsync(patch.Version, default);
             snapshot.Should().NotBeNull();
+            (await prepared.AnyAsync(p => p.Puuid == expired.Puuid)).Should().BeFalse();
             foreach (var region in new[] { "ALL", "EUW", "NA", "KR" })
             foreach (var scope in new[] { "all", "pro", "highelo" })
             {

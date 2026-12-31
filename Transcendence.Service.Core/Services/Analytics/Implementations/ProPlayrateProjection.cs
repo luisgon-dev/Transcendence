@@ -17,6 +17,7 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
     private sealed record PlatformCounts(PlayerCount[] Games);
     internal sealed record Player(string Puuid, string Platform, bool Pro, bool HighElo, IReadOnlyList<PlayerCount> Counts);
     private sealed record PlayerSnapshot(string Puuid, string? Counts);
+    private sealed record PendingPlayer(string Puuid, int Age);
 
     public async Task RefreshAsync(CancellationToken ct)
     {
@@ -69,12 +70,16 @@ public sealed class ProPlayrateProjection(TranscendenceContext db, IOptions<Cham
             WHERE r."IsActive" AND (r."IsPro" OR r."IsHighEloOtp") AND trim(r."Puuid")<>''
             ON CONFLICT DO NOTHING
             """, ct);
-        var keys = await db.Database.SqlQuery<string>($"""
-            SELECT p."Puuid" AS "Value" FROM "ProPlayratePlayers" p
-            WHERE p."Patch"={patch} AND (p."Counts" IS NULL OR left(p."Counts",1)='[') AND EXISTS (
-                SELECT 1 FROM "TrackedProSummoners" r WHERE r."Puuid"=p."Puuid" AND r."IsActive" AND (r."IsPro" OR r."IsHighEloOtp"))
-            ORDER BY age(p.xmin) DESC,p."Puuid" LIMIT {pageSize}
-            """).ToArrayAsync(ct);
+        // Keep the first-seen order of pending work, but spend the bounded refresh
+        // slice only on accounts that qualify under this patch's public roster rules.
+        var eligible = ProRosterSource.Members(db, patch, "ALL", "all").Select(m => m.Puuid);
+        var keys = await db.Database.SqlQuery<PendingPlayer>($"""
+            SELECT p."Puuid", age(p.xmin) AS "Age" FROM "ProPlayratePlayers" p
+            WHERE p."Patch"={patch} AND (p."Counts" IS NULL OR left(p."Counts",1)='[')
+            """)
+            .Where(p => eligible.Contains(p.Puuid))
+            .OrderByDescending(p => p.Age).ThenBy(p => p.Puuid)
+            .Select(p => p.Puuid).Take(pageSize).ToArrayAsync(ct);
         if (keys.Length > 0)
         {
             var counts = await db.MatchParticipants.AsNoTracking().OnPatch(patch).FromCompletedRankedSoloGames()

@@ -76,9 +76,9 @@ export function SiteHeaderClient({
         >
           <BrandMark className="h-9 w-9 shrink-0 transition group-hover:scale-105" />
           <div className="sr-only min-w-0 gap-0.5 min-[360px]:not-sr-only min-[360px]:grid">
-            <span className="type-wordmark truncate text-fg">Transcendence</span>
+            <span className="type-wordmark truncate text-fg">Transcendence</span>{" "}
             <span className="type-overline sr-only items-center gap-2 text-muted sm:not-sr-only sm:inline-flex">
-              <span className="sr-only xl:not-sr-only">League of Legends</span>
+              <span className="sr-only xl:not-sr-only">League of Legends</span>{" "}
               {patch ? <span className="type-tabular text-fg/70">Patch {patch}</span> : null}
             </span>
           </div>

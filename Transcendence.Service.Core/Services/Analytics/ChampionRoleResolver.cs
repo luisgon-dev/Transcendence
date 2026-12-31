@@ -26,12 +26,19 @@ public static class ChampionRoleResolver
             .FirstOrDefault();
     }
 
-    private static string? NormalizeLane(string? role)
+    public static string? NormalizeLane(string? role)
     {
         if (string.IsNullOrWhiteSpace(role))
             return null;
 
-        var normalized = role.Trim().ToUpperInvariant();
+        var normalized = role.Trim().ToUpperInvariant() switch
+        {
+            "JG" or "JUNG" => "JUNGLE",
+            "MID" => "MIDDLE",
+            "ADC" or "BOT" => "BOTTOM",
+            "SUPPORT" or "SUP" => "UTILITY",
+            var token => token
+        };
         return LaneRoles.Contains(normalized) ? normalized : null;
     }
 }

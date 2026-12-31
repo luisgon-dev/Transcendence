@@ -68,7 +68,7 @@ public class AnalyticsController(
         [FromQuery] string? region = null,
         CancellationToken ct = default)
     {
-        var lane = role.Trim().ToUpperInvariant();
+        var lane = ChampionRoleResolver.NormalizeLane(role);
         if (lane is not ("BOTTOM" or "MIDDLE" or "TOP"))
             return BadRequest("Expected BOTTOM, MIDDLE or TOP.");
         const string rank = RankTierCatalog.EmeraldPlusScope;

@@ -578,7 +578,9 @@ public sealed class BuildLabService(
     {
         if (query.ChampionId <= 0)
             throw new ArgumentException("Champion id must be positive.", nameof(query));
-        var role = query.Role?.Trim().ToUpperInvariant();
+        var role = string.IsNullOrWhiteSpace(query.Role)
+            ? null
+            : ChampionRoleResolver.NormalizeLane(query.Role) ?? query.Role.Trim().ToUpperInvariant();
         if (role != null && !Roles.Contains(role))
             throw new ArgumentException("Role must be TOP, JUNGLE, MIDDLE, BOTTOM, or UTILITY.", nameof(query));
         var section = query.Section.Trim().ToUpperInvariant();

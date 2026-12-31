@@ -277,6 +277,33 @@ public class AnalyticsControllerTests
         service.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData("mid", "MIDDLE")]
+    [InlineData("adc", "BOTTOM")]
+    [InlineData("bot", "BOTTOM")]
+    public async Task GetDuos_NormalizesCommonRoleAliases(string input, string expected)
+    {
+        await using var db = CreateDbContext();
+        var selection = new AnalyticsPatchSelection(AnalyticsPatchSelectionState.Ready, "16.24", null, "16.24");
+        var synergies = new Mock<IChampionSynergyService>();
+        synergies.Setup(x => x.ReadDuoBoardAsync(expected, It.IsAny<AnalyticsPublication>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChampionDuoBoard(selection, null, expected, expected == "BOTTOM" ? "UTILITY" : "JUNGLE",
+                "EMERALD_PLUS", "ALL", "RANKED_SOLO_DUO", 30, 0, 0, 0, []));
+        var publications = new Mock<IAnalyticsPublicationService>();
+        publications.Setup(x => x.ResolveAsync("RANKED_SOLO_DUO", null, It.IsAny<CancellationToken>(), "EMERALD_PLUS"))
+            .ReturnsAsync(new AnalyticsPublication(selection));
+        var controller = new AnalyticsController(
+            Mock.Of<IChampionAnalyticsService>(),
+            new AnalyticsPatchQueryService(db),
+            Options.Create(new MultiRegionIngestionOptions()),
+            publications.Object);
+
+        var result = await controller.GetDuos(synergies.Object, role: input, ct: CancellationToken.None);
+
+        result.Should().BeOfType<OkObjectResult>();
+        synergies.Verify(x => x.ReadDuoBoardAsync(expected, It.IsAny<AnalyticsPublication>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private static TranscendenceContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<TranscendenceContext>()

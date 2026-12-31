@@ -47,6 +47,10 @@ public class BuildLabRoleTests
         (await service.GetAsync(query with { Region = "EUW1" })).Context.Role.Should().Be("JUNGLE");
         (await service.GetAsync(query with { Patch = "16.13" })).Context.Role.Should().Be("MIDDLE");
         (await service.GetAsync(query with { Role = "top" })).Context.Role.Should().Be("TOP");
+        (await service.GetAsync(query with { Role = "mid" })).Context.Role.Should().Be("MIDDLE");
+        (await service.GetAsync(query with { Role = "adc" })).Context.Role.Should().Be("BOTTOM");
+        (await service.GetAsync(query with { Role = "support" })).Context.Role.Should().Be("UTILITY");
+        (await service.GetAsync(query with { Role = "jg" })).Context.Role.Should().Be("JUNGLE");
         var missing = await service.GetAsync(query with { ChampionId = 64 });
         missing.Context.Role.Should().BeNull();
         missing.Available.Should().BeFalse();

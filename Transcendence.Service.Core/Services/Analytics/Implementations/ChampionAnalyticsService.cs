@@ -293,7 +293,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     private static string NormalizePublishedRole(string? role, string queue) =>
         !AnalyticsQueueCatalog.HasRoles(queue) || string.IsNullOrWhiteSpace(role)
             ? AnalyticsQueueCatalog.AllRoles
-            : role.Trim().ToUpperInvariant();
+            : ChampionRoleResolver.NormalizeLane(role) ?? role.Trim().ToUpperInvariant();
 
     public async Task<ChampionWinRateSummary> GetWinRatesAsync(
         int championId,

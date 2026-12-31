@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { CoachingDashboardWorkspace } from "@/components/coaching/CoachingDashboardWorkspace";
-import { CoachingLoading, CoachingUnavailable } from "@/components/coaching/CoachingShell";
+import { CoachingDashboardShell, CoachingLoading, CoachingUnavailable } from "@/components/coaching/CoachingShell";
 import { fetchBackendJson } from "@/lib/backendCall";
 import { resolveCoachingIdentity } from "@/lib/coachingServer";
 import type { CoachingDashboard } from "@/lib/coachingTypes";
@@ -14,13 +14,21 @@ type RouteSearch = Promise<{ championId?: string; role?: string; rankTier?: stri
 export const metadata: Metadata = { title: "Performance review", robots: { index: false, follow: true } };
 
 export default function CoachingPage({ params, searchParams }: { params: RouteParams; searchParams: RouteSearch }) {
-  return <Suspense fallback={<CoachingLoading />}><DashboardData params={params} searchParams={searchParams} /></Suspense>;
+  return <CoachingDashboardShell>
+    <Suspense fallback={<CoachingLoading />}><DashboardData params={params} searchParams={searchParams} /></Suspense>
+  </CoachingDashboardShell>;
 }
 
 async function DashboardData({ params, searchParams }: { params: RouteParams; searchParams: RouteSearch }) {
   const [{ region, riotId }, filters] = await Promise.all([params, searchParams]);
+  // Static names and icons are independent of the player lookup. Only send the
+  // fields the filters, goals and game rows use across the client boundary.
+  const championMap = fetchChampionMap().then(({ version, champions }) => ({
+    version,
+    champions: Object.fromEntries(Object.entries(champions).map(([key, { id, name }]) => [key, { id, name }]))
+  })).catch(() => null);
   const identity = await resolveCoachingIdentity(region, riotId);
-  if (!identity.ok) return <CoachingUnavailable profileHref={identity.profileHref} message={identity.message} />;
+  if (!identity.ok) return <CoachingUnavailable nested profileHref={identity.profileHref} message={identity.message} />;
   const query = new URLSearchParams();
   if (typeof filters.championId === "string") query.set("championId", filters.championId);
   if (typeof filters.role === "string") query.set("role", filters.role);
@@ -28,9 +36,9 @@ async function DashboardData({ params, searchParams }: { params: RouteParams; se
   if (typeof filters.window === "string") query.set("window", filters.window);
   const [report, champions] = await Promise.all([
     fetchBackendJson<CoachingDashboard>(`${identity.apiBase}?${query}`, { cache: "no-store" }),
-    fetchChampionMap().catch(() => null)
+    championMap
   ]);
-  if (!report.ok || !report.body || !Array.isArray(report.body.metrics)) return <CoachingUnavailable
+  if (!report.ok || !report.body || !Array.isArray(report.body.metrics)) return <CoachingUnavailable nested
     profileHref={identity.profileHref} message={report.status === 400 ? "These filters aren’t valid. Open performance review from the profile to reset them."
       : "The performance report could not be loaded. Match statistics on the profile are still available."} />;
   return <CoachingDashboardWorkspace dashboard={report.body} profileHref={identity.profileHref}

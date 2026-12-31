@@ -74,15 +74,13 @@ export function CoachingDashboardWorkspace({ dashboard, profileHref, displayName
     startTransition(() => router.push(`${profileHref}/coaching?${search}`, { scroll: false }));
   }
 
-  return <div className="mx-auto grid min-w-0 max-w-[92rem] scroll-mt-[15rem] gap-5 md:scroll-mt-28">
+  return <div className="grid min-w-0 gap-5">
     <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-muted">
       <Link href={profileHref} className="font-semibold text-primary hover:underline">{displayName}</Link><span aria-hidden="true">/</span><span className="text-fg">Performance review</span>
     </nav>
     <header className="toolbar relative min-w-0 px-4 py-5 sm:px-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div><p className="mb-1 text-sm font-semibold text-muted">{displayName} · {region.toUpperCase()} · Ranked Solo/Duo</p>
-          <h1 className="type-page-title text-fg">Performance review</h1>
-          <p className="mt-2 max-w-[70ch] text-sm leading-6 text-muted">Track measurable improvement, compare like-for-like games, and find recurring areas to practise.</p></div>
+        <h2 className="type-section text-fg">{displayName} · {region.toUpperCase()} · Ranked Solo/Duo</h2>
         <Link href={profileHref} className={buttonClassName({ variant: "outline" })}>Match history</Link>
       </div>
       <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 rounded-card border border-border bg-surface/80 px-4 py-3 text-sm tabular-nums sm:grid-cols-4">

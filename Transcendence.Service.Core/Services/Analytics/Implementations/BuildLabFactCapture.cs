@@ -52,16 +52,19 @@ internal static class BuildLabFactCapture
                 .ToListAsync(ct))
             .ToLookup(row => (row.MatchId, row.ParticipantId), row => row.Event);
         var ids = matchIds.ToArray();
-        var goldByTeam = await context.Database.SqlQuery<TeamGold>($"""
+        var snapshots = await context.Database.SqlQuery<GoldSnapshot>($"""
             WITH roster AS MATERIALIZED (
                 SELECT "MatchId","ParticipantId","TeamId" FROM "MatchParticipants" WHERE "MatchId"=ANY({ids}))
-            SELECT f."MatchId", p."TeamId", f."MinuteMark", sum(f."Gold")::integer AS "Gold"
+            SELECT f."MatchId", f."FrameTimestampMs",
+                   sum(CASE WHEN p."TeamId"=100 THEN f."Gold" ELSE -f."Gold" END)::integer AS "BlueLead"
             FROM "MatchParticipantTimelineSnapshots" f JOIN roster p
                 ON p."MatchId"=f."MatchId" AND p."ParticipantId"=f."ParticipantId"
-            WHERE f."MatchId"=ANY({ids})
-            GROUP BY f."MatchId", p."TeamId", f."MinuteMark"
+            WHERE f."MatchId"=ANY({ids}) AND f."FrameTimestampMs" > 0
+            GROUP BY f."MatchId", f."MinuteMark", f."FrameTimestampMs"
+            HAVING count(*)=10 AND count(DISTINCT p."ParticipantId")=10 AND min(f."Gold")>=0
+               AND count(*) FILTER (WHERE p."TeamId"=100)=5 AND count(*) FILTER (WHERE p."TeamId"=200)=5
             """).ToListAsync(ct);
-        var teamGold = goldByTeam.ToDictionary(f => (f.MatchId, f.TeamId, f.MinuteMark), f => f.Gold);
+        var goldByMatch = snapshots.OrderByDescending(s => s.FrameTimestampMs).ToLookup(s => s.MatchId);
         var participantIds = participants.Select(participant => participant.Id).ToList();
         var skills = (await context.MatchParticipantSkillOrders.AsNoTracking()
                 .Where(order => matchIds.Contains(order.MatchId))
@@ -86,6 +89,7 @@ internal static class BuildLabFactCapture
             facts[match.Key] = fact;
             if (match.Any(participant => participant.EarlySurrender))
                 continue;
+            var gold = goldByMatch[match.Key];
             foreach (var participant in match)
             {
                 if (!Roles.Contains(participant.Role))
@@ -109,7 +113,7 @@ internal static class BuildLabFactCapture
                 foreach (var decision in decisions)
                 {
                     var bucket = decision.TimestampMs is { } timestamp and > 0
-                        ? BuildLabDecisions.GoldBucket(TeamGoldDifference(teamGold, participant, timestamp))
+                        ? BuildLabDecisions.GoldBucket(TeamGoldDifference(gold, participant.TeamId, timestamp))
                         : BuildLabDecisions.NeutralGoldBucket;
                     var timingSeconds = (decision.TimestampMs ?? 0) / 1000;
                     fact.Decisions.Add(new ParticipantDecision(participant.ChampionId, participant.Role, opponent,
@@ -122,20 +126,16 @@ internal static class BuildLabFactCapture
         return facts;
     }
 
-    private static int? TeamGoldDifference(
-        IReadOnlyDictionary<(Guid MatchId, int TeamId, int Minute), int> teamGold,
-        ParticipantRow participant,
-        int timestampMs)
+    private static int? TeamGoldDifference(IEnumerable<GoldSnapshot> newestFirst, int teamId, int timestampMs)
     {
-        var minute = timestampMs / 60_000;
-        var enemyTeam = participant.TeamId == 100 ? 200 : 100;
-        return teamGold.TryGetValue((participant.MatchId, participant.TeamId, minute), out var own) &&
-               teamGold.TryGetValue((participant.MatchId, enemyTeam, minute), out var enemy)
-            ? own - enemy
-            : null;
+        // Decisions are events, not minute anchors. A frame later in the same
+        // second could contain the purchase or the outcome of a nearby fight.
+        var frame = newestFirst.FirstOrDefault(f => f.FrameTimestampMs < timestampMs);
+        if (frame is null || timestampMs - frame.FrameTimestampMs > 62_000) return null;
+        return teamId switch { 100 => frame.BlueLead, 200 => -frame.BlueLead, _ => null };
     }
 
-    private sealed record TeamGold(Guid MatchId, int TeamId, int MinuteMark, int Gold);
+    private sealed record GoldSnapshot(Guid MatchId, int FrameTimestampMs, int BlueLead);
 
     private sealed record ParticipantRow(
         Guid Id,

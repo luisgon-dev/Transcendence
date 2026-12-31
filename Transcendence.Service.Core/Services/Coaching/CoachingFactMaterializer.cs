@@ -448,7 +448,8 @@ public sealed class CoachingFactMaterializer(TranscendenceContext db, IOptions<C
 
     private static bool IsCurrent(CoachingMatchMaterialization? ledger, Match match, DateTime? timelineAt, int timelineVersion,
         DateTime? payloadAt, IEnumerable<Guid> sourceRoster, IEnumerable<Guid> factRoster) =>
-        ledger is not null && ledger.Version >= CoachingFactBuilder.FactVersion && ledger.SourceFetchedAtUtc == match.FetchedAt &&
+        ledger is not null && ledger.Version >= CoachingFactBuilder.RequiredVersion(match.Duration, payloadAt) &&
+        ledger.SourceFetchedAtUtc == match.FetchedAt &&
         ledger.SourceTimelineSuccessAtUtc == timelineAt && ledger.SourceTimelineSchemaVersion == timelineVersion &&
         ledger.TimelineCapturedAtUtc == payloadAt && sourceRoster.ToHashSet().SetEquals(factRoster);
 

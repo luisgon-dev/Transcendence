@@ -16,11 +16,11 @@ Eligible games are successful queue 420 (including the legacy queue encoding) re
 
 | Metric | Measurement and limitations |
 |---|---|
-| CS at 15 minutes | Lane plus jungle CS in the latest recorded frame at or before 15 minutes, within 90 seconds; games ending before 15 minutes are excluded. |
+| CS at 15 minutes | Lane plus jungle CS in the first frame recorded during 15:00, otherwise the latest preceding frame within 90 seconds. Games ending before 15 minutes are excluded. |
 | Gold/XP/CS difference at 15 | Same valid frame, compared to the unique opposing participant with the same assigned role. Duplicate or missing roles do not produce a comparator. A role opponent is not necessarily a direct laning duel for every role. |
 | Deaths before 15 | Champion-kill victim events before 15 minutes, only when the event stream is complete and its total death count agrees with the final participant summary. Missing or partial events are unknown. |
 | First completed legendary item | First valid acquisition in the classified, ordered purchase path, net of recorded reversals. Missing metadata or absent item evidence is unknown. |
-| Farm per minute between 15 and 25 | Difference in total CS divided by the actual elapsed minutes between valid anchors. Games shorter than 25 minutes do not enter this metric. |
+| Farm per minute between 15 and 25 | Difference in total CS divided by the actual elapsed minutes between valid anchors. The same recorded-second rule applies at 25:00. Games shorter than 25 minutes do not enter this metric. |
 | Vision / damage per minute | Actual final vision or champion-damage statistic divided by match length. |
 | Kill participation | (Kills + assists) / team champion kills, only for a complete five-player team and a positive, consistent denominator. |
 | Win rate with a role-opponent gold lead at 15 | Final match outcome conditional on a positive recorded role-opponent gold difference at 15; not a prediction of the game. |

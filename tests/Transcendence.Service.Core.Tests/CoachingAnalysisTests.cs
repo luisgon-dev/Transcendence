@@ -49,6 +49,20 @@ public sealed class CoachingAnalysisTests
     }
 
     [Fact]
+    public void CoachingAnchorPrefersTheRecordedSecondAndNeverMovesIntoTheNextSecond()
+    {
+        var frames = new CoachingTimelineFrame[] { new(900_252, []), new(840_248, []), new(901_000, []) };
+        CoachingFactBuilder.SelectAnchor(frames, 1800, 15)!.TimestampMs.Should().Be(900_252);
+        CoachingFactBuilder.SelectAnchor(frames, 899, 15).Should().BeNull();
+        CoachingFactBuilder.SelectAnchor(frames[1..], 1800, 15)!.TimestampMs.Should().Be(840_248);
+        CoachingFactBuilder.SelectAnchor([new(1_500_450, [])], 1800, 25)!.TimestampMs.Should().Be(1_500_450);
+        CoachingFactBuilder.SelectAnchor([new(901_000, [])], 1800, 15).Should().BeNull();
+        CoachingFactBuilder.RequiredVersion(899, DateTime.UtcNow).Should().Be(1);
+        CoachingFactBuilder.RequiredVersion(900, null).Should().Be(1);
+        CoachingFactBuilder.RequiredVersion(900, DateTime.UtcNow).Should().Be(2);
+    }
+
+    [Fact]
     public void MissingEventsAndAmbiguousRoleOpponentDoNotManufactureMeasurements()
     {
         var match = MatchEntity();

@@ -204,7 +204,7 @@ public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture
             Guid matchId;
             await using (var seed = NewDb())
             {
-                matchId = AddGame(seed, patch, true, Luden, 0).Id;
+                matchId = AddGame(seed, patch, true, Luden, 0, rosterVariant: 0).Id;
                 await seed.SaveChangesAsync();
             }
             var mutation = new TimelineMutationOnItemRead(async ct =>
@@ -790,6 +790,48 @@ public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture
     }
 
     [Fact]
+    public async Task Capture_UsesCompletePrePurchaseTeamsByRecordedTimeAndKeepsUnknownGoldSeparate()
+    {
+        var patch = await SeedPatchAsync(200);
+        try
+        {
+            await using var db = NewDb();
+            var complete = AddGame(db, patch, true, Luden, 4000, rosterVariant: 0);
+            var partial = AddGame(db, patch, true, Luden, 4000);
+            var stale = AddGame(db, patch, true, Luden, 4000, rosterVariant: 0);
+            var mismatch = AddGame(db, patch, true, Luden, 4000, rosterVariant: 0);
+            var simultaneous = AddGame(db, patch, true, Luden, 4000, rosterVariant: 0);
+            foreach (var row in db.MatchParticipantTimelineSnapshots.Local.ToList())
+            {
+                if (row.MatchId == stale.Id) row.FrameTimestampMs = 630_000;
+                if (row.MatchId == simultaneous.Id) row.FrameTimestampMs = 700_000;
+                if (row.MatchId == mismatch.Id && row.ParticipantId == 5) row.FrameTimestampMs = 661_000;
+                if (row.MatchId != complete.Id) continue;
+                // A previous worker stored the real 11:00 observation under mark 12.
+                row.MinuteMark = 12;
+                db.Add(new MatchParticipantTimelineSnapshot
+                {
+                    Match = complete, MatchId = complete.Id, ParticipantId = row.ParticipantId, MinuteMark = 13,
+                    Gold = row.ParticipantId == 6 ? 13000 : 5000, DerivedAtUtc = DateTime.UtcNow, FrameTimestampMs = 700_020
+                });
+            }
+            await db.SaveChangesAsync();
+            var facts = await BuildLabFactCapture.ReadAsync(db, [complete.Id, partial.Id, stale.Id, mismatch.Id, simultaneous.Id],
+                new Dictionary<int,int>(), new(), CancellationToken.None);
+            short FirstItem(Guid id) => facts[id].Decisions.Single(d =>
+                d.ChampionId == Ahri && d.Family == BuildLabFamily.Item && d.Stage == 1).GoldBucket;
+
+            FirstItem(complete.Id).Should().Be(4);
+            foreach (var id in new[] { partial.Id, stale.Id, mismatch.Id, simultaneous.Id })
+                FirstItem(id).Should().Be(BuildLabDecisions.UnknownGoldBucket);
+        }
+        finally
+        {
+            await DeactivatePatchAsync(patch);
+        }
+    }
+
+    [Fact]
     public async Task Refresh_BucketsDecisionsByTeamGoldDifference_AndTheAdjustedRateRemovesTheLead()
     {
         var patch = await SeedPatchAsync();
@@ -799,9 +841,9 @@ public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture
             // and wins half. Within each bucket neither is better than its peers, so standardizing to
             // the shared gold mix must pull Luden's raw 100% well down.
             for (var index = 0; index < 6; index++)
-                AddGame(db, patch, ahriWins: true, firstItem: Luden, ahriGoldLead: 4000);
+                AddGame(db, patch, ahriWins: true, firstItem: Luden, ahriGoldLead: 4000, rosterVariant: 0);
             for (var index = 0; index < 6; index++)
-                AddGame(db, patch, ahriWins: index % 2 == 0, firstItem: Malignance, ahriGoldLead: 0);
+                AddGame(db, patch, ahriWins: index % 2 == 0, firstItem: Malignance, ahriGoldLead: 0, rosterVariant: 0);
             await db.SaveChangesAsync();
         }
 

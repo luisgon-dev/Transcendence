@@ -223,7 +223,7 @@ public sealed class BuildLabDecisionsTests
     }
 
     [Theory]
-    [InlineData(null, 2)]
+    [InlineData(null, BuildLabDecisions.UnknownGoldBucket)]
     [InlineData(-4000, 0)]
     [InlineData(-2500, 1)]
     [InlineData(-751, 1)]
@@ -231,7 +231,7 @@ public sealed class BuildLabDecisionsTests
     [InlineData(750, 3)]
     [InlineData(2499, 3)]
     [InlineData(2500, 4)]
-    public void GoldBucket_SplitsTeamGoldDifferenceIntoFiveBands(int? difference, short expected) =>
+    public void GoldBucket_KeepsUnknownSeparateFromTheFiveMeasuredBands(int? difference, short expected) =>
         BuildLabDecisions.GoldBucket(difference).Should().Be(expected);
 
     [Fact]

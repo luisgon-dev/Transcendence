@@ -178,10 +178,8 @@ public class MatchTimelineIngestionJob(
 
             BackfillParticipantIdsFromTimeline(match.Participants, timeline.Info.Participants);
 
-            // Build Lab needs every one-minute frame for leak-free pre-decision modeling, but that
-            // doubles the ~22.5M-row snapshot table, and the only read path (the profile curve)
-            // projects even minutes plus the anchor. So the one-minute cadence is coupled to the
-            // feature flag: with Build Lab off the configured FrameIntervalMinutes still governs.
+            // Build Lab needs a minute-by-minute timeline for pre-purchase observations.
+            // Keep the lighter configured cadence when it is disabled.
             var anchorMark = Math.Max(1, jobOptions.MinuteMark);
             var frameIntervalMinutes = buildLabEnabled ? 1 : Math.Max(1, jobOptions.FrameIntervalMinutes);
             var minuteMarks = BuildMinuteMarks(match.Duration, frameIntervalMinutes, anchorMark);
@@ -190,7 +188,7 @@ public class MatchTimelineIngestionJob(
             foreach (var mark in minuteMarks)
             {
                 var targetTimestampMs = mark * 60 * 1000;
-                var selectedFrame = SelectFrameForMinuteMark(timeline.Info.Frames, targetTimestampMs);
+                var selectedFrame = TimelineClock.AtSecond(timeline.Info.Frames, f => f.Timestamp, targetTimestampMs, targetTimestampMs);
                 if (selectedFrame?.ParticipantFrames == null)
                     continue;
 
@@ -333,21 +331,6 @@ public class MatchTimelineIngestionJob(
         return marks.ToList();
     }
 
-    private static FramesTimeLine? SelectFrameForMinuteMark(FramesTimeLine[] frames, int targetTimestampMs)
-    {
-        if (frames.Length == 0)
-            return null;
-
-        return frames
-                   .Where(f => f != null)
-                   .OrderBy(f => f.Timestamp)
-                   .LastOrDefault(f => f.Timestamp <= targetTimestampMs)
-               ?? frames
-                   .Where(f => f != null)
-                   .OrderBy(f => f.Timestamp)
-                   .FirstOrDefault();
-    }
-
     private static void BackfillParticipantIdsFromTimeline(
         IEnumerable<MatchParticipant> participants,
         ParticipantTimeLine[]? timelineParticipants)
@@ -441,7 +424,7 @@ public class MatchTimelineIngestionJob(
         else if (frameTimestampMs < targetTimestampMs)
             flags.Add("PRIOR_FRAME");
         else
-            flags.Add("AFTER_TARGET");
+            flags.Add("SAME_SECOND");
 
         if (match.Duration * 1000 < targetTimestampMs)
             flags.Add("SHORT_GAME");

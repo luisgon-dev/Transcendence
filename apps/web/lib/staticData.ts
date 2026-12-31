@@ -193,13 +193,14 @@ export function profileIconUrl(version: string, profileIconId: number) {
   return `https://ddragon.leagueoflegends.com/cdn/${version}/img/profileicon/${profileIconId}.png`;
 }
 
-export const fetchItemMap = cache(async (): Promise<ItemMap> => {
+export const fetchItemMap = cache(async (scope: "all" | "rift" = "all"): Promise<ItemMap> => {
   const version = await fetchLatestVersion();
 
   const list = await fetchStaticJson<DDragonItemList>(
     `https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/item.json`, "Failed to fetch item list.");
   const items: ItemMap["items"] = {};
   for (const [id, item] of Object.entries(list.data)) {
+    if (scope === "rift" && (item.maps?.[SUMMONERS_RIFT_MAP_ID] !== true || item.inStore === false)) continue;
     items[id] = { name: item.name, plaintext: item.plaintext };
   }
 

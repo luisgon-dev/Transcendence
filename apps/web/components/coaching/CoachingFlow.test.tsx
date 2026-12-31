@@ -6,7 +6,9 @@ import { CoachingDashboardShell } from "./CoachingShell";
 import { CoachingDashboardWorkspace } from "./CoachingDashboardWorkspace";
 import { CoachingGoalsPanel } from "./CoachingGoalsPanel";
 import { CoachingMatchReviewWorkspace } from "./CoachingMatchReviewWorkspace";
-import { closestFrame } from "./CoachingReviewTimeline";
+import { renderToString } from "react-dom/server";
+import { CoachingTrendChart } from "./CoachingTrendChart";
+import { CoachingReviewTimeline, closestFrame } from "./CoachingReviewTimeline";
 import type { CoachingDashboard, CoachingGame, CoachingGoal, CoachingReview } from "@/lib/coachingTypes";
 
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
@@ -58,6 +60,14 @@ const review: CoachingReview = {
 
 describe("coaching dashboard", () => {
   beforeEach(() => { router.push.mockClear(); router.refresh.mockClear(); });
+
+  it("server-renders complete weekly and position labels before hydration", () => {
+    const trend = renderToString(<CoachingTrendChart dashboard={dashboard} />);
+    expect(trend).toMatch(/<title>Nov 9: [^<]+ \(8 games\)<\/title>/);
+    const timeline = renderToString(<CoachingReviewTimeline review={review} champions={champions} frameIndex={0} onFrameIndex={vi.fn()} />);
+    expect(timeline).toContain("<title>Ahri (selected): 5000, 4500</title>");
+    expect(timeline).toContain("<title>Viktor (role opponent): 7000, 6500</title>");
+  });
 
   it("shows the observed coverage, paired benchmark details, review links, and a sign-in state", async () => {
     const user = userEvent.setup({ delay: null });

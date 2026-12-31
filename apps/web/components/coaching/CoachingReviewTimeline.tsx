@@ -74,7 +74,7 @@ function PositionPlot({ review, frame, champions }: { review: CoachingReview; fr
             {isPlayer || isOpponent ? <circle cx={cx} cy={cy} r="10" fill="none" stroke="var(--color-fg)" strokeWidth="1.4" /> : null}
             {team ? <circle cx={cx} cy={cy} r="6" fill="var(--color-team-blue)" stroke="var(--color-surface)" strokeWidth="1.5" />
               : <rect x={cx - 5.5} y={cy - 5.5} width="11" height="11" rx="1" fill="var(--color-team-red)" stroke="var(--color-surface)" strokeWidth="1.5" />}
-            <title>{name}{isPlayer ? " (selected)" : isOpponent ? " (role opponent)" : ""}: {point.x}, {point.y}</title>
+            <title>{`${name}${isPlayer ? " (selected)" : isOpponent ? " (role opponent)" : ""}: ${point.x}, ${point.y}`}</title>
           </g>;
         })}
       </svg>

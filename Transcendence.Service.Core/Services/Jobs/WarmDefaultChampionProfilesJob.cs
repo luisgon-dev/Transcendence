@@ -113,57 +113,82 @@ public class WarmDefaultChampionProfilesJob(
         var warmed = 0;
         var failed = 0;
 
-        foreach (var batch in champions.Chunk(maxConcurrency))
+        // Compact reads can share the rank join. A raw fallback still gets one
+        // bounded champion at a time and the stricter backfill pressure check.
+        foreach (var group in champions.Chunk(mode == AnalyticsProjectionMode.Incremental ? 4 : 1))
         {
-            ct.ThrowIfCancellationRequested();
-            if (!await pressure.CanContinueAsync(mode, ct)) return;
-            await Task.WhenAll(batch.Select(WarmChampionAsync));
+            var deferred = false;
+            var ready = new List<(int ChampionId, string? Role)>(group.Length);
+            foreach (var batch in group.Chunk(maxConcurrency))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!await pressure.CanContinueAsync(mode, ct))
+                {
+                    deferred = true;
+                    break;
+                }
+                var results = await Task.WhenAll(batch.Select(WarmChampionAsync));
+                ready.AddRange(results.Where(r => r.ChampionId > 0));
+            }
+            if (deferred && (ready.Count == 0 || ready.Any(r => r.Role != null))) return;
+            if (ready.Count == 0) continue;
+
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                var context = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
+                var targets = ready.Where(r => r.Role != null).Select(r => (r.ChampionId, r.Role!)).ToArray();
+                if (targets.Length > 0)
+                {
+                    if (!await pressure.CanContinueAsync(mode, ct)) return;
+                    context.Database.SetCommandTimeout(Math.Clamp(opts.SynergyCommandTimeoutSeconds, 30, 600));
+                    var synergies = scope.ServiceProvider.GetRequiredService<IChampionSynergyService>();
+                    await synergies.RefreshSnapshotsAsync(targets, opts.RankTier, patch, ct);
+                }
+
+                // Progress is durable only once the corresponding snapshots have been saved.
+                var keys = ready.Select(r => $"{opts.RankTier}:{r.ChampionId}").ToArray();
+                var coverage = await context.AnalyticsResponseSnapshots.Where(row =>
+                    row.Feature == "profile-warm" && row.Patch == patch && keys.Contains(row.ScopeKey))
+                    .ToDictionaryAsync(row => row.ScopeKey, ct);
+                foreach (var key in keys)
+                {
+                    if (!coverage.TryGetValue(key, out var row))
+                    {
+                        row = new AnalyticsResponseSnapshot
+                        {
+                            Id = Guid.NewGuid(), Feature = "profile-warm", ScopeKey = key, Patch = patch, Payload = "true"
+                        };
+                        context.AnalyticsResponseSnapshots.Add(row);
+                    }
+                    row.ComputedAtUtc = DateTime.UtcNow;
+                }
+                await context.SaveChangesAsync(ct);
+                warmed += ready.Count;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                failed += ready.Count;
+                logger.LogWarning(ex, "Could not finish warming {Count} champion profiles", ready.Count);
+            }
+            if (deferred) return;
         }
 
-        async Task WarmChampionAsync(int championId)
+        async Task<(int ChampionId, string? Role)> WarmChampionAsync(int championId)
         {
             try
             {
-                // Fresh DI scope per champion -> isolated DbContext. The analytics compute path is
-                // not safe to run concurrently on a single shared context, so we don't reuse this
-                // job's injected db for the per-champion work.
                 using var scope = scopeFactory.CreateScope();
                 var analytics = scope.ServiceProvider.GetRequiredService<IChampionAnalyticsService>();
                 var effectiveRole = await analytics.RefreshDefaultProfileCacheAsync(
                     championId, opts.RankTier, opts.IncludeProBuilds, ct);
-                if (effectiveRole != null)
-                {
-                    // A missing snapshot can still require the raw fallback during catch-up.
-                    // Keep that fill bounded on this champion's isolated context.
-                    scope.ServiceProvider.GetRequiredService<TranscendenceContext>().Database
-                        .SetCommandTimeout(Math.Clamp(opts.SynergyCommandTimeoutSeconds, 30, 600));
-                    var synergies = scope.ServiceProvider.GetRequiredService<IChampionSynergyService>();
-                    await synergies.RefreshSnapshotAsync(championId, effectiveRole, opts.RankTier, patch, ct);
-                }
-                var context = scope.ServiceProvider.GetRequiredService<TranscendenceContext>();
-                var key = $"{opts.RankTier}:{championId}";
-                var coverage = await context.AnalyticsResponseSnapshots.FirstOrDefaultAsync(row =>
-                    row.Feature == "profile-warm" && row.ScopeKey == key && row.Patch == patch, ct);
-                if (coverage == null)
-                {
-                    coverage = new AnalyticsResponseSnapshot
-                    {
-                        Id = Guid.NewGuid(), Feature = "profile-warm", ScopeKey = key, Patch = patch, Payload = "true"
-                    };
-                    context.AnalyticsResponseSnapshots.Add(coverage);
-                }
-                coverage.ComputedAtUtc = DateTime.UtcNow;
-                await context.SaveChangesAsync(ct);
-                Interlocked.Increment(ref warmed);
+                return (championId, effectiveRole);
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
             {
                 Interlocked.Increment(ref failed);
                 logger.LogWarning(ex, "Failed to warm default profile for champion {ChampionId}", championId);
+                return default;
             }
         }
 

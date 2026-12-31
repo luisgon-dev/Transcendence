@@ -98,28 +98,68 @@ public sealed class ChampionSynergyService(
     private static string SnapshotKey(string cacheKey) => cacheKey.Replace(
         "analytics:synergies:v1:", "analytics:synergies:v2:", StringComparison.Ordinal);
 
-    public async Task RefreshSnapshotAsync(int championId, string role, string rankTier, string patch, CancellationToken ct = default)
+    public async Task RefreshSnapshotsAsync(
+        IReadOnlyList<(int ChampionId, string Role)> defaults, string rankTier, string patch, CancellationToken ct)
     {
-        var scope = AnalyticsScopeMath.ParseRankTierScope(rankTier);
-        var key = CacheKey(championId, role, scope.CacheToken, "ALL", QueueCatalog.QueueFamilyRankedSoloDuo, patch);
-        var snapshotKey = SnapshotKey(key);
-        var snapshot = await context.AnalyticsResponseSnapshots.FirstOrDefaultAsync(row =>
-            row.Feature == "synergies" && row.ScopeKey == snapshotKey && row.Patch == patch, ct);
-        if (snapshot != null && snapshot.ComputedAtUtc > DateTime.UtcNow.AddHours(-6))
-            return;
-        var result = await ComputeAsync(championId, role, scope, "ALL", QueueCatalog.QueueFamilyRankedSoloDuo, patch, ct);
-        if (snapshot == null)
+        const string queue = QueueCatalog.QueueFamilyRankedSoloDuo;
+        const string region = AnalyticsRegionCatalog.GlobalRegionCode;
+        if (defaults.Count == 0) return;
+        if (defaults.Count > 4) throw new ArgumentOutOfRangeException(nameof(defaults));
+        var rank = AnalyticsScopeMath.ParseRankTierScope(rankTier);
+        var compact = await ChampionSynergyFactMaterializer.HasCoverageAsync(context, patch, ct);
+        var requested = defaults.ToHashSet();
+        if (compact)
         {
-            snapshot = new AnalyticsResponseSnapshot
-            {
-                Id = Guid.NewGuid(), Feature = "synergies", ScopeKey = snapshotKey, Patch = patch
-            };
-            context.AnalyticsResponseSnapshots.Add(snapshot);
+            // Share one rank join across the primary lanes and other visible lane boards.
+            // Never fan a batch out into raw self-joins while coverage is incomplete.
+            var ids = defaults.Select(d => d.ChampionId).ToArray();
+            var token = AnalyticsScopeMath.ScopeTokenOf(rank);
+            var lanes = await context.ChampionScopeGradeStats.AsNoTracking()
+                .Where(g => g.Patch == patch && g.QueueFamily == queue && g.PlatformRegion == region &&
+                            g.RankScope == token && ids.Contains(g.ChampionId) && !g.IsLowSample &&
+                            g.PickRate >= TieringOptions.MinimumPickShare && ChampionRoleResolver.LaneRoles.Contains(g.Role))
+                .Select(g => new { g.ChampionId, g.Role }).ToListAsync(ct);
+            foreach (var lane in lanes) requested.Add((lane.ChampionId, lane.Role));
         }
-        snapshot.Payload = JsonSerializer.Serialize(result);
-        snapshot.ComputedAtUtc = DateTime.UtcNow;
+        else if (defaults.Count > 1)
+        {
+            // Coverage changed between admission and execution. Retry on a backfill tick.
+            throw new InvalidOperationException("A batch of synergy snapshots requires compact facts.");
+        }
+
+        var keys = requested.ToDictionary(
+            target => CacheKey(target.ChampionId, target.Role, rank.CacheToken, region, queue, patch));
+        var snapshotKeys = keys.Keys.Select(SnapshotKey).ToArray();
+        var existing = await context.AnalyticsResponseSnapshots
+            .Where(row => row.Feature == "synergies" && row.Patch == patch && snapshotKeys.Contains(row.ScopeKey))
+            .ToDictionaryAsync(row => row.ScopeKey, ct);
+        var cutoff = DateTime.UtcNow.AddHours(-6);
+        var due = keys.Where(kv => !existing.TryGetValue(SnapshotKey(kv.Key), out var row) ||
+                                   row.ComputedAtUtc <= cutoff).ToArray();
+        if (due.Length == 0) return;
+        var targets = due.Select(kv => kv.Value).ToArray();
+        var results = compact
+            ? await ComputeFactBatchAsync(targets, rank, region, queue, patch, ct)
+            : [await ComputeAsync(targets[0].ChampionId, targets[0].Role, rank, region, queue, patch, ct)];
+
+        var computedAt = DateTime.UtcNow;
+        for (var i = 0; i < due.Length; i++)
+        {
+            var snapshotKey = SnapshotKey(due[i].Key);
+            if (!existing.TryGetValue(snapshotKey, out var snapshot))
+            {
+                snapshot = new AnalyticsResponseSnapshot
+                {
+                    Id = Guid.NewGuid(), Feature = "synergies", ScopeKey = snapshotKey, Patch = patch
+                };
+                context.AnalyticsResponseSnapshots.Add(snapshot);
+            }
+            snapshot.Payload = JsonSerializer.Serialize(results[i]);
+            snapshot.ComputedAtUtc = computedAt;
+        }
         await context.SaveChangesAsync(ct);
-        await cache.SetAsync(key, result, CacheOptions, tags: ["analytics"], cancellationToken: ct);
+        for (var i = 0; i < due.Length; i++)
+            await cache.SetAsync(due[i].Key, results[i], CacheOptions, tags: ["analytics"], cancellationToken: ct);
     }
 
     private async ValueTask<ChampionSynergiesResponse> ComputeAsync(
@@ -132,7 +172,7 @@ public sealed class ChampionSynergyService(
         CancellationToken ct)
     {
         if (await ChampionSynergyFactMaterializer.HasCoverageAsync(context, patch, ct))
-            return await ComputeFromFactsAsync(championId, role, rankScope, region, queueFamily, patch, ct);
+            return (await ComputeFactBatchAsync([(championId, role)], rankScope, region, queueFamily, patch, ct))[0];
 
         var focalQuery = context.MatchParticipants
             .AsNoTracking()
@@ -192,12 +232,15 @@ public sealed class ChampionSynergyService(
         return BuildResponse(championId, role, rankScope.CacheToken, region, queueFamily, patch, baseline, pairRows);
     }
 
-    private async Task<ChampionSynergiesResponse> ComputeFromFactsAsync(
-        int championId, string role, AnalyticsScopeMath.RankTierScope rankScope,
+    private async Task<ChampionSynergiesResponse[]> ComputeFactBatchAsync(
+        IReadOnlyList<(int ChampionId, string Role)> targets, AnalyticsScopeMath.RankTierScope rankScope,
         string region, string queueFamily, string patch, CancellationToken ct)
     {
+        var champions = targets.Select(t => t.ChampionId).Distinct().ToArray();
+        var lanes = targets.Select(t => t.Role).Distinct().ToArray();
         var query = context.ChampionSynergyFacts.AsNoTracking().Where(fact =>
-            fact.Patch == patch && fact.QueueFamily == queueFamily && fact.ChampionId == championId && fact.Role == role &&
+            fact.Patch == patch && fact.QueueFamily == queueFamily && champions.Contains(fact.ChampionId) &&
+            lanes.Contains(fact.Role) &&
             (fact.PartnerParticipantId == 0 ||
              (fact.PartnerChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(fact.PartnerRole))));
         // Older materializers duplicated a numeric Solo/Duo game into Flex when its stored family
@@ -218,19 +261,28 @@ public sealed class ChampionSynergyService(
         }
         // Read the baseline and partners from the same rank snapshot in one index scan.
         var pairs = await query
-            .GroupBy(fact => new { Baseline = fact.PartnerParticipantId == 0, fact.PartnerChampionId, fact.PartnerRole })
+            .GroupBy(fact => new
+            {
+                fact.ChampionId, fact.Role, Baseline = fact.PartnerParticipantId == 0,
+                fact.PartnerChampionId, fact.PartnerRole
+            })
             .Select(group => new PairAggregateRow
             {
-                Baseline = group.Key.Baseline,
+                ChampionId = group.Key.ChampionId, Role = group.Key.Role, Baseline = group.Key.Baseline,
                 PartnerChampionId = group.Key.PartnerChampionId, PartnerRole = group.Key.PartnerRole,
                 Games = group.Count(), Wins = group.Count(fact => fact.Win)
             }).ToListAsync(ct);
-        var baseline = pairs.Find(row => row.Baseline);
-        if (baseline == null)
-            return Empty(championId, role, rankScope.CacheToken, region, patch, queueFamily);
-        pairs.Remove(baseline);
-        return BuildResponse(championId, role, rankScope.CacheToken, region, queueFamily, patch,
-            new BaselineRow { Games = baseline.Games, Wins = baseline.Wins }, pairs);
+        var grouped = pairs.ToLookup(p => (p.ChampionId, p.Role));
+        return targets.Select(target =>
+        {
+            var rows = grouped[target];
+            var baseline = rows.SingleOrDefault(row => row.Baseline);
+            return baseline == null
+                ? Empty(target.ChampionId, target.Role, rankScope.CacheToken, region, patch, queueFamily)
+                : BuildResponse(target.ChampionId, target.Role, rankScope.CacheToken, region, queueFamily, patch,
+                    new BaselineRow { Games = baseline.Games, Wins = baseline.Wins },
+                    rows.Where(row => !row.Baseline).ToList());
+        }).ToArray();
     }
 
     private static ChampionSynergiesResponse BuildResponse(
@@ -305,6 +357,8 @@ public sealed class ChampionSynergyService(
 
     private sealed class PairAggregateRow
     {
+        public int ChampionId { get; init; }
+        public string Role { get; init; } = string.Empty;
         public bool Baseline { get; init; }
         public int PartnerChampionId { get; init; }
         public string PartnerRole { get; init; } = string.Empty;

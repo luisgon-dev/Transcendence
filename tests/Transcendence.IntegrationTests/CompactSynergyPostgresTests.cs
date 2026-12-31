@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -103,6 +104,70 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
         await factsCache.GetRequiredService<HybridCache>().RemoveByTagAsync("analytics");
         (await facts.GetSynergiesAsync(266, "TOP", "EMERALD_PLUS", "ALL", "solo", patch)).TotalGames.Should().Be(0,
             "rank attribution uses current ranks rather than freezing rank at materialization");
+    }
+
+    [Fact]
+    public async Task Shared_rank_query_publishes_separate_lane_snapshots_and_skips_fresh_pairs()
+    {
+        var commands = new List<string>();
+        var options = new DbContextOptionsBuilder<TranscendenceContext>().UseNpgsql(fixture.ConnectionString)
+            .LogTo(commands.Add, [RelationalEventId.CommandExecuted]).Options;
+        await using var db = new TranscendenceContext(options);
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var patch = $"syn-{Guid.NewGuid():N}"[..12];
+        const string solo = "RANKED_SOLO_DUO";
+        const string tier = "EMERALD_PLUS";
+        db.AnalyticsResponseSnapshots.Add(new AnalyticsResponseSnapshot
+        {
+            Feature = ChampionSynergyFactMaterializer.CoverageFeature, ScopeKey = "global", Patch = patch, Payload = "true"
+        });
+        var player = new Summoner { Id = Guid.NewGuid(), Puuid = Guid.NewGuid().ToString(), PlatformRegion = "NA1", Region = "AMERICAS" };
+        db.Summoners.Add(player);
+        db.Ranks.Add(new Rank { Summoner = player, QueueType = "RANKED_SOLO_5x5", Tier = "DIAMOND" });
+
+        foreach (var (champion, role, count, partner, partnerRole, share) in new[]
+                 {
+                     (157, "MIDDLE", 8, 64, "JUNGLE", .05), (157, "BOTTOM", 6, 40, "UTILITY", .01),
+                     (222, "BOTTOM", 9, 117, "UTILITY", .08), (222, "MIDDLE", 7, 120, "JUNGLE", .001)
+                 })
+        {
+            db.ChampionScopeGradeStats.Add(new ChampionScopeGradeStat
+            {
+                Id = Guid.NewGuid(), Patch = patch, ChampionId = champion, Role = role, PrimaryRole = role,
+                PickRate = share, RankScope = tier, PlatformRegion = "ALL", QueueFamily = solo, ComputedAtUtc = DateTime.UtcNow
+            });
+            for (var index = 0; index < count; index++)
+            {
+                var matchId = Guid.NewGuid();
+                foreach (var baseline in new[] { true, false })
+                    db.ChampionSynergyFacts.Add(new ChampionSynergyFact
+                    {
+                        MatchId = matchId, Patch = patch, QueueFamily = solo, SummonerId = player.Id,
+                        PlatformRegion = "NA1", ChampionId = champion, Role = role, Win = index < 4,
+                        ParticipantId = 1, PartnerParticipantId = baseline ? 0 : 2,
+                        PartnerChampionId = baseline ? 0 : partner, PartnerRole = baseline ? "" : partnerRole
+                    });
+            }
+        }
+        await db.SaveChangesAsync();
+        await using var cache = Cache();
+        var service = new ChampionSynergyService(db, cache.GetRequiredService<HybridCache>(), new AnalyticsPatchQueryService(db));
+        (int ChampionId, string Role)[] profiles = [(157, "MIDDLE"), (222, "BOTTOM")];
+        commands.Clear();
+        await service.RefreshSnapshotsAsync(profiles, tier, patch, default);
+        commands.Where(c => c.Contains("FROM \"ChampionSynergyFacts\"")).Should().ContainSingle()
+            .Which.Should().Contain("\"Ranks\"");
+        foreach (var (champion, lane, expected, partner) in new[]
+                 { (157, "MIDDLE", 8, 64), (157, "BOTTOM", 6, 40), (222, "BOTTOM", 9, 117) })
+        {
+            var result = await service.ReadPublishedSynergiesAsync(champion, lane, tier, "ALL", solo, patch);
+            result!.TotalGames.Should().Be(expected);
+            result.BestPartners.Should().ContainSingle().Which.PartnerChampionId.Should().Be(partner);
+        }
+        (await service.ReadPublishedSynergiesAsync(222, "MIDDLE", tier, "ALL", solo, patch)).Should().BeNull();
+        commands.Clear();
+        await service.RefreshSnapshotsAsync(profiles, tier, patch, default);
+        commands.Should().NotContain(c => c.Contains("FROM \"ChampionSynergyFacts\""));
     }
 
     [Fact]

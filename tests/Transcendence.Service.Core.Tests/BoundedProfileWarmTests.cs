@@ -36,6 +36,8 @@ public sealed class BoundedProfileWarmTests
         services.AddHybridCache();
         services.AddScoped<TranscendenceContext>(_ => new SqliteCompatibleTranscendenceContext(options));
         services.AddSingleton(analytics.Object);
+        var synergies = new Mock<IChampionSynergyService>();
+        services.AddSingleton(synergies.Object);
         await using var provider = services.BuildServiceProvider();
         using var root = provider.CreateScope();
         var db = root.ServiceProvider.GetRequiredService<TranscendenceContext>();
@@ -82,5 +84,23 @@ public sealed class BoundedProfileWarmTests
         (await db.AnalyticsResponseSnapshots.CountAsync(row => row.Feature == "profile-warm")).Should().Be(2);
         analytics.Invocations.Where(call => call.Method.Name == nameof(IChampionAnalyticsService.RefreshDefaultProfileCacheAsync))
             .Select(call => (int)call.Arguments[0]!).Should().Equal(1, 2, 1);
+
+        // Even with serial profile reads, a compact batch can share the rank query.
+        analytics.Setup(service => service.RefreshDefaultProfileCacheAsync(
+            It.IsAny<int>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync("TOP");
+        var progress = db.AnalyticsResponseSnapshots.Where(row => row.Feature == "profile-warm");
+        await progress.ExecuteDeleteAsync();
+        synergies.Setup(s => s.RefreshSnapshotsAsync(
+            It.IsAny<IReadOnlyList<(int, string)>>(), "EMERALD_PLUS", "16.19", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("deferred"));
+        await NewJob(2).ExecuteAsync(CancellationToken.None);
+        (await progress.AnyAsync()).Should().BeFalse("a failed batch must not advance rotation");
+        synergies.Invocations.Should().ContainSingle();
+        var targets = (IReadOnlyList<(int, string)>)synergies.Invocations[0].Arguments[0]!;
+        targets.Should().BeEquivalentTo([(1, "TOP"), (2, "TOP")]);
+        synergies.Reset();
+        await NewJob(2).ExecuteAsync(CancellationToken.None);
+        (await progress.CountAsync()).Should().Be(2);
+        synergies.Invocations.Should().ContainSingle();
     }
 }

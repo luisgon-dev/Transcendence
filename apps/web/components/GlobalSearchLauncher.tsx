@@ -47,9 +47,7 @@ export function GlobalSearchLauncher({
       onClick={(event) => dispatchGlobalSearchOpen(event.currentTarget)}
     >
       <span className="inline-flex items-center gap-2">
-        <span className="font-heading text-sm font-semibold text-muted" aria-hidden="true">
-          /
-        </span>
+        <SearchIcon className="size-5 shrink-0 text-muted" />
         <span className="type-ui">Search by Riot ID or champion</span>
       </span>
       <span className="type-kicker hidden rounded-md border border-border/70 bg-surface/88 px-2 py-1 text-muted sm:inline">

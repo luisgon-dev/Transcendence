@@ -64,7 +64,8 @@ public sealed class BoundedProfileWarmTests
         await NewJob().ExecuteAsync(CancellationToken.None);
         analytics.VerifyNoOtherCalls();
         (await db.AnalyticsResponseSnapshots.AnyAsync()).Should().BeFalse();
-        gate.Setup(g => g.TryAcquire("default-profile-warm", CancellationToken.None, 120))
+        gate.Setup(g => g.TryAcquire("default-profile-warm", CancellationToken.None,
+                It.Is<int?>(seconds => seconds >= 1 && seconds <= 120)))
             .Returns(() => new StorageMaintenanceSlice(null, CancellationToken.None, TimeSpan.FromSeconds(30)));
         await NewJob().ExecuteAsync(CancellationToken.None);
         analytics.VerifyNoOtherCalls(); // Incomplete coverage still needs the backfill budget.
@@ -85,7 +86,7 @@ public sealed class BoundedProfileWarmTests
         analytics.Invocations.Where(call => call.Method.Name == nameof(IChampionAnalyticsService.RefreshDefaultProfileCacheAsync))
             .Select(call => (int)call.Arguments[0]!).Should().Equal(1, 2, 1);
 
-        // Even with serial profile reads, a compact batch can share the rank query.
+        // No failed synergy write can advance the profile's rotation.
         analytics.Setup(service => service.RefreshDefaultProfileCacheAsync(
             It.IsAny<int>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync("TOP");
         var progress = db.AnalyticsResponseSnapshots.Where(row => row.Feature == "profile-warm");
@@ -95,12 +96,30 @@ public sealed class BoundedProfileWarmTests
             .ThrowsAsync(new InvalidOperationException("deferred"));
         await NewJob(2).ExecuteAsync(CancellationToken.None);
         (await progress.AnyAsync()).Should().BeFalse("a failed batch must not advance rotation");
-        synergies.Invocations.Should().ContainSingle();
-        var targets = (IReadOnlyList<(int, string)>)synergies.Invocations[0].Arguments[0]!;
-        targets.Should().BeEquivalentTo([(1, "TOP"), (2, "TOP")]);
+        synergies.Invocations.Should().HaveCount(2);
+        synergies.Invocations.SelectMany(call => (IReadOnlyList<(int, string)>)call.Arguments[0]!)
+            .Should().BeEquivalentTo([(1, "TOP"), (2, "TOP")]);
+
+        // A new roster has five eligible champions. Storage maintenance can take
+        // the gate between groups without discarding the first publication.
+        db.ChampionRoleTierStats.AddRange(Enumerable.Range(6, 4).Select(id =>
+            new ChampionRoleTierStat { Patch = "16.19", ChampionId = id, Role = "TOP", Games = id }));
+        await db.SaveChangesAsync();
+        await provider.GetRequiredService<HybridCache>().RemoveAsync("analytics:profile-warm-candidates:v2:16.19:2");
         synergies.Reset();
-        await NewJob(2).ExecuteAsync(CancellationToken.None);
-        (await progress.CountAsync()).Should().Be(2);
+        var leases = 0;
+        gate.Setup(g => g.TryAcquire("default-profile-warm", CancellationToken.None, It.Is<int?>(seconds => seconds >= 1 && seconds <= 120)))
+            .Returns(() => ++leases == 3 ? null : new StorageMaintenanceSlice(null, CancellationToken.None, TimeSpan.FromSeconds(30)));
+        await NewJob(5).ExecuteAsync(CancellationToken.None);
+        leases.Should().Be(3);
+        (await progress.Select(row => row.ScopeKey).SingleAsync()).Should().Be("EMERALD_PLUS:9");
         synergies.Invocations.Should().ContainSingle();
+        synergies.Reset();
+        await NewJob(5).ExecuteAsync(CancellationToken.None);
+        (await progress.CountAsync()).Should().Be(5);
+        synergies.Invocations.Should().HaveCount(2);
+        var groups = synergies.Invocations.Select(call => (IReadOnlyList<(int, string)>)call.Arguments[0]!).ToList();
+        groups[0].Should().Equal([(8, "TOP")]);
+        groups[1].Should().BeEquivalentTo([(7, "TOP"), (6, "TOP"), (1, "TOP"), (9, "TOP")]);
     }
 }

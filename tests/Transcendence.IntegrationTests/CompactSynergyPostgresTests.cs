@@ -168,6 +168,19 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
         commands.Clear();
         await service.RefreshSnapshotsAsync(profiles, tier, patch, default);
         commands.Should().NotContain(c => c.Contains("FROM \"ChampionSynergyFacts\""));
+
+        var legacy = await db.AnalyticsResponseSnapshots.SingleAsync(row =>
+            row.Feature == "synergies" && row.Patch == patch && row.ScopeKey.Contains(":222:BOTTOM:"));
+        var current = System.Text.Json.JsonSerializer.Deserialize<ChampionSynergiesResponse>(legacy.Payload)!;
+        legacy.Payload = System.Text.Json.JsonSerializer.Serialize(current with { OtherPartners = null, MinimumPairGames = null });
+        await db.SaveChangesAsync();
+        commands.Clear();
+        await service.RefreshSnapshotsAsync(profiles, tier, patch, default);
+        commands.Where(c => c.Contains("FROM \"ChampionSynergyFacts\"")).Should().ContainSingle();
+        var upgraded = await service.ReadPublishedSynergiesAsync(222, "BOTTOM", tier, "ALL", solo, patch);
+        upgraded!.OtherPartners.Should().NotBeNull();
+        upgraded.MinimumPairGames.Should().BePositive();
+        upgraded.TotalGames.Should().Be(current.TotalGames);
     }
 
     [Fact]

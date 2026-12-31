@@ -8,6 +8,7 @@ import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
 import { GlobalSearchLauncher } from "@/components/GlobalSearchLauncher";
 import { TierBadge } from "@/components/TierBadge";
 import { UpdatedAgo } from "@/components/UpdatedAgo";
+import { buttonClassName } from "@/components/ui/buttonStyles";
 import { DataBar } from "@/components/ui/DataBar";
 import { ArrowCornerIcon } from "@/components/ui/icons";
 import { LaneIcon } from "@/components/ui/LaneIcon";
@@ -56,7 +57,7 @@ const PICK_ROW = cn(
 );
 
 // A famous account that proves the profile surface works without making the
-// visitor type anything. The hero search is how a visitor reaches their own.
+// visitor type anything. The main search is how a visitor reaches their own.
 const SAMPLE_PROFILE = {
   label: "Hide on bush#KR1",
   href: "/lol/summoners/kr/Hide%20on%20bush-KR1"
@@ -149,9 +150,9 @@ async function MainAccountLink() {
   );
 }
 
-// The corpus behind every number on the page, as one quiet line under the hero. Figures the
+// The corpus behind every number on the page, as one line under the lane rankings. Figures the
 // backend could not determine are left out rather than shown as zero.
-const DATASET_LINE_LAYOUT = "relative mt-8 flex min-h-[124px] flex-wrap content-start items-center justify-between gap-x-6 gap-y-3 border-t border-border/60 pt-5 sm:min-h-[84px] lg:min-h-[60px]";
+const DATASET_LINE_LAYOUT = "flex min-h-32 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-y border-border/70 py-4 sm:min-h-24 lg:min-h-20";
 
 async function DatasetLine() {
   const stats = await fetchDatasetStats();
@@ -160,7 +161,7 @@ async function DatasetLine() {
   return (
     <div className={DATASET_LINE_LAYOUT}>
       {stats ? (
-        <ul aria-label="Dataset" className="type-note flex flex-wrap gap-x-5 gap-y-1 text-muted">
+        <ul aria-label="Dataset" className="type-note flex flex-1 basis-3xl flex-wrap gap-x-5 gap-y-1 text-muted">
           <li>
             <span className={figure}>{formatCount(stats.matchesStored)}</span> matches tracked
           </li>
@@ -192,29 +193,78 @@ async function DatasetLine() {
       ) : (
         <p className="type-note text-muted">Dataset figures are temporarily unavailable.</p>
       )}
-      <Link href="/about" className={INLINE_LINK}>
-        How it&apos;s collected
-        <ArrowCornerIcon className="h-3 w-3" />
-      </Link>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <Suspense fallback={null}><MainAccountLink /></Suspense>
+        <Link href="/about" className={INLINE_LINK}>
+          How it&apos;s collected
+          <ArrowCornerIcon className="h-3 w-3" />
+        </Link>
+      </div>
     </div>
   );
 }
 
-function SearchHeading() {
-  return <h1 id="home-heading" className="type-display mt-4">Find your League profile</h1>;
+function SearchAndLanes() {
+  return (
+    <div className="grid min-w-0 gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center lg:gap-6">
+      <h1 className="sr-only">League of Legends player search and champion rankings</h1>
+      <GlobalSearchLauncher className="h-14 w-full justify-between bg-surface px-4 ring-offset-surface" />
+      <nav aria-label="Tier lists by lane" className="grid grid-cols-5 gap-1 lg:flex lg:items-center">
+        {LANE_ROLES.map(role => (
+          <Link key={role} href={`/lol/tierlist?role=${role}`} prefetch={false}
+            aria-label={`${roleDisplayLabel(role)} tier list`}
+            className={cn("flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-control text-xs font-semibold text-fg/80 transition-colors hover:bg-surface-2 hover:text-fg sm:flex-row sm:gap-2 sm:px-3 sm:text-sm", FOCUS_RING)}>
+            <LaneIcon role={role} className="size-5 text-muted" />
+            {roleDisplayLabel(role)}
+          </Link>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+function FeaturedPlaceholder({ loading = false }: { loading?: boolean }) {
+  if (loading) {
+    return (
+      <div className="landing-hero" aria-hidden="true">
+        <div className="grid w-full max-w-sm gap-5 motion-safe:animate-pulse">
+          <div className="h-3 w-44 rounded-sm bg-surface-2" />
+          <div className="h-10 w-3/5 rounded-control bg-surface-2 lg:h-14" />
+          <div className="h-9 rounded-control bg-surface-2" />
+          <div className="h-11 w-36 rounded-control bg-surface-2" />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <section className="landing-hero" aria-labelledby="browse-heading">
+      <div className="grid max-w-lg justify-items-start gap-5">
+        <h2 id="browse-heading" className="type-hero-title">Explore champions</h2>
+        <p className="text-muted">Lane rankings are temporarily unavailable. Browse champion abilities, builds and matchups.</p>
+        <Link href="/lol/champions" className={buttonClassName()}>Browse champions <ArrowCornerIcon className="size-4" /></Link>
+      </div>
+    </section>
+  );
 }
 
 async function FeaturedPick() {
   const { champions, patch, tierEntries } = await loadHomeLiveData();
-  const lead = tierEntries.find((entry) => !entry.isLowSample && !entry.isOffMeta);
-  const leadChamp = lead && champions[String(lead.championId)];
-  if (!lead || !leadChamp) return <SearchHeading />;
+  const lead = tierEntries.find(entry => !entry.isLowSample && !entry.isOffMeta && champions[String(entry.championId)]);
+  if (!lead) return <FeaturedPlaceholder />;
+  const champion = champions[String(lead.championId)];
+  const role = roleDisplayLabel(lead.role);
+  const rates = [
+    ["Win rate", formatPercent(lead.winRate, { input: "ratio" })],
+    ["Pick rate", formatPercent(lead.pickRate, { input: "ratio" })],
+    ["Ban rate", formatPercent(lead.banRate, { input: "ratio" })],
+    ["Games", formatGames(lead.games)]
+  ];
 
   return (
-    <>
+    <section aria-labelledby="featured-pick" className="landing-hero">
       <div aria-hidden className="landing-hero-art">
         <Image
-          src={`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${leadChamp.id}_0.jpg`}
+          src={`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${champion.id}_0.jpg`}
           alt=""
           fill
           preload
@@ -223,59 +273,52 @@ async function FeaturedPick() {
           className="object-cover object-[50%_22%]"
         />
       </div>
-      <div className="pt-32 sm:pt-40 lg:pt-0">
-        <p className="type-kicker text-muted">
-          {patch ? `Patch ${patch} · ` : null}Emerald+
-        </p>
-        <h1 id="home-heading" className="type-display mt-4">
-          {championDisplayName(leadChamp)} tops the {roleDisplayLabel(lead.role).toLowerCase()} tier list.
-        </h1>
-        <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
-          <TierBadge tier={lead.tier} size="md" />
-          <DataBar value={lead.winRate} games={lead.games} />
-          <span className="type-note type-tabular text-muted tabular-nums">
-            {formatGames(lead.games)} games · {formatPercent(lead.pickRate)} pick ·{" "}
-            {formatPercent(lead.banRate)} ban
-          </span>
-          <Link
-            href={`/lol/champions/${lead.championId}?role=${lead.role}`}
-            className={INLINE_LINK}
-          >
-            Builds and matchups
-            <ArrowCornerIcon className="h-3 w-3" />
+      <div className="grid w-full max-w-lg gap-4 lg:gap-6">
+        <p className="type-kicker text-muted">{patch ? `Patch ${patch} · ` : ""}Solo/Duo · Emerald+</p>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <h2 id="featured-pick" className="type-display wrap-anywhere">{championDisplayName(champion)}</h2>
+          <div className="inline-flex items-center gap-2 text-sm font-semibold text-fg">
+            <TierBadge tier={lead.tier} size="md" />
+            <LaneIcon role={lead.role} className="size-4 text-muted" /> {role}
+          </div>
+        </div>
+        <dl className="flex max-w-md flex-wrap justify-between gap-x-2 gap-y-3">
+          {rates.map(([label, value]) => (
+            <div key={label} className="grid gap-0.5">
+              <dt className="type-caption text-muted">{label}</dt>
+              <dd className="type-tabular text-base font-semibold tabular-nums text-fg sm:text-xl">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:gap-x-6">
+          <Link href={`/lol/champions/${lead.championId}?role=${lead.role}${patch ? `&patch=${encodeURIComponent(patch)}` : ""}`}
+            className={buttonClassName({ className: "px-3 text-sm sm:px-4" })}>
+            View build <ArrowCornerIcon className="size-4" />
+          </Link>
+          <Link href={`/lol/tierlist?role=${lead.role}${patch ? `&patch=${encodeURIComponent(patch)}` : ""}`}
+            className={cn("inline-flex min-h-11 items-center gap-1 rounded-md text-sm font-semibold text-fg hover:underline", FOCUS_RING)}>
+            {role} rankings <ArrowCornerIcon className="size-3" />
           </Link>
         </div>
       </div>
-    </>
+    </section>
   );
 }
 
 export default function LandingPage() {
   return (
-    <div className="grid gap-8 md:gap-10">
-      <section aria-labelledby="home-heading" className="landing-hero">
-        <div className="max-w-xl lg:my-auto">
-          <Suspense fallback={<SearchHeading />}>
-            <FeaturedPick />
-          </Suspense>
+    <div className="grid min-w-0 gap-5 md:gap-7">
+      <SearchAndLanes />
+      <Suspense fallback={<FeaturedPlaceholder loading />}>
+        <FeaturedPick />
+      </Suspense>
 
-          <div className="mt-8 grid gap-3">
-            <GlobalSearchLauncher className="h-14 w-full ring-offset-surface" />
-            <div className="min-h-7">
-              <Suspense fallback={null}>
-                <MainAccountLink />
-              </Suspense>
-            </div>
-          </div>
-        </div>
-
-        <Suspense fallback={<div aria-hidden className={DATASET_LINE_LAYOUT} />}>
-          <DatasetLine />
-        </Suspense>
-      </section>
-
-      <Suspense fallback={null}>
+      <Suspense fallback={<div aria-hidden className="page-panel min-h-80" />}>
         <LanePreviews />
+      </Suspense>
+
+      <Suspense fallback={<div aria-hidden className={DATASET_LINE_LAYOUT} />}>
+        <DatasetLine />
       </Suspense>
 
       <section aria-labelledby="phases-heading" className="grid gap-4">
@@ -308,8 +351,9 @@ export default function LandingPage() {
 }
 
 async function LanePreviews() {
-  const { version, champions, patchSelection, tierEntries } = await loadHomeLiveData();
-  const strongest = tierEntries.filter((entry) => !entry.isLowSample && !entry.isOffMeta);
+  const { version, champions, patch, patchSelection, tierEntries } = await loadHomeLiveData();
+  const strongest = tierEntries.filter(entry => !entry.isLowSample && !entry.isOffMeta && champions[String(entry.championId)]);
+  const patchQuery = patch ? `&patch=${encodeURIComponent(patch)}` : "";
   const starters = new Map(selectStarterPicks(tierEntries, champions).map((p) => [p.role, p]));
   const lanes = LANE_ROLES.map((role) => ({
     role,
@@ -329,7 +373,7 @@ async function LanePreviews() {
                 Strongest by lane
               </h2>
               <p className="type-note mt-1 text-muted">
-                Grades weigh win rate against the lane average, how often each champion is picked, and sample size.
+                Solo/Duo · Emerald+{patch ? ` · Patch ${patch}` : ""} · Low samples and off-meta picks excluded.
               </p>
             </div>
             <Link href="/lol/tierlist" className={INLINE_LINK}>
@@ -365,7 +409,7 @@ async function LanePreviews() {
                       return (
                         <li key={entry.championId}>
                           <Link
-                            href={`/lol/champions/${entry.championId}?role=${entry.role}`}
+                            href={`/lol/champions/${entry.championId}?role=${entry.role}${patchQuery}`}
                             className={cn(PICK_ROW, featured ? "py-2" : "py-1.5")}
                           >
                             <Image
@@ -408,7 +452,7 @@ async function LanePreviews() {
                   {starter && !picks.some((p) => p.championId === starter.championId) ? (
                     <div className="mt-auto pt-3">
                       <Link
-                        href={`/lol/champions/${starter.championId}?role=${starter.role}`}
+                        href={`/lol/champions/${starter.championId}?role=${starter.role}${patchQuery}`}
                         className={cn(
                           "group type-note flex items-center gap-2 rounded-sm border-t border-border/60 pt-3 text-muted",
                           FOCUS_RING

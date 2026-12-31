@@ -483,9 +483,11 @@ not outrank supported pairings. The same `synergies` payload is included by the 
   When the active Solo/Duo global Emerald+ primary role has a bounded sample available, the profile
   can return it as `Ready` until a complete result is available. `builds.sampledGames` counts the
   scoped games in that sample, independent of the grade total. The worker takes up to 128
-  rank-qualified participants from a window of at most 512 matching champion and lane records
+  rank-qualified participants from completed games in a window of at most 512 matching champion and lane records
   in descending internal match ID order. This temporary sample can overrepresent recent imports.
-  The field is null or absent for full results.
+  The field is null or absent for full results. New builds exclude early surrenders and incomplete
+  results. Ranked Rift games must last at least five minutes. Existing snapshots keep their original
+  timestamp while the worker refreshes them.
 - Set `includeOptionalSections=false` to skip synergy and recommendation reads and return null for those two fields.
   Fetch them with `GET /api/lol/analytics/champions/{championId}/profile/sections` using the profile's
   effective `patch` and `role` and the same `queue`, `region`, and `rankTier`. This route serves published

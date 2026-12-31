@@ -8,6 +8,7 @@ using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Jobs;
+using Transcendence.Service.Core.Services.RiotApi;
 using Transcendence.Service.Core.Services.StaticData.Models;
 
 namespace Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -18,13 +19,17 @@ internal sealed record ChampionBuildInput(ChampionBuildParticipant Participant, 
 internal sealed class ChampionBuildInputSource(TranscendenceContext db, string patch, int champion, string role)
 {
     internal const int PageSize = 128;
-    private sealed record RevisionRow(Guid Id, string Revision);
-    private sealed record UpgradeRow(Guid Id, string Revision, string Legacy);
-    private sealed record CapturedRow(Guid Id, string Revision, Guid MatchId, int ParticipantId, bool Win, int Spell1, int Spell2,
+    private sealed record RevisionRow(Guid Id, string Revision, bool Excluded);
+    private sealed record UpgradeRow(Guid Id, string Revision, bool Excluded, string Legacy);
+    private sealed record CapturedRow(Guid Id, string Revision, bool Excluded, Guid MatchId, int ParticipantId, bool Win, int Spell1, int Spell2,
         string Region, string[] RankTiers, int[] Items, string Runes, string Purchases, string? Sequence, string? FirstThree, string? MaxOrder);
 
+    // Keep the full membership walk on the covering index. Capture and verification
+    // check completion on the pages where we already read the player and match rows.
     private IQueryable<MatchParticipant> Members => db.MatchParticipants.AsNoTracking()
-        .OnPatch(patch).FromSuccessfulMatches().InRankedSoloQueue().Where(p => p.ChampionId == champion && p.TeamPosition == role);
+        .OnPatch(patch).FromSuccessfulMatches().InRankedSoloQueue()
+        .Where(p => champion > 0 && ChampionRoleResolver.LaneRoles.Contains(role) &&
+            p.ChampionId == champion && p.TeamPosition == role);
 
     internal Task<List<Guid>> MembersAsync(CancellationToken ct) => Members.Select(p => p.Id).ToListAsync(ct);
 
@@ -34,7 +39,8 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
         // on a sparse patch. Only eligible players should consume the expensive timeline page.
         var candidates = Members.OrderByDescending(p => p.MatchId)
             .Select(p => new { p.Id, p.MatchId }).Take(PageSize * 4);
-        var eligible = AnalyticsScopeMath.ApplyRankTierScopeToParticipants(db.MatchParticipants.AsNoTracking(),
+        var eligible = AnalyticsScopeMath.ApplyRankTierScopeToParticipants(db.MatchParticipants.AsNoTracking()
+            .ForChampionAnalytics(QueueCatalog.QueueFamilyRankedSoloDuo),
             AnalyticsScopeMath.ParseRankTierScope(rank), db.Ranks.AsNoTracking());
         var ids = await (from candidate in candidates
                          join player in eligible on candidate.Id equals player.Id
@@ -47,7 +53,7 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
     internal async Task<(string Revision, List<ChampionBuildInput> Inputs)> CaptureAsync(Guid[] ids, CancellationToken ct)
     {
         var rows = await QueryAsync<CapturedRow>(ids, ReadKind.Capture, ct);
-        var inputs = rows.Select(r =>
+        var inputs = rows.Where(r => !r.Excluded).Select(r =>
         {
             var skill = TimelineBuildParser.ReadSkillOrder(champion, r.Sequence, r.FirstThree, r.MaxOrder);
             return new ChampionBuildInput(new ChampionBuildParticipant(r.Id, r.Win, r.MatchId, r.ParticipantId,
@@ -55,7 +61,7 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
                 r.Region, r.RankTiers, new ChampionBuildPathBuilder.BuildPathSample(r.Win, r.Spell1, r.Spell2,
                     JsonSerializer.Deserialize<ChampionBuildPathBuilder.BuildPurchaseRow[]>(r.Purchases)!, skill?.FirstThree, skill?.MaxOrder));
         }).ToList();
-        return (Hash(rows.Select(r => (r.Id, r.Revision))), inputs);
+        return (Hash(rows.Select(r => (r.Id, r.Excluded ? Exclusion(r.Id) : r.Revision))), inputs);
     }
 
     // A version-1 page predates database-owned item/rune stamps. Read its old
@@ -63,15 +69,20 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
     internal async Task<string?> UpgradeAsync(Guid[] ids, string saved, CancellationToken ct)
     {
         var rows = await QueryAsync<UpgradeRow>(ids, ReadKind.Upgrade, ct);
-        if (rows.Count != ids.Length || saved != Hash(rows.Select(r => (r.Id, r.Legacy)), "v1.")) return null;
+        if (rows.Count != ids.Length || rows.Any(r => r.Excluded) ||
+            saved != Hash(rows.Select(r => (r.Id, r.Legacy)), "v1.")) return null;
         return Hash(rows.Select(r => (r.Id, r.Revision)));
     }
 
     internal async Task<bool> VerifyAsync(Guid[] ids, string saved, CancellationToken ct)
     {
         var rows = await QueryAsync<RevisionRow>(ids, ReadKind.Verify, ct);
-        return rows.Count == ids.Length && saved == Hash(rows.Select(r => (r.Id, r.Revision)));
+        return rows.Count == ids.Length && saved == Hash(rows.Select(r => (r.Id, r.Excluded ? Exclusion(r.Id) : r.Revision)));
     }
+
+    // An excluded member still has to be present. Mark the exclusion in the proof
+    // so a corrected result invalidates the page in either direction. Valid v2 pages stay reusable.
+    private static string Exclusion(Guid id) => $"excluded:{id:N}";
 
     private static string Hash(IEnumerable<(Guid Id, string Revision)> rows, string version = "v2.") =>
         version + Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(string.Concat(rows.OrderBy(r => r.Id).Select(r => r.Revision)))));
@@ -118,7 +129,9 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
         var query = $"""
             SELECT p."Id",encode(sha256(convert_to(jsonb_build_array(p."Id",p."MatchId",p."ParticipantId",p."Win",
                 p."SummonerSpell1Id",p."SummonerSpell2Id",m."PlatformRegion",r.tiers,p."LoadoutRevision",t.rev,s."Sequence",s."FirstThree",s."MaxOrder")::text,'UTF8')),'hex') AS "Revision"
-                {captureFields}{legacy}
+                ,(p."GameEndedInEarlySurrender" IS TRUE OR m."Duration" < 300 OR
+                    upper(m."EndOfGameResult") IS DISTINCT FROM 'GAMECOMPLETE') AS "Excluded"
+            {captureFields}{legacy}
             FROM "MatchParticipants" p JOIN "Matches" m ON m."Id"=p."MatchId"
             LEFT JOIN LATERAL (SELECT array_agg(DISTINCT x."Tier" ORDER BY x."Tier") AS tiers FROM "Ranks" x
                 WHERE x."SummonerId"=p."SummonerId" AND x."QueueType"=ANY(@queues)) r ON TRUE

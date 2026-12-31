@@ -89,8 +89,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             .AsNoTracking()
             .Where(mp => mp.ChampionId == championId)
             .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InAnalyticsQueue(normalizedQueue);
+            .ForChampionAnalytics(normalizedQueue);
 
         if (AnalyticsQueueCatalog.HasRoles(normalizedQueue))
             baseQuery = baseQuery.Where(mp => mp.TeamPosition == effectiveRole);

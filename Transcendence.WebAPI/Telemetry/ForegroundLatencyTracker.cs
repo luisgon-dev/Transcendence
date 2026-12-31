@@ -7,22 +7,37 @@ namespace Transcendence.WebAPI.Telemetry;
 
 public sealed class ForegroundLatencyTracker
 {
-    private static readonly int[] BoundsMilliseconds = [25, 50, 100, 200, 350, 500, 750, 1000, 1500, 2500, 5000, 10_000, 30_000, 60_000];
-    private readonly int[] buckets = new int[BoundsMilliseconds.Length];
-    private readonly Queue<(DateTimeOffset AtUtc, int[] Buckets)> recent = new();
+    // The worker compares p95 with whole-millisecond limits. Rounding 1,501 ms
+    // up to a 2,500 ms bucket can defer every incremental job for a minute.
+    private const int MaxMilliseconds = 60_000;
+    private readonly Interval[] intervals = [new(), new(), new(), new()];
     private readonly object sync = new();
-    private int samples;
+    private int current;
     private DateTimeOffset? lastDrainAtUtc;
+
+    private sealed class Interval
+    {
+        public readonly int[] Counts = new int[MaxMilliseconds + 1];
+        public DateTimeOffset AtUtc;
+        public int Samples;
+
+        public void Clear()
+        {
+            if (Samples == 0) return;
+            Array.Clear(Counts);
+            Samples = 0;
+        }
+    }
 
     public void Record(TimeSpan duration)
     {
-        var milliseconds = Math.Clamp(duration.TotalMilliseconds, 0, BoundsMilliseconds[^1]);
-        var bucket = Array.FindIndex(BoundsMilliseconds, value => value >= milliseconds);
+        var bucket = (int)Math.Clamp(duration.Ticks / TimeSpan.TicksPerMillisecond, 0, MaxMilliseconds);
         lock (sync)
         {
-            if (samples == int.MaxValue) return;
-            buckets[bucket]++;
-            samples++;
+            var interval = intervals[current];
+            if (interval.Samples == int.MaxValue) return;
+            interval.Counts[bucket]++;
+            interval.Samples++;
         }
     }
 
@@ -30,36 +45,38 @@ public sealed class ForegroundLatencyTracker
     {
         lock (sync)
         {
+            var active = intervals[current];
             if (lastDrainAtUtc is { } previous && now - previous > TimeSpan.FromMinutes(1))
-                Array.Clear(buckets);
+                active.Clear();
             lastDrainAtUtc = now;
-            recent.Enqueue((now, (int[])buckets.Clone()));
-            while (recent.Count > 4 || recent.TryPeek(out var first) && now - first.AtUtc >= TimeSpan.FromMinutes(1))
-                recent.Dequeue();
-            var totals = new long[BoundsMilliseconds.Length];
-            foreach (var interval in recent)
-            for (var index = 0; index < totals.Length; index++)
-                totals[index] += interval.Buckets[index];
-            var total = totals.Sum();
-            var target = (long)Math.Ceiling(total * 0.95);
-            var percentile = 0;
-            long cumulative = 0;
-            if (total > 0)
+            active.AtUtc = now;
+
+            long total = 0;
+            foreach (var interval in intervals)
             {
-                for (var index = 0; index < totals.Length; index++)
-                {
-                    cumulative += totals[index];
-                    if (cumulative < target) continue;
-                    percentile = BoundsMilliseconds[index];
-                    break;
-                }
+                if (now - interval.AtUtc >= TimeSpan.FromMinutes(1)) interval.Clear();
+                total += interval.Samples;
             }
 
-            var result = new ForegroundLatencySample(now, (int)Math.Min(int.MaxValue, total), percentile);
-            Array.Clear(buckets);
-            samples = 0;
-            return result;
+            var percentile = ReadP95(total);
+            current = (current + 1) % intervals.Length;
+            intervals[current].Clear();
+            return new ForegroundLatencySample(now, (int)Math.Min(int.MaxValue, total), percentile);
         }
+    }
+
+    private int ReadP95(long total)
+    {
+        if (total == 0) return 0;
+        // ceil(0.95 * total) with integer arithmetic.
+        var remaining = total - total / 20;
+        for (var milliseconds = 0; milliseconds < MaxMilliseconds; milliseconds++)
+        {
+            foreach (var interval in intervals)
+                remaining -= interval.Counts[milliseconds];
+            if (remaining <= 0) return milliseconds;
+        }
+        return MaxMilliseconds;
     }
 
     public async Task MeasureAsync(HttpContext context, RequestDelegate next)

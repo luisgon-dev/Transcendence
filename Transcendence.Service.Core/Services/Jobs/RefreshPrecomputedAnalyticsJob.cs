@@ -18,8 +18,9 @@ namespace Transcendence.Service.Core.Services.Jobs;
 /// long build sweep cannot delay matchup freshness, and neither surface extends this job's ownership.
 /// </summary>
 [DisableConcurrentExecution(nameof(RefreshPrecomputedAnalyticsJob) + "." + nameof(ExecuteAsync), 30 * 60)]
-[AutomaticRetry(Attempts = 0)]
-[Transcendence.Service.Core.Services.Operations.StorageMaintenanceWork]
+[AutomaticRetry(Attempts = 5, DelaysInSeconds = [83, 211, 457, 743, 1019],
+    OnlyOn = [typeof(StorageMaintenanceBusyException)], OnAttemptsExceeded = AttemptsExceededAction.Delete)]
+[StorageMaintenanceWork(RetryOnContention = true)]
 public class RefreshPrecomputedAnalyticsJob(
     TranscendenceContext db,
     IPrecomputedAnalyticsRefresher refresher,
@@ -29,6 +30,7 @@ public class RefreshPrecomputedAnalyticsJob(
     IOptions<MatchArchiveOptions> archiveOptions)
 {
     [Queue(HangfireQueues.AnalyticsBatch)]
+    [CoalesceAnalyticsRun(SkipSuperseded = true)]
     public Task ExecuteAsync(CancellationToken ct) => ExecuteCoreAsync(null, ct);
 
     [Queue(HangfireQueues.AnalyticsBatch)]

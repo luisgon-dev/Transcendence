@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { SearchIcon } from "@/components/ui/icons";
 import { Select } from "@/components/ui/Select";
+import { championCommands, type ChampionSearchItem } from "@/lib/championSearch";
 import { recordJourney } from "@/lib/journeyMetrics";
 import { GLOBAL_SEARCH_OPEN_EVENT, isGlobalSearchShortcut } from "@/lib/globalSearch";
 import { buildLolPublicSummonerSearchPath } from "@/lib/lolPublicApi";
@@ -15,12 +16,6 @@ import { LOL_REGION_OPTIONS } from "@/lib/lolRegions";
 import { encodeRiotIdPath, parseRiotIdInput } from "@/lib/riotid";
 import { searchMatchScore } from "@/lib/searchNormalization";
 import { championIconUrl } from "@/lib/staticData";
-
-type ChampionSearchItem = {
-  championId: number;
-  name: string;
-  slug: string;
-};
 
 type ChampionsResponse = {
   version: string;
@@ -171,9 +166,15 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
   const [summonerResults, setSummonerResults] = useState<SummonerSearchItem[]>([]);
   const [summonerLoading, setSummonerLoading] = useState(false);
 
-  const debouncedQuery = useDebouncedValue(query, 120);
-  const trimmedQuery = debouncedQuery.trim();
-  const parsedRiotId = parseRiotIdInput(query.trim());
+  const trimmedQuery = query.trim();
+  const debouncedQuery = useDebouncedValue(trimmedQuery, 150);
+  const parsedRiotId = parseRiotIdInput(trimmedQuery);
+  const championResults = useMemo(
+    () => championCommands(champions, trimmedQuery, buildLabEnabled),
+    [buildLabEnabled, champions, trimmedQuery]
+  );
+  const lookupPlayer = trimmedQuery.length >= 2 && !parsedRiotId &&
+    (!championResults[0] || championResults[0].action === "overview");
 
   useEffect(() => {
     function openPalette() {
@@ -236,7 +237,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
   }, [championsLoaded, open]);
 
   useEffect(() => {
-    if (!open || trimmedQuery.length < 2) {
+    if (!open || !lookupPlayer || trimmedQuery !== debouncedQuery) {
       setSummonerResults([]);
       setSummonerLoading(false);
       return;
@@ -276,28 +277,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
       });
 
     return () => abortController.abort();
-  }, [open, region, trimmedQuery]);
-
-  const championResults = useMemo(() => {
-    if (!trimmedQuery) return champions.slice(0, 5);
-    return champions
-      .map((champion) => ({
-        champion,
-        score: Math.min(
-          searchMatchScore(champion.name, trimmedQuery) ?? Number.POSITIVE_INFINITY,
-          searchMatchScore(champion.slug, trimmedQuery) ?? Number.POSITIVE_INFINITY
-        )
-      }))
-      .filter((result) => Number.isFinite(result.score))
-      .sort(
-        (a, b) =>
-          a.score - b.score ||
-          a.champion.name.length - b.champion.name.length ||
-          a.champion.name.localeCompare(b.champion.name)
-      )
-      .slice(0, 8)
-      .map((result) => result.champion);
-  }, [champions, trimmedQuery]);
+  }, [debouncedQuery, lookupPlayer, open, region, trimmedQuery]);
 
   const navigationResults = useMemo(() => {
     const navigationItems = buildLabEnabled
@@ -320,51 +300,24 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
     ? resultValue("direct-player", `${parsedRiotId.gameName}-${parsedRiotId.tagLine}-${region}`)
     : null;
 
+  const firstPlayer = summonerResults[0];
+  const preferredValue = directPlayerValue ?? (
+    championResults[0] ? resultValue("champion", championResults[0].href) :
+    navigationResults[0] ? resultValue("navigation", navigationResults[0].href) :
+    firstPlayer ? resultValue("player", `${firstPlayer.platformRegion}-${firstPlayer.gameName}-${firstPlayer.tagLine}`) :
+    ""
+  );
+
+  // A late player response must not move the cursor away from a shortcut.
   useLayoutEffect(() => {
-    if (!open) return;
-    if (directPlayerValue) {
-      setSelectedValue(directPlayerValue);
-      return;
-    }
-    if (championResults[0]) {
-      setSelectedValue(resultValue("champion", championResults[0].championId));
-      return;
-    }
-    if (navigationResults[0]) {
-      setSelectedValue(resultValue("navigation", navigationResults[0].href));
-      return;
-    }
-    if (summonerResults[0]) {
-      setSelectedValue(
-        resultValue(
-          "player",
-          `${summonerResults[0].platformRegion}-${summonerResults[0].gameName}-${summonerResults[0].tagLine}`
-        )
-      );
-      return;
-    }
-    setSelectedValue("");
-  }, [
-    championResults,
-    directPlayerValue,
-    navigationResults,
-    open,
-    summonerResults
-  ]);
+    if (open) setSelectedValue(preferredValue);
+  }, [open, preferredValue, trimmedQuery]);
 
-  const prefetchTargets = useMemo(() => {
-    const targets = championResults
-      .slice(0, 3)
-      .map((champion) => `/lol/champions/${champion.championId}`);
-    if (directPlayerPath) targets.push(directPlayerPath);
-    for (const item of navigationResults.slice(0, 2)) targets.push(item.href);
-    return targets;
-  }, [championResults, directPlayerPath, navigationResults]);
-
+  const firstPath = directPlayerPath ?? championResults[0]?.href ?? navigationResults[0]?.href;
   useEffect(() => {
-    if (!open) return;
-    for (const target of prefetchTargets) router.prefetch(target);
-  }, [open, prefetchTargets, router]);
+    if (!open || !firstPath || trimmedQuery.length < 2 || trimmedQuery !== debouncedQuery) return;
+    router.prefetch(firstPath.split("#")[0]);
+  }, [debouncedQuery, firstPath, open, router, trimmedQuery]);
 
   function navigate(path: string) {
     if (path.startsWith("/lol/summoners/")) recordJourney("lookup_started");
@@ -376,30 +329,43 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
 
   function renderChampionGroup() {
     if (championResults.length === 0) return null;
+    const shortcuts = championResults.length > 1 && championResults[0].action === "overview" &&
+      championResults[1].champion === championResults[0].champion;
     return (
       <ResultGroup heading="Champions">
-        {championResults.map((champion) => (
+        {!trimmedQuery ? (
+          <p className="px-2 pb-2 text-sm text-muted">Try “Jinx counters” or {buildLabEnabled ? "“Jinx bot vs Cait”" : "“TF pro”"}</p>
+        ) : null}
+        {championResults.map(({ champion, href, label }, index) => (
           <Command.Item
-            key={champion.championId}
-            value={resultValue("champion", champion.championId)}
-            onSelect={() => navigate(`/lol/champions/${champion.championId}`)}
+            key={href}
+            aria-label={`${champion.name} ${label}`}
+            value={resultValue("champion", href)}
+            onSelect={() => navigate(href)}
             className={RESULT_ITEM_CLASS}
           >
-            {ddragonVersion ? (
-              <Image
-                src={championIconUrl(ddragonVersion, champion.slug)}
-                alt=""
-                width={34}
-                height={34}
-                className="size-[34px] rounded-md"
-              />
+            {shortcuts && index > 0 ? (
+              <>
+                <span aria-hidden="true" className="w-[34px] text-center text-muted">↳</span>
+                <span className="text-sm font-medium">{label}</span>
+              </>
             ) : (
-              <span className="size-[34px] rounded-md bg-surface-2" />
+              <>
+                {ddragonVersion ? (
+                  <Image
+                    src={championIconUrl(ddragonVersion, champion.slug)}
+                    alt=""
+                    width={34}
+                    height={34}
+                    className="size-[34px] rounded-md"
+                  />
+                ) : (
+                  <span className="size-[34px] rounded-md bg-surface-2" />
+                )}
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{champion.name}</span>
+                <span className="max-w-[62%] text-right text-xs text-muted">{label}</span>
+              </>
             )}
-            <span className="min-w-0 flex-1 truncate font-medium">{champion.name}</span>
-            <span className="text-xs text-muted group-data-[selected=true]:text-muted">
-              Champion
-            </span>
           </Command.Item>
         ))}
       </ResultGroup>
@@ -494,7 +460,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
     navigationResults.length > 0 ||
     summonerResults.length > 0 ||
     Boolean(directPlayerPath) ||
-    summonerLoading;
+    summonerLoading || (lookupPlayer && debouncedQuery !== trimmedQuery);
   const championFirst = !parsedRiotId && championResults.length > 0;
 
   return (

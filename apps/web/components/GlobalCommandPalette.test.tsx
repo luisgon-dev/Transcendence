@@ -115,6 +115,33 @@ describe("GlobalCommandPalette", () => {
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/lol/champions/145"));
   });
 
+  it("opens a lane-specific matchup immediately without looking up a player", async () => {
+    const user = userEvent.setup();
+    render(<GlobalCommandPalette />);
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = await screen.findByRole("combobox", { name: "Search champions, players, or pages" });
+    await screen.findByText("Ahri");
+    fireEvent.change(input, { target: { value: "kaisa bot counters" } });
+    expect(screen.getByRole("option", { name: /Kai'Sa Bot · Counters/ })).toBeTruthy();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/lol/champions/145?role=BOTTOM#matchups"));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the shortcut highlighted as player results arrive", async () => {
+    const user = userEvent.setup();
+    render(<GlobalCommandPalette />);
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = await screen.findByRole("combobox", { name: "Search champions, players, or pages" });
+    await user.type(input, "Ahri");
+    await screen.findByRole("option", { name: /Ahri Builds/ });
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    await screen.findByText("KaisaMain");
+    expect(screen.getByRole("option", { name: /Ahri Counters/ }).getAttribute("data-selected")).toBe("true");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/lol/champions/103#matchups"));
+  });
+
   it("keeps the item library navigable while Build Lab is disabled", async () => {
     const user = userEvent.setup();
     render(<GlobalCommandPalette />);

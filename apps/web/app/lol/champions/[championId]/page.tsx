@@ -10,6 +10,7 @@ import { BackendErrorCard } from "@/components/BackendErrorCard";
 import { AnalyticsSampleBanner } from "@/components/AnalyticsSampleBanner";
 import { BuildBreakdown } from "@/components/BuildBreakdown";
 import { ChampionTrendChart, type ChampionTrend } from "@/components/ChampionTrendChart";
+import { ChampionSectionAnchor } from "@/components/ChampionSectionAnchor";
 import { ChampionSynergyPanel } from "@/components/ChampionSynergyPanel";
 import {
   ChampionRecommendation,
@@ -601,6 +602,7 @@ async function ChampionSections({
             ? await loadBuildAssets() : [itemStatic, runeStatic, spellStatic];
           return (
             <>
+              <ChampionSectionAnchor />
               {flags.championRecommendations && (extra?.recommendation || (queueOption.hasRoles && buildRows.length > 0)) ? (
                 <ChampionRecommendation
                   recommendation={extra?.recommendation}
@@ -676,7 +678,7 @@ async function ChampionSections({
       {/* ── Builds + Matchups (balanced two-up; matchups owned by the single sortable table) ── */}
       <div className={queueOption.hasRoles ? "grid min-w-0 gap-6 lg:grid-cols-2 lg:items-start" : "grid min-w-0 gap-6"}>
         {/* ── Builds ── */}
-        <Card className="min-w-0 p-5" id="builds">
+        <Card className="min-w-0 scroll-mt-20 p-5" id="builds">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <h2 className="type-section">Builds</h2>
             {flags.buildLab && queueOption.hasRoles ? (
@@ -771,7 +773,7 @@ async function ChampionSections({
         </Card>
 
         {/* ── Matchups (one sortable table owns matchups; no redundant lists) ── */}
-        {queueOption.hasRoles ? <Card className="min-w-0 p-5" id="matchups">
+        {queueOption.hasRoles ? <Card className="min-w-0 scroll-mt-20 p-5" id="matchups">
           {profile.matchupsState === "Preparing" ? (
             <>
               <h2 className="type-section">Matchups</h2>

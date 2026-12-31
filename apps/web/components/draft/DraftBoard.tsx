@@ -7,6 +7,7 @@ import { Select } from "@/components/ui/Select";
 import { championSquareIconUrlById } from "@/lib/staticData";
 import { roleDisplayLabel } from "@/lib/roles";
 import { cn } from "@/lib/cn";
+import { matchesChampion } from "@/lib/championSearch";
 import { DRAFT_ROLES, MAX_DRAFT_POOL, selectionProblem, type DraftChampion, type DraftRequest,
   type DraftSelectionTarget, type DraftSide } from "@/lib/draftPlanner";
 
@@ -145,7 +146,7 @@ export function DraftPicker({ draft, target, champions, loading, onSelect, onClo
   const role = target.kind === "pick" ? target.role : draft.role;
   const filtered = champions.filter(champion =>
     (!roleOnly || role == null || champion.roles.some(r => r.role === role && !r.observed.isLowSample)) &&
-    `${champion.name} ${champion.alias}`.toLowerCase().includes(query.trim().toLowerCase()));
+    matchesChampion(query, champion.name, champion.alias));
   return <section aria-labelledby="picker-title" className="rounded-panel border border-border bg-surface p-4 sm:p-5">
     <div className="flex items-center justify-between gap-2">
       <h2 id="picker-title" className="type-section">{title}</h2>

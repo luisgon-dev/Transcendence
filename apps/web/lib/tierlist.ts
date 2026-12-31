@@ -1,5 +1,7 @@
 import type { components } from "@transcendence/api-client";
 
+import { matchesChampion } from "@/lib/championSearch";
+
 export type UITierGrade = "S" | "A" | "B" | "C" | "D";
 export type UITierMovement = "NEW" | "UP" | "DOWN" | "SAME";
 export type UITierScopeConfidence = "RESOLVED" | "FLAT" | "INSUFFICIENT";
@@ -285,14 +287,11 @@ export function filterTierListEntries<T extends UITierListEntry>(
     if (!query) return true;
 
     const champion = champions[String(entry.championId)];
-    const championName = champion?.name.toLowerCase() ?? "";
-    const championSlug = champion?.id.toLowerCase() ?? "";
     const championTitle = champion?.title?.toLowerCase() ?? "";
     const championId = String(entry.championId);
 
     return (
-      championName.includes(query) ||
-      championSlug.includes(query) ||
+      (champion && matchesChampion(query, champion.name, champion.id)) ||
       championTitle.includes(query) ||
       championId.includes(query)
     );

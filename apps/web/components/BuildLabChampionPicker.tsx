@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 
 import { Input } from "@/components/ui/Input";
+import { matchesChampion } from "@/lib/championSearch";
 import { championIconUrl } from "@/lib/staticData";
 
 type ChampionOption = {
@@ -26,7 +27,7 @@ export function BuildLabChampionPicker({
     const normalized = query.trim().toLowerCase();
     if (!normalized) return champions;
     return champions.filter((champion) =>
-      `${champion.name} ${champion.title ?? ""}`.toLowerCase().includes(normalized)
+      matchesChampion(normalized, champion.name, champion.slug) || champion.title?.toLowerCase().includes(normalized)
     );
   }, [champions, query]);
 

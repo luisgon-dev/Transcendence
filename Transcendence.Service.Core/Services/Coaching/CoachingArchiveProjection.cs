@@ -3,6 +3,7 @@ using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Historical;
 
 namespace Transcendence.Service.Core.Services.Coaching;
@@ -48,7 +49,7 @@ internal static class CoachingArchiveProjection
             var priorFacts = retainedFacts[source.Id].ToDictionary(f => f.SummonerId);
             var expectedSummoners = participantsByMatch[source.Id].Select(p => p.SummonerId)
                 .Where(id => id != Guid.Empty).ToHashSet();
-            var freshLedger = priorLedger is not null && priorLedger.Version >= CoachingFactBuilder.FactVersion &&
+            var freshLedger = priorLedger is not null && priorLedger.Version >= CoachingFactBuilder.RequiredVersion(source.DurationSeconds, retained?.CapturedAtUtc) &&
                 priorLedger.SourceFetchedAtUtc == source.FetchedAtUtc &&
                 (!source.TimelineAtUtc.HasValue || priorLedger.SourceTimelineSuccessAtUtc >= source.TimelineAtUtc) &&
                 priorLedger.TimelineCapturedAtUtc == retained?.CapturedAtUtc;
@@ -86,7 +87,7 @@ internal static class CoachingArchiveProjection
             CoachingTimelineData? metricSource = review.Frames.Count > 0 || review.Items.Count > 0 ? review : null;
             if (review.Frames.Count == 0 && source.DurationSeconds >= 15 * 60)
             {
-                var anchorFrames = anchorsByMatch[source.Id].Where(a => a.FrameTimestampMs is >= 810000 and <= 900000 &&
+                var anchorFrames = anchorsByMatch[source.Id].Where(a => a.FrameTimestampMs is >= 810000 and <= TimelineClock.LastLaneMs &&
                         !(a.QualityFlags?.Contains("SHORT_GAME", StringComparison.Ordinal) ?? false) && a.ParticipantId is >= 1 and <= 10)
                     .GroupBy(a => a.FrameTimestampMs).OrderBy(a => a.Key).Select(a => new CoachingTimelineFrame(a.Key,
                         a.GroupBy(p => p.ParticipantId).Select(p => p.First()).Select(p => new CoachingTimelinePoint(

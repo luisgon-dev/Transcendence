@@ -1,12 +1,18 @@
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Historical;
 
 namespace Transcendence.Service.Core.Services.Coaching;
 
 public static class CoachingFactBuilder
 {
-    public const int FactVersion = 1;
+    public const int FactVersion = 2;
+
+    // A change to anchor selection only affects games with a retained clock.
+    internal static int RequiredVersion(int duration, DateTime? capturedAt) =>
+        duration >= 900 && capturedAt.HasValue ? FactVersion : 1;
+
     public const int MinimumDurationSeconds = 300;
     public static readonly string[] Roles = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
 
@@ -86,9 +92,7 @@ public static class CoachingFactBuilder
     public static CoachingTimelineFrame? SelectAnchor(IReadOnlyList<CoachingTimelineFrame>? frames, int durationSeconds, int minute)
     {
         if (frames is null || durationSeconds < minute * 60) return null;
-        var timestamp = minute * 60_000;
-        return frames.Where(f => f.TimestampMs <= timestamp && f.TimestampMs >= timestamp - 90_000)
-            .OrderByDescending(f => f.TimestampMs).FirstOrDefault();
+        return TimelineClock.AtSecond(frames, f => f.TimestampMs, minute * 60_000, 90_000);
     }
 
     public static CoachingTimelinePoint? FindPoint(CoachingTimelineFrame? frame, int participantId) =>

@@ -45,7 +45,7 @@ public class BuildLabOptionStat
     public string Patch { get; set; } = "";
     /// <summary>The option's ids joined by '+', e.g. <c>1055+2003</c>.</summary>
     public string ActionKey { get; set; } = "";
-    /// <summary>0 (far behind) to 4 (far ahead); pregame decisions are always the middle bucket.</summary>
+    /// <summary>0 (far behind) to 4 (far ahead), 2 for pregame, 5 for an unknown in-game lead.</summary>
     public short GoldBucket { get; set; }
     public int Games { get; set; }
     public int Wins { get; set; }

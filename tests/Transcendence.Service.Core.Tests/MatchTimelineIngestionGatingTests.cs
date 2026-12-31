@@ -91,6 +91,26 @@ public class MatchTimelineIngestionGatingTests
     }
 
     [Fact]
+    public async Task Ingest_PreservesActualClockWhenFrameLandsJustAfterMinuteBoundary()
+    {
+        await using var harness = await BuildLabHarness.CreateAsync();
+        var match = await SeedMatchAsync(harness.Db);
+        using var stub = new RiotApiServiceHttpTests.RiotApiStub
+        {
+            Response = (HttpStatusCode.OK, BuildTimelineJson(match, offsetMs: 252))
+        };
+        await BuildJob(harness.Db, stub, buildLabEnabled: true)
+            .IngestMatchTimelineAsync(match.MatchId!, CancellationToken.None);
+
+        await using var db = harness.NewContext();
+        var frame = await db.MatchParticipantTimelineSnapshots
+            .SingleAsync(t => t.ParticipantId == 1 && t.MinuteMark == 4);
+        frame.FrameTimestampMs.Should().Be(240_252);
+        frame.Gold.Should().Be(1700);
+        frame.QualityFlags.Should().Be("SAME_SECOND");
+    }
+
+    [Fact]
     public async Task Ingest_WithBuildLabDisabled_WritesNoBuildLabRowsAndStampsBaselineSchema()
     {
         await using var harness = await BuildLabHarness.CreateAsync();
@@ -489,12 +509,12 @@ public class MatchTimelineIngestionGatingTests
     /// A minimal Match-V5 timeline: seven one-minute frames for two participants, one legendary
     /// purchase, skill level-ups, and a champion kill (the payload table's only other consumer).
     /// </summary>
-    private static string BuildTimelineJson(DataMatch match)
+    private static string BuildTimelineJson(DataMatch match, int offsetMs = 0)
     {
         var frames = new List<object>();
         for (var minute = 0; minute <= 6; minute++)
         {
-            var timestamp = minute * 60_000;
+            var timestamp = minute * 60_000 + offsetMs;
             var events = new List<object>();
             if (minute is >= 1 and <= 3)
             {

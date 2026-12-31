@@ -49,6 +49,9 @@ public sealed class HistoricalAnalyticsTests(ITestOutputHelper output)
         own.CsDiffAt15.Should().Be(25);
         own.RankProvenance.Should().Be(RankObservationProvenance.Unknown);
         HistoricalFactProjection.ContentHash(facts).Should().Be(HistoricalFactProjection.ContentHash(facts.AsEnumerable().Reverse()));
+        var near = anchors.Select(x => x with { FrameTimestampMs = 900_252, QualityFlags = "SAME_SECOND" }).ToLookup(x => x.MatchId);
+        HistoricalFactProjection.Project(match, [a,b], items.ToLookup(x => x.ParticipantId), near, new Dictionary<Guid, ResolvedRankObservation>())
+            .Should().BeEquivalentTo(facts);
         var duplicateRole = Source(match.Id, 2, 100, 13, "MIDDLE", true);
         var ambiguous = HistoricalFactProjection.Project(match, [a, b, duplicateRole], items.ToLookup(x => x.ParticipantId), anchors.ToLookup(x => x.MatchId),
             new Dictionary<Guid, ResolvedRankObservation>());

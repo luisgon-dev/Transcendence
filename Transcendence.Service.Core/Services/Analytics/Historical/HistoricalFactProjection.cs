@@ -23,7 +23,7 @@ internal static class HistoricalFactProjection
     {
         var byLane = participants.Where(p => Roles.Contains(NormalizeRole(p.Role)) && p.TeamId is 100 or 200)
             .ToLookup(p => (p.TeamId, NormalizeRole(p.Role)));
-        var validAnchors = anchors[match.Id].Where(a => match.DurationSeconds >= 900 && a.FrameTimestampMs is >= 830000 and <= 900000 &&
+        var validAnchors = anchors[match.Id].Where(a => match.DurationSeconds >= 900 && a.FrameTimestampMs is >= TimelineClock.EarliestLaneMs and <= TimelineClock.LastLaneMs &&
             !(a.QualityFlags?.Contains("SHORT_GAME", StringComparison.Ordinal) ?? false))
             .ToLookup(a => a.ParticipantId);
         var output = new List<HistoricalParticipantFact>(participants.Count);

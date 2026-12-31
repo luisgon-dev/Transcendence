@@ -733,6 +733,7 @@ The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. 
   - per-participant **skill order** (`MatchParticipantSkillOrders`) parsed from `SKILL_LEVEL_UP` events — the full leveling sequence, opening first-three, and basic-ability max priority (ability evolutions excluded).
 - Event parsing is a pure, unit-tested function (`TimelineBuildParser`); completed-item classification is shared with the analytics compute layer through `BuildItemClassifier` so ingestion and aggregation use one definition.
 - Champion **builds** fold these ordered purchases + skill orders + the summoner spells already stored on `MatchParticipant` into a sectioned, timing-aware path (top spell pairs, dominant skill order, top starter sets, top boots, the per-position dominant core path with average completion minute, and 4th/5th/6th situational options). The builds/pro-builds `HybridCache` key prefixes were versioned to `v2` so stale pre-overhaul payloads are not served.
+- Minute sampling chooses the first observation in the target clock second, including Riot's subsecond delay (flagged `SAME_SECOND`), or the latest prior observation. The recorded millisecond timestamp stays intact. Existing captures keep their original clock and the timeline schema stays unchanged, so a deployment does not trigger a bulk Riot fetch.
 - Matchup `avgGoldDiffAt15` and `avgXpDiffAt15` are computed from timeline snapshots (not end-of-game proxies).
 - Matchup responses also expose timeline quality metadata:
   - `timelineCoverageRatio`
@@ -957,9 +958,11 @@ Readers see each committed batch immediately. Compaction preserves the same tota
    regions, and opponents add at read time. `OpponentChampionId = 0` and `Region = 'ALL'` are the
    all-games scope every decision lands in; the lane opponent and the platform region are counted
    additionally, but **only** for Starter, the first item, Boots, RunePage, and Spells to limit sparse keys. There is no opponent×region scope.
-   `GoldBucket` is the team gold difference at the decision minute (the frame at
-   `floor(timestamp / 60000)`), bucketed at −2500/−750/750/2500; pregame decisions and missing frames
-   fall in the middle bucket (2).
+   Timed decisions use the most recent complete five-versus-five snapshot strictly before
+   the event, at most 62 seconds old. The two seconds beyond a minute accommodate capture jitter.
+   Both sides must share an actual timestamp. `GoldBucket` uses −2500/−750/750/2500 as boundaries.
+   Pregame decisions use 2. A missing measured lead gets its own bucket (5). Previously published
+   counts retain the old requested-minute assignment and middle-bucket fallback until recaptured.
 4. **Serve.** `BuildLabService` chooses which counts answer a request and `BuildLabEstimator` (pure
    arithmetic) turns them into rates; the contract is in `docs/API.md` → *Build Lab*.
 

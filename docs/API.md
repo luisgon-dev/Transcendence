@@ -715,7 +715,10 @@ are counted.
 - Each option has `actionKey`/`actionIds`, `games`, `pickRate`, the raw `winRate`,
   `adjustedWinRate`, `lift`, a 95% `confidenceLow`/`confidenceHigh`, `averageTimingMinutes` (items and
   boots only), and `isLowSample`.
-- `adjustedWinRate` standardizes over team gold difference at the decision minute: `lift` is the mean,
+- Newly captured purchases use the last complete team gold observation strictly before the event
+  and at most 62 seconds old. Missing observations form a separate group. Older aggregates can
+  still mix missing observations with even games until those matches are processed again.
+- `adjustedWinRate` standardizes over the team gold difference before the decision. `lift` is the mean,
   over the option's games, of (won − the decision's win rate in that game's gold bucket), and
   `adjustedWinRate` is the decision's win rate plus `lift`. An item mostly bought while ahead is judged
   against other ahead games instead of being credited for the lead.

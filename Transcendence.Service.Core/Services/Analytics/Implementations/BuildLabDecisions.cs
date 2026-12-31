@@ -82,8 +82,9 @@ public static class BuildLabDecisions
     /// </summary>
     public const int StartingGold = 500;
 
-    /// <summary>The gold bucket every pregame decision (and any decision without frames) falls in.</summary>
+    /// <summary>Pregame decisions have no team advantage.</summary>
     public const short NeutralGoldBucket = 2;
+    public const short UnknownGoldBucket = 5;
 
     // Team gold difference edges. Wide enough that the outer buckets are genuinely "far ahead/behind"
     // rather than ordinary lane noise, which sits comfortably inside +-750 in the first minutes.
@@ -92,7 +93,7 @@ public static class BuildLabDecisions
     public static short GoldBucket(int? teamGoldDifference)
     {
         if (teamGoldDifference is not { } difference)
-            return NeutralGoldBucket;
+            return UnknownGoldBucket;
         short bucket = 0;
         foreach (var edge in GoldBucketEdges)
         {

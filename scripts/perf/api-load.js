@@ -66,7 +66,7 @@ export function setup() {
       contentType: "application/json"
     },
     {
-      url: `${baseUrl}/api/lol/leaderboards?region=na&queue=solo&championId=157&role=MIDDLE&limit=50&minimumChampionGames=5`,
+      url: `${baseUrl}/api/lol/leaderboards?region=na&queue=solo&championId=157&role=MIDDLE&limit=50&minimumChampionGames=4`,
       contentType: "application/json"
     }
   ];
@@ -74,6 +74,9 @@ export function setup() {
   for (const target of warmUrls) {
     const response = http.get(target.url, { tags: { phase: "warmup" } });
     verify(response, "warmup", target.contentType);
+    if (target.url.includes("championId=") && response.status === 200 && !response.json("entries.0.championGames")) {
+      throw new Error("Seeded champion leaderboard returned no qualifying games.");
+    }
   }
 
   const player = http.get(`${baseUrl}/api/lol/summoners/na/Kronic/NA1`, { tags: { phase: "warmup" } });
@@ -98,7 +101,7 @@ export function cacheHotReads() {
   regionalDuration.add(regional.timings.duration);
 
   const champion = http.get(
-    `${baseUrl}/api/lol/leaderboards?region=na&queue=solo&championId=157&role=MIDDLE&limit=50&minimumChampionGames=5`,
+    `${baseUrl}/api/lol/leaderboards?region=na&queue=solo&championId=157&role=MIDDLE&limit=50&minimumChampionGames=4`,
     { tags: { endpoint: "champion-leaderboard", cache: "hot" } }
   );
   verify(champion, "champion leaderboard");

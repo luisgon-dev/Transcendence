@@ -408,6 +408,17 @@ public class TranscendenceContext(DbContextOptions<TranscendenceContext> options
             // MatchParticipants table out-of-band — see docs/DEVELOPMENT.md "Applying index migrations
             // to hot tables". This also covers a plain (ChampionId) seek, so no separate index is kept.
             entity.HasIndex(p => p.ChampionId, "IX_MatchParticipants_ChampionId_Covering");
+            // Leaderboards exclude early surrenders. Keep all participant measures together so
+            // ranking a popular champion does not revisit the heap once for every eligible game.
+            entity.HasIndex(p => new { p.ChampionId, p.TeamPosition, p.SummonerId })
+                .HasDatabaseName("IX_MatchParticipants_ChampionLeaderboard")
+                .HasFilter("\"GameEndedInEarlySurrender\" IS NOT TRUE")
+                .HasAnnotation("Npgsql:IndexInclude", new[]
+                {
+                    nameof(MatchParticipant.MatchId), nameof(MatchParticipant.Win), nameof(MatchParticipant.Kills),
+                    nameof(MatchParticipant.Deaths), nameof(MatchParticipant.Assists)
+                })
+                .HasAnnotation("Npgsql:CreatedConcurrently", true);
             // Covering index for the champion-side scan of the matchup query
             // (ChampionMatchupComputeService.ComputeMatchupsAsync): seek by (ChampionId, TeamPosition)
             // and read MatchId/ParticipantId/Win/TeamId from the leaf so the scan is index-only (prod

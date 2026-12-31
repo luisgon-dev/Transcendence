@@ -53,12 +53,12 @@ CROSS JOIN generate_series(1, 20) AS games(game_number);
 
 INSERT INTO "Matches" (
   "Id", "MatchId", "MatchDate", "Duration", "Patch", "QueueId",
-  "QueueFamily", "QueueType", "PlatformRegion", "Status", "RetryCount", "FetchedAt"
+  "QueueFamily", "QueueType", "PlatformRegion", "Status", "RetryCount", "FetchedAt", "EndOfGameResult"
 )
 SELECT
   id,
   'NA1_PERF_' || replace(id::text, '-', ''),
-  (extract(epoch FROM (now() - make_interval(hours => game_number))) * 1000)::bigint,
+  (extract(epoch FROM greatest(date_trunc('year', now()), now() - make_interval(hours => game_number))) * 1000)::bigint,
   1800,
   '99.1',
   420,
@@ -67,7 +67,8 @@ SELECT
   'NA1',
   1,
   0,
-  now()
+  now(),
+  'GameComplete'
 FROM perf_matches;
 
 INSERT INTO "MatchParticipants" (

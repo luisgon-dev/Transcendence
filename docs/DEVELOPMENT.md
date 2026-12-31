@@ -543,7 +543,7 @@ patch window and runs independently of PR and deployment checks.
 One CI job (`performance`) stands up Postgres, Redis, migrations, `seed-leaderboard.sql` and the
 WebAPI, then runs both budgets against that one stack:
 
-- **API** — `k6` with thresholds in `scripts/perf/api-load.js`.
+- **API** — `k6` with thresholds in `scripts/perf/api-load.js`. The seeded champion request must return players with qualifying games. The fixture includes twenty completed games per player across five roles. Warmup requests four games in mid lane.
 - **Frontend** — `scripts/perf/web-lab.mjs`, driving Lighthouse's programmatic API.
 
 ```bash

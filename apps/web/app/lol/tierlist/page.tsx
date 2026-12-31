@@ -198,11 +198,8 @@ export default async function TierListPage({
   }
 
   return (
-    <div className="grid gap-4">
-      {/* Sticky so the filters (role / rank / region / patch) stay reachable deep in the ~170-row
-          board without scrolling back to the top. Docks at top-24 below the sticky site header;
-          z-30 keeps it under the header (z-40) and above the table. Freshness stays legible in the
-          meta row while docked, so the separate freshness strip below no longer needs to stick. */}
+    <div className="grid grid-cols-1 gap-4">
+      {/* Dock filters below the header only where there is room for the table too. */}
       <Toolbar
         className="tierlist-toolbar-dock z-30"
         title="Tier List"

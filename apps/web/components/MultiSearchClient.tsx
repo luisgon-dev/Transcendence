@@ -13,7 +13,7 @@ import { formatPercent, kdaColorClass, winRateColorClass } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { LOL_REGION_OPTIONS } from "@/lib/lolRegions";
 import { parseLobbyText } from "@/lib/multiSearch";
-import { rankTierColorClass, rankTierDisplayLabel } from "@/lib/ranks";
+import { playerRankLabel, rankTierColorClass, rankTierDisplayLabel } from "@/lib/ranks";
 import { recordJourney } from "@/lib/journeyMetrics";
 import { scoutingLinks } from "@/lib/scouting";
 import { roleDisplayLabel } from "@/lib/roles";
@@ -39,10 +39,7 @@ function problemMessage(body: unknown): string | null {
 
 function rankLabel(rank: MultiSearchRank | null | undefined): string {
   if (!rank) return "Unranked";
-  const division = ["MASTER", "GRANDMASTER", "CHALLENGER"].includes(rank.tier.toUpperCase())
-    ? ""
-    : ` ${rank.division}`;
-  return `${rankTierDisplayLabel(rank.tier)}${division}, ${rank.leaguePoints} LP`;
+  return `${playerRankLabel(rank.tier, rank.division)}, ${rank.leaguePoints} LP`;
 }
 
 function profileIconUrl(version: string, profileIconId: number): string {
@@ -106,7 +103,7 @@ export function MultiSearchClient({ initialRegion = "na", initialRiotId = "", qu
         <div className="max-w-2xl">
           <h1 className="mt-3 type-page-title">Scout your lobby</h1>
           <p className="mt-3 max-w-[62ch] text-fg/72">
-            Paste up to five Riot IDs to compare rank, main role, recent form, and champion pool.
+            Paste up to five Riot IDs to compare rank, main role, Solo/Duo stats, and champion pool.
           </p>
         </div>
         <div className="surface-subtle self-end rounded-card px-4 py-3">
@@ -177,7 +174,7 @@ export function MultiSearchClient({ initialRegion = "na", initialRiotId = "", qu
         <div className="rounded-card border border-dashed border-border px-6 py-10 text-center">
           <p className="type-section mx-auto">No players searched yet</p>
           <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-muted">
-            Ranks, roles, and recent form come from the profiles we have on file.
+            Roles, win rates, and champion pools use stored Solo/Duo games across seasons.
           </p>
         </div>
       )}
@@ -251,7 +248,7 @@ function ResultsTable({
               <th className="px-5 py-3">Player</th>
               <th className="px-4 py-3">Solo rank</th>
               <th className="px-4 py-3">Main role</th>
-              <th className="px-4 py-3">Recent form</th>
+              <th className="px-4 py-3">Stored Solo/Duo games</th>
               <th className="px-4 py-3">Top champions</th>
             </tr>
           </thead>
@@ -298,14 +295,14 @@ function PlayerRow({ result, region, staticData, queue }: { queue?: string; resu
       <td className="px-4 py-4">
         {result.overviewStats ? (
           <div className="grid gap-1">
-            <span className={winRateColorClass(result.overviewStats.winRate)}>
-              {formatPercent(result.overviewStats.winRate)} WR
+            <span className={winRateColorClass(result.overviewStats.winRate / 100)}>
+              {formatPercent(result.overviewStats.winRate, { input: "percent" })} WR
             </span>
             <span className={`type-caption ${kdaColorClass(result.overviewStats.kdaRatio)}`}>
               {result.overviewStats.kdaRatio.toFixed(2)} KDA, {result.overviewStats.totalMatches} games
             </span>
           </div>
-        ) : <span className="text-muted">No recent form on file</span>}
+        ) : <span className="text-muted">No Solo/Duo games on file</span>}
       </td>
       <td className="px-4 py-4">
         {(result.topChampions?.length ?? 0) > 0 ? (
@@ -313,7 +310,7 @@ function PlayerRow({ result, region, staticData, queue }: { queue?: string; resu
             {result.topChampions!.slice(0, 3).map((champion) => {
               const identity = staticData?.champions[String(champion.championId)];
               return (
-                <span key={champion.championId} className="group/champion relative" title={`${championDisplayName(identity)}: ${champion.games} games, ${formatPercent(champion.winRate)} WR`}>
+                <span key={champion.championId} className="group/champion relative" title={`${championDisplayName(identity)}: ${champion.games} games, ${formatPercent(champion.winRate, { input: "percent" })} WR`}>
                   {identity && staticData ? (
                     <Image src={championIconUrl(staticData.version, identity.id)} alt={identity.name} width={34} height={34} className="h-[34px] w-[34px] rounded-md border border-border/55" />
                   ) : (

@@ -8,6 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { BuildSummary, RecommendedBuild, StageList, stageNote, type Lookups, type ItemLookup, type RuneLookup, type SpellLookup } from "@/components/BuildLabResults";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { championHref } from "@/lib/championLinks";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Select } from "@/components/ui/Select";
 import {
@@ -214,7 +215,7 @@ export function BuildLab({
           </div>
         </div>
         <Link
-          href={role ? `/lol/champions/${championId}?role=${role}` : `/lol/champions/${championId}`}
+          href={championHref(championId, { role, region: state.region, patch: state.patch })}
           className="shrink-0 pt-1 text-sm font-medium text-fg/70 hover:text-fg"
         >
           <span className="sm:hidden">Overview</span>

@@ -20,7 +20,7 @@ export function SiteFooter() {
           </div>
 
           <div className="grid gap-3 lg:justify-items-end">
-            <nav className="type-ui flex flex-wrap items-center gap-x-5 gap-y-2 text-muted">
+            <nav aria-label="Footer" className="type-ui flex flex-wrap items-center gap-x-5 gap-y-2 text-muted">
               <Link href="/about" className="site-footer-link">
                 About the data
               </Link>

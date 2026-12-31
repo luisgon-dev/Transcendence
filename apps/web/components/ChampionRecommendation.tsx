@@ -49,7 +49,7 @@ function RecommendationChoice({
       <p className="type-kicker text-muted">{label}</p>
       {option ? (
         <>
-          <div className="mt-2 flex min-w-0 items-center gap-2">
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
             <span className="flex shrink-0 -space-x-1">
               {(icons ?? []).map((icon, index) => (
                 <Image
@@ -62,7 +62,7 @@ function RecommendationChoice({
                 />
               ))}
             </span>
-            <span className="truncate text-sm font-semibold text-fg">{name}</span>
+            <span className="wrap-anywhere text-sm font-semibold text-fg">{name}</span>
           </div>
           <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
             <span className="font-semibold tabular-nums text-fg">

@@ -30,7 +30,7 @@ export function GlobalSearchLauncher({
         onClick={(event) => dispatchGlobalSearchOpen(event.currentTarget)}
       >
         <SearchIcon className="h-4 w-4 shrink-0" />
-        <span className="type-ui hidden lg:inline">Search</span>
+        <span className="type-ui hidden xl:inline">Search</span>
       </Button>
     );
   }

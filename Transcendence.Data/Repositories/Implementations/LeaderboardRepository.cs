@@ -13,22 +13,23 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
         CancellationToken ct = default)
     {
         var safeLimit = Math.Clamp(limit, 1, 100);
-        var ranks = db.Ranks
-            .AsNoTracking()
-            .Where(rank =>
-                rank.Summoner != null &&
-                rank.Summoner.PlatformRegion == platformRegion &&
-                rank.Summoner.GameName != null &&
-                rank.Summoner.TagLine != null);
-
-        ranks = rankedFlex
+        var ranks = db.Ranks.AsNoTracking();
+        var queueRanks = rankedFlex
             ? ranks.Where(rank => rank.QueueType.StartsWith("RANKED_FLEX"))
             : ranks.Where(rank =>
                 rank.QueueType == "RANKED_SOLO_5x5" ||
                 rank.QueueType == "RANKED_SOLO_5X5" ||
                 rank.QueueType == "RANKED_SOLO_5V5");
 
-        var ordered = ranks
+        // A former high rank under a legacy queue spelling must not displace a newer observation.
+        var ordered = queueRanks
+            .Where(rank =>
+                rank.Summoner != null &&
+                rank.Summoner.PlatformRegion == platformRegion &&
+                rank.Summoner.GameName != null &&
+                rank.Summoner.TagLine != null &&
+                !queueRanks.Any(other => other.SummonerId == rank.SummonerId &&
+                                         other.QueueType != rank.QueueType && other.UpdatedAt > rank.UpdatedAt))
             .OrderByDescending(rank =>
                 rank.Tier == "CHALLENGER" ? 10 :
                 rank.Tier == "GRANDMASTER" ? 9 :
@@ -40,6 +41,11 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
                 rank.Tier == "SILVER" ? 3 :
                 rank.Tier == "BRONZE" ? 2 :
                 rank.Tier == "IRON" ? 1 : 0)
+            .ThenByDescending(rank =>
+                rank.RankNumber == "I" ? 4 :
+                rank.RankNumber == "II" ? 3 :
+                rank.RankNumber == "III" ? 2 :
+                rank.RankNumber == "IV" ? 1 : 0)
             .ThenByDescending(rank => rank.LeaguePoints)
             .ThenByDescending(rank => rank.Wins)
             .ThenBy(rank => rank.Losses)
@@ -74,18 +80,9 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
         int limit,
         CancellationToken ct = default)
     {
-        var activeSeason = await db.RankedSeasons
-            .AsNoTracking()
-            .Where(season => season.IsActive)
-            .OrderByDescending(season => season.StartUtc)
-            .Select(season => new { season.StartUtc, season.EndUtc })
-            .FirstOrDefaultAsync(ct);
-        var startMs = activeSeason is null
-            ? 0L
-            : new DateTimeOffset(DateTime.SpecifyKind(activeSeason.StartUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
-        var endMs = activeSeason?.EndUtc is { } endUtc
-            ? new DateTimeOffset(DateTime.SpecifyKind(endUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds()
-            : long.MaxValue;
+        var season = await RankedSeasonResolver.GetActiveSeasonAsync(db, DateTime.UtcNow, ct);
+        var startMs = season.StartMs;
+        var endMs = season.EndExclusiveMs;
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? null : role.Trim().ToUpperInvariant();
         var candidateLimit = Math.Clamp(limit, 1, 100) * 4;
 
@@ -101,7 +98,9 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
             where participant.ChampionId == championId &&
                   match.Status == FetchStatus.Success &&
                   match.MatchDate >= startMs &&
-                  match.MatchDate <= endMs &&
+                  match.MatchDate < endMs &&
+                  match.EndOfGameResult != null && match.EndOfGameResult.ToUpper() == "GAMECOMPLETE" &&
+                  participant.GameEndedInEarlySurrender != true &&
                   (match.QueueId == queueId ||
                    (match.QueueId == 0 && match.QueueType == queueId.ToString())) &&
                   match.PlatformRegion == platformRegion &&
@@ -141,6 +140,7 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
             .Where(row => row.Games >= minimumGames)
             .OrderByDescending(row => row.Games)
             .ThenByDescending(row => row.Wins)
+            .ThenBy(row => row.SummonerId)
             .Take(candidateLimit)
             .ToListAsync(ct);
 
@@ -162,7 +162,7 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
             .GroupBy(rank => rank.SummonerId)
             .ToDictionary(
                 group => group.Key,
-                group => group.OrderByDescending(rank => rank.UpdatedAt).First());
+                group => group.OrderByDescending(rank => rank.UpdatedAt).ThenByDescending(rank => rank.Id).First());
 
         return aggregates.Select(row =>
             {

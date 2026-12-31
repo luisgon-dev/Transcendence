@@ -166,8 +166,9 @@ component renders read existing credentials and leave renewal to a writable requ
 - A manual signed-in profile refresh is the opt-in trigger for exhaustive profile history. Routine analytics ingestion stays current-patch/ranked-head focused and does not scan an arbitrary player's ancient history.
 - `FullHistoryBackfillJob` pages Match-V5 by PUUID with `count=100`, a time cursor (`endTime`), and no queue filter, so it discovers every queue that Riot's account match history can search for that player. The lower bound is configurable as `Jobs:FullHistoryBackfill:MinimumMatchStartEpochSeconds` (default June 16, 2021, the Match-V5 historical floor the app targets).
 - The job stores compact `SummonerMatchFacts` for the selected summoner only: match id, queue, patch, season key, participant stats, surrender/remake signals, and versioned ranked-total classification. These facts intentionally have no FK to `Matches`, so they persist when the archival job prunes raw match detail.
-- Active-season profile overview/champion stats are materialized into `SummonerSeasonOverviewStats` and `SummonerSeasonChampionStats` for ranked solo/duo. The profile read uses these aggregates when present and falls back to retained raw `MatchParticipants` for players that have not completed a backfill.
-- `SummonerSeasonCoverages` compares the stored completed ranked solo/duo fact count to the current Riot ranked total (`Rank.Wins + Rank.Losses`) and records the delta/status. The first classifier version counts queue 420, `GameComplete`, and excludes early-ended matches using Riot's early-surrender signal; the classifier version is persisted so future interpretation changes are auditable.
+- The history job materializes `SummonerSeasonOverviewStats` and `SummonerSeasonChampionStats` at each checkpoint. A recent import can advance independently. Profile reads combine eligible active-season `SummonerMatchFacts` with successful retained Solo/Duo games in the same UTC window. The query excludes raw rows with any matching fact for that summoner and Riot match ID, including classified exclusions. A server-side group by champion supplies the entire overview and top champions before the display limit is applied. Recent performance uses the same eligibility query. Retained games can age out of this sample before a history backfill captures them.
+- Profiles, history jobs and champion leaderboards share `RankedSeasonResolver`. It selects the configured window containing the observation time, falling back to the UTC calendar year. The start is inclusive and the end exclusive.
+- `SummonerSeasonCoverages` stores the checkpoint comparison for compact facts. Recomputations compare only the active season against an in-window Solo/Duo rank. The profile compares its current tracked count with the rank shown on that response. Classifier version 1 counts queue 420 `GameComplete` results without an early-surrender flag. Historical coverage rows are updated when their season is recomputed.
 - Riot's public league API exposes current league entries, not a historical per-player season-rank ledger. Existing `HistoricalRank` data is therefore app-observed snapshots only; season labels like "Season 2025 Diamond IV" can only be produced from snapshots the app captured.
 - The profile LP progression preserves that provenance: the web normalizes observed tier/division/LP snapshots onto a monotonic ladder-points scale, reports the observation window and net LP-equivalent change, and explicitly avoids presenting it as Riot per-game history.
 - Profile season windows are resolved from `RankedSeasons` when configured, with a calendar-year fallback. This keeps the active-season profile surface independent from the analytics patch selector.
@@ -841,6 +842,53 @@ Backend uses a layered approach (see source and README):
   `Transcendence.Leaderboards` records request count/duration with bounded kind/cache/result tags.
 - Persistent storage (PostgreSQL) for canonical match/summoner data
 - Summoner stats cache entries are tagged per summoner (`summoner-stats:{summonerId}`) so refresh jobs can invalidate all related stats keys in one operation
+
+### Recent-match loadout reuse
+
+Recent-match pages still select the viewed summoner's participants through the existing query
+filters and pagination. The item/rune source rows for that bounded page are cached separately
+in HybridCache under `match:recent-loadout:v2:{participantId}:{LoadoutRevision}`, with a one-hour
+L2 expiry and ten-minute L1 expiry. Distinct pages, filters and summoner response invalidations
+reuse these entries. Cold participants are loaded with one item query and one rune query, not
+one query per participant. Empty loadouts are cacheable; failed source reads never publish a
+partial entry. Rune patch, tree, selection index and style, and item slot/patch are retained;
+metadata fallback and the HTTP payload mapping remain in the match-history service.
+
+PostgreSQL owns `MatchParticipant.LoadoutRevision`. The EF-generated migration adds a nullable
+column without a default/rewrite, and installs triggers atomically under a transaction-local
+five-second DDL lock timeout. A parent insert receives a fresh transaction token before its
+children arrive. An AFTER INSERT trigger checks the parent by primary key. A transaction-local
+setting remembers the last checked participant and transaction ID so consecutive slots skip
+that lookup. Savepoint rollback restores the setting. Interleaved rows and COPY can repeat a
+check safely. Statement-level UPDATE and DELETE triggers collect affected parents from transition
+tables and lock them in ID order. A transaction-local token coalesces repairs
+and delete/reinsert work to one revision update per existing parent per transaction. New
+participants need zero extra parent updates. No-op child updates preserve the token; moving a
+child invalidates both parents. Parent cascade deletes do not rewrite surviving participants.
+COPY, bulk SQL and old EF models use the same boundary. TRUNCATE of either child table is
+rejected; bounded DELETE maintains revisions without an unbounded parent rewrite.
+
+There is no application-side revision setter or repair-specific invalidation path. EF treats
+the field as database-generated/read-only, and the page projection reads its committed value.
+Existing null revisions remain reusable until the first child change. Source changes and the
+new token commit together; concurrent writers serialize affected parent revisions while normal
+MVCC reads remain available. The token is per transaction, but cache keys also contain participant
+ID. The HTTP readers use separate committed-read request contexts; ingestion/repair transactions
+do not invoke this cache.
+
+The canonical migration-only phase finishes before candidate startup. Database triggers remain
+when an application release is rolled back, so pre-revision workers still advance tokens.
+Blue/green warming, rollback and later re-adoption therefore require no Redis cleanup or cache
+epoch protocol. Existing whole-response TTLs and summoner invalidation stay unchanged (up to
+five minutes of response reuse). Old raw entries expire and are not selected after source changes.
+
+A fixed set of 1,024 process-local semaphore stripes coalesces overlapping page/filter misses
+for a summoner while preserving sequential use of the scoped DbContext. Different API processes
+can each perform a cold batch; no distributed lock is required for correctness. Cache failures
+fall back to the same bounded source reads. Cancellation cannot abandon a database fill on a
+disposed request context: the host's existing FillToCompletionHybridCache remains in use.
+The API exports the `Transcendence.RecentMatchLoadouts` meter: participant hit/miss/cache_error
+counts and source batch counts, without summoner/participant identifiers as metric labels.
 
 Production connection pools are explicitly budgeted below PostgreSQL's `max_connections=100`:
 WebAPI 20 + worker 35, leaving headroom for migrations, monitoring, and operators. `Application Name`

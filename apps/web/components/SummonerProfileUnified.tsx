@@ -155,8 +155,11 @@ export function SummonerProfileClient({
     pathname
   ]);
 
+  const viewingSubset = matches.page > 1 || matches.queue !== "ALL" ||
+    matches.sort !== "DATE_DESC" || Boolean(matches.championFilter.trim());
   const recentForm = useMemo(
-    () => (matches.history?.items ?? []).slice(0, RECENT_FORM_SLOTS).map((match) => match.win),
+    () => [...(matches.history?.items ?? [])].sort((a, b) => b.matchDate - a.matchDate)
+      .slice(0, RECENT_FORM_SLOTS).map((match) => match.win),
     [matches.history?.items]
   );
   const rankedEntries = useMemo(() => {
@@ -190,6 +193,8 @@ export function SummonerProfileClient({
           dataAge={dataAge}
           rankedEntries={rankedEntries}
           recentForm={recentForm}
+          historyLoaded={matches.history != null || Boolean(matches.historyError)}
+          viewingSubset={viewingSubset}
           accepted={lookup.accepted}
           error={lookup.error}
           busy={lookup.busy}
@@ -258,6 +263,8 @@ export function SummonerProfileClient({
                 championStatic={staticData.championStatic}
                 activeSeason={lookup.profile.activeSeason}
                 fullHistory={lookup.profile.fullHistory}
+                soloRank={lookup.profile.soloRank}
+                viewingSubset={viewingSubset}
               />
               <MatchHistorySection
                 identity={{

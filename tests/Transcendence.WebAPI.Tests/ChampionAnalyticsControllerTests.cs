@@ -12,6 +12,37 @@ namespace Transcendence.WebAPI.Tests;
 
 public class ChampionAnalyticsControllerTests
 {
+    [Theory]
+    [InlineData("BOTTOM", 20, 0.55, true)]
+    [InlineData("BOTTOM", 15, 0.6, false)]
+    [InlineData("BOTTOM", 20, 0.50, false)]
+    [InlineData("MIDDLE", 20, 0.55, false)]
+    public async Task GetProfile_OnlyIncludesGradeForTheSameRoleGamesAndWins(
+        string role, int games, double rate, bool consistent)
+    {
+        var service = new Mock<IChampionAnalyticsService>();
+        service.Setup(x => x.GetPublishedWinRatesAsync(
+                222, It.IsAny<ChampionAnalyticsFilter>(), It.IsAny<AnalyticsPublication>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChampionWinRateSummary(222, "15.1",
+            [
+                new ChampionWinRateDto(222, "BOTTOM", "MASTER", 15, 9, 0.6, 0.2, 0.01, 1, 50, "15.1"),
+                new ChampionWinRateDto(222, "BOTTOM", "DIAMOND", 5, 2, 0.4, 0.1, 0.01, 1, 50, "15.1"),
+                new ChampionWinRateDto(222, "MIDDLE", "MASTER", 1, 0, 0, 0.01, 0.01, 1, 50, "15.1")
+            ]));
+        service.Setup(x => x.GetPublishedGradeAsync(222, "BOTTOM", "EMERALD_PLUS", null, "RANKED_SOLO_DUO",
+                It.IsAny<AnalyticsPublication>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChampionGradeDto(TierGrade.B, 0, rate, 0.1, 0.01, 0, games, 0.5,
+                true, null, null, role, "EMERALD_PLUS"));
+        var controller = new ChampionAnalyticsController(service.Object, null, ReadyPublication());
+
+        var result = await controller.GetProfile(222, rankTier: "EMERALD_PLUS", includeOptionalSections: false);
+
+        var ok = result.Result.Should().BeOfType<OkObjectResult>().Subject;
+        var payload = ok.Value.Should().BeOfType<ChampionProfileAnalyticsResponse>().Subject;
+        (payload.Grade != null).Should().Be(consistent);
+        payload.WinRates.ByRoleTier.Should().HaveCount(3);
+    }
+
     [Fact]
     public async Task GetProfile_ChoosesMostPlayedRoleAndReturnsAggregate()
     {

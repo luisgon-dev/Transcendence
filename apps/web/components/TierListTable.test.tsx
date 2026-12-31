@@ -150,12 +150,11 @@ describe("TierListTable", () => {
   });
 
   it("renders champion squares through the image optimizer without next/image", () => {
-    const { container } = render(
-      <TierListTable {...defaultBoard} />
-    );
+    render(<TierListTable {...defaultBoard} />);
 
-    const icon = container.querySelector<HTMLImageElement>('img[alt="Ahri"]');
-    expect(icon).not.toBeNull();
+    const icon = screen.getByText("Ahri").closest("a")?.querySelector("img");
+    expect(icon).toBeTruthy();
+    expect(icon!.getAttribute("alt")).toBe("");
     expect(icon!.getAttribute("src")).toContain("/_next/image?url=");
     expect(icon!.getAttribute("src")).toContain("Ahri.png");
     expect(icon!.getAttribute("srcset")).toContain("1x");

@@ -107,18 +107,21 @@ export default function RootLayout({
     >
       <body className="antialiased">
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-2 focus:z-50 focus:rounded-md focus:bg-surface focus:px-4 focus:py-3 focus:text-fg focus:ring-2 focus:ring-primary">
+          Skip to content
+        </a>
         <TooltipProvider>
           <Suspense
             fallback={
               <div
                 aria-hidden
-                className="h-[69px] border-b border-border/55 bg-bg/88 sm:h-[77px]"
+                className="h-[61px] border-b border-border/55 bg-bg/88 sm:h-[69px]"
               />
             }
           >
             <SiteHeader />
           </Suspense>
-          <main className="site-main mx-auto flex w-full max-w-[1440px] flex-1 flex-col px-4 py-8 md:px-6 md:py-10 lg:px-8">
+          <main id="main-content" tabIndex={-1} className="site-main mx-auto flex w-full max-w-[1440px] flex-1 flex-col px-4 py-5 focus:outline-none md:px-6 md:py-10 lg:px-8">
             {children}
           </main>
           <SiteFooter />

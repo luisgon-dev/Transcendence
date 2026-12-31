@@ -1,5 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { cache, Suspense } from "react";
 import type { components } from "@transcendence/api-client";
@@ -31,8 +32,9 @@ import { analyticsFeatureFlags } from "@/lib/analyticsFeatureFlags";
 import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
 import { pickMostSevereAnalyticsSample, type AnalyticsSampleLike } from "@/lib/analyticsSample";
 import { buildLabChampionHref } from "@/lib/buildLab";
+import { championRoleSample } from "@/lib/championSample";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
-import { formatGames, matchupVerdict } from "@/lib/format";
+import { formatGames, formatPercent, matchupVerdict } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { fetchPublishedAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import { latestPublishedPatchHref, normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
@@ -49,7 +51,6 @@ import { formatEbStory } from "@/lib/confidence";
 import { socialImageUrl } from "@/lib/seo";
 import { decodeGrade, formatStrengthDelta } from "@/lib/tierlist";
 
-type ChampionWinRateDto = components["schemas"]["ChampionWinRateDto"];
 // `computedAtUtc` is the ISO-8601 UTC timestamp (or null) of when the precomputed
 // analytics for the patch were last refreshed; powers the "Updated N min ago" label.
 type ChampionWinRateSummary = components["schemas"]["ChampionWinRateSummary"] & {
@@ -151,18 +152,6 @@ function pickMostPlayedRole(summary: ChampionWinRateSummary | null) {
   return normalizeRole(candidate);
 }
 
-function pickBestEntry(
-  winrates: ChampionWinRateSummary | null,
-  role: string
-): ChampionWinRateDto | null {
-  if (!winrates?.byRoleTier?.length) return null;
-  const forRole = (winrates.byRoleTier ?? []).filter(
-    (e) => (e.role ?? "").toUpperCase() === role.toUpperCase()
-  );
-  if (forRole.length === 0) return null;
-  return forRole.reduce((best, cur) => ((cur.games ?? 0) > (best.games ?? 0) ? cur : best));
-}
-
 /**
  * The hero and analytics sections share the same request-time publication.
  */
@@ -240,18 +229,12 @@ export default async function ChampionDetailPage({
   const resolvedParams = await params;
   const resolvedSearchParams = (searchParams ? await searchParams : undefined) ?? {};
   const championId = Number(resolvedParams.championId);
-  if (!Number.isFinite(championId) || championId <= 0) {
-    return (
-      <BackendErrorCard
-        title="Champion"
-        message="That champion link is invalid."
-      />
-    );
-  }
+  if (!Number.isSafeInteger(championId) || championId <= 0) notFound();
 
   // Identity (cached static data) — paints the shell immediately while the profile streams in.
   const { version, champions } = await fetchChampionMap();
   const champ = champions[String(championId)];
+  if (!champ && Object.keys(champions).length) notFound();
   const champName = championDisplayName(champ);
   const champSlug = champ?.id ?? "Unknown";
   return (
@@ -350,7 +333,7 @@ async function ChampionHeroMeta({
   const effectiveRole = queueOption.hasRoles
     ? explicitRole ?? normalizeRole(profile.effectiveRole) ?? pickMostPlayedRole(winrates) ?? "MIDDLE"
     : "ALL";
-  const heroEntry = pickBestEntry(winrates, effectiveRole);
+  const heroEntry = championRoleSample(winrates?.byRoleTier, effectiveRole, normalizedRankTier);
   // The hero grade is the SAME grade the tier list shows (read off the profile payload), not a locally
   // re-derived one — so a champion reads identically on the list and on its own page.
   const heroGrade = decodeGrade(profile.grade);
@@ -361,7 +344,8 @@ async function ChampionHeroMeta({
     !profile.matchupsState || profile.matchupsState === "Ready" ? matchups?.sample : null
   );
   const linkParams = new URLSearchParams();
-  if (normalizedRankTier) linkParams.set("rankTier", normalizedRankTier);
+  linkParams.set("rankTier", normalizedRankTier ?? "all");
+  if (effectiveRole !== "ALL") linkParams.set("role", effectiveRole);
   if (activeRegion !== "ALL") linkParams.set("region", activeRegion);
   if (selectedPatch) linkParams.set("patch", selectedPatch);
   const linkQuery = linkParams.toString();
@@ -469,6 +453,13 @@ async function ChampionHeroMeta({
         pickRate={heroGrade?.pickRate ?? heroEntry?.pickRate}
         games={heroGrade?.games ?? heroEntry?.games}
       />
+
+      {heroEntry?.majority ? (
+        <p className="text-xs text-muted">
+          {formatPercent(heroEntry.majority.share, { input: "ratio" })} of this sample comes from{" "}
+          {heroEntry.majority.rank === "UNRANKED" ? "players without a recorded rank" : rankTierDisplayLabel(heroEntry.majority.rank)}.
+        </p>
+      ) : null}
 
       {/* ── Filters ── */}
       {filters}
@@ -801,7 +792,7 @@ async function ChampionSections({
                 subtitle={`Lane matchups for ${champName} as ${roleDisplayLabel(effectiveRole)}`}
                 rows={matchupRows}
                 version={version}
-                linkQuery={linkQuery}
+                linkQuery={`${linkQuery}&role=${effectiveRole}`}
               />
               {profile.matchupsComputedAtUtc ? <UpdatedAgo timestamp={profile.matchupsComputedAtUtc} className="mt-3 text-xs" /> : null}
             </>

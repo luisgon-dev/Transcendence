@@ -39,6 +39,13 @@ public sealed class LiveGameAnalysisServiceTests
                 {
                     Id = Guid.NewGuid(),
                     QueueType = "RANKED_SOLO_5x5",
+                    Tier = "GOLD",
+                    UpdatedAt = DateTime.UtcNow.AddDays(-1)
+                },
+                new Rank
+                {
+                    Id = Guid.NewGuid(),
+                    QueueType = "RANKED_SOLO_5V5",
                     Tier = "DIAMOND",
                     RankNumber = "II",
                     LeaguePoints = 40
@@ -74,7 +81,7 @@ public sealed class LiveGameAnalysisServiceTests
                 ChampionId = champions[index],
                 Win = outcomes[index],
                 Kills = 6,
-                Deaths = 3,
+                Deaths = index == 0 ? 3 : 0,
                 Assists = 6
             });
         }
@@ -103,9 +110,10 @@ public sealed class LiveGameAnalysisServiceTests
         var result = await service.AnalyzeAsync("NA1", liveGame);
 
         var participant = result.Participants.Should().ContainSingle().Subject;
+        participant.RankTier.Should().Be("DIAMOND");
         participant.RecentGames.Should().Be(5);
         participant.RecentWinRate.Should().BeApproximately(0.8, 0.001);
-        participant.RecentKda.Should().BeApproximately(4, 0.001);
+        participant.RecentKda.Should().BeApproximately(20, 0.001);
         participant.CurrentStreak.Should().Be(3);
         participant.ChampionPool.Select(entry => (entry.ChampionId, entry.Games))
             .Should().Equal((24, 3), (86, 2));

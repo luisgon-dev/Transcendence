@@ -331,11 +331,14 @@ restores aggregate reads and uses their embedded sections in both journeys.
     from Emerald and Diamond per platform pass. It randomly selects a division and one of the
     first eight pages, falls back to the first page when empty and verifies accounts through
     the existing profile path. These samples are excluded from one-trick discovery.
-  - Discovery reserves 25% of the existing regional refresh target for Emerald and Diamond by
-    default. It reads eligible candidates per tier before truncation, alternates the two tiers
-    and fills unused slots from normal priority order. Small budgets accumulate fractional
-    slots across scheduling intervals. This changes future collection and does not reweight
-    historical matches or guarantee a fixed rank distribution.
+  - Champion discovery and summoner maintenance use the current patch's regional Solo/Duo
+    Emerald+ participant counts. They reserve a combined 25% of existing slots by default,
+    adding each tier's shortfall below 25% for Emerald and Diamond up to a combined 75%.
+    The first publication starts from the baseline. The jobs read eligible players per tier
+    before truncation, split the reservation in proportion to the deficits (evenly if neither
+    is short), randomly round fractional slots and return unfilled slots to normal priority.
+    These targets guide future collection. They do not reweight outcomes or estimate the
+    population's rank distribution.
   - Ingestion and summoner maintenance use the ranked refresh index, including pending changes
     and inactive players. During bootstrap or when the index is disabled, both use the canonical
     solo ranks. The ladder crawl compares stored solo ranks in batches of up to 250 players.

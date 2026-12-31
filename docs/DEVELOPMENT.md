@@ -1170,9 +1170,12 @@ and `RankedRefreshIndexTests` in the integration suite.
 
 `Jobs:ChampionAnalyticsIngestion:LadderSeedsPerTier` limits Emerald and Diamond
 profile candidates to 32 per tier per platform pass (maximum 100, zero disables).
-`Jobs:ChampionAnalyticsIngestion:EmeraldDiamondSamplingPercent` reserves 25% of
-the existing discovery target by default (0–50%). Unfilled slots return to normal
-selection. Measure participation by individual rank over subsequent publications.
+`Jobs:ChampionAnalyticsIngestion:EmeraldDiamondSamplingPercent` sets the combined
+Emerald and Diamond baseline in both discovery and maintenance (default 25%, range
+0–50%, zero disables). Current patch Solo/Duo deficits can raise this to 75% of
+the existing regional queue target. Compare `ladderSlots` with `emeraldQueued`
+and `diamondQueued` in each producer's logs and check the actual rank split in
+subsequent publications. A queued refresh can yield zero or several games.
 
 ### Analytics Response Sampling
 

@@ -343,7 +343,12 @@ public class SummonerMaintenanceJob(
         var includeAllModes = jobOptions.EnableAllModesWidening && budget.IncludeAllModes;
         var lockTtl = TimeSpan.FromMinutes(Math.Max(2, jobOptions.RefreshLockMinutes));
 
-        var candidates = await GetCandidatesAsync(region, staleCutoffUtc, maxCandidates, releaseUtc, evaluationUtc, jobOptions, ct);
+        var sample = jobOptions.PrioritizeRankedHighEloSummoners
+            ? await LadderSample.ReadAsync(db, activePatch.Version, region, maxQueued,
+                analyticsOptions.Value.EmeraldDiamondSamplingPercent, ct)
+            : default;
+        var candidates = await GetCandidatesAsync(region, staleCutoffUtc, maxCandidates, releaseUtc, evaluationUtc,
+            jobOptions, sample, ct);
         if (candidates.Count == 0)
         {
             ingestionThroughputTelemetry.RecordQueueTargetOutput(
@@ -361,6 +366,8 @@ public class SummonerMaintenanceJob(
         }
 
         var queued = 0;
+        var emeraldQueued = 0;
+        var diamondQueued = 0;
         var preemptedByApiPriority = false;
         foreach (var candidate in candidates)
         {
@@ -412,6 +419,8 @@ public class SummonerMaintenanceJob(
                         includeAllModes,
                         CancellationToken.None));
                 queued++;
+                if (candidate.RankTier == "EMERALD") emeraldQueued++;
+                if (candidate.RankTier == "DIAMOND") diamondQueued++;
             }
             catch (Exception)
             {
@@ -437,7 +446,7 @@ public class SummonerMaintenanceJob(
             telemetrySource);
 
         logger.LogInformation(
-            "[Maintenance] Queued {Queued}/{Target} refresh jobs. region={Region}, includeAllModes={IncludeAllModes}, patch={Patch}, mode={Mode}, guardrail={GuardrailOutcome}, forceCatchUp={ForceCatchUp}, coverage={Coverage}, ramp={Ramp}, backlogAgeMinutes={BacklogAge:F1}, velocityPerHour={Velocity:F2}, pressure={Pressure:F2}, deferAgeMinutes={DeferAge:F1}, deferThresholdMinutes={DeferThreshold:F1}.",
+            "[Maintenance] Queued {Queued}/{Target} refresh jobs. region={Region}, includeAllModes={IncludeAllModes}, patch={Patch}, mode={Mode}, guardrail={GuardrailOutcome}, forceCatchUp={ForceCatchUp}, coverage={Coverage}, ramp={Ramp}, backlogAgeMinutes={BacklogAge:F1}, velocityPerHour={Velocity:F2}, pressure={Pressure:F2}, deferAgeMinutes={DeferAge:F1}, deferThresholdMinutes={DeferThreshold:F1}, ladderSlots={LadderSlots}, emeraldQueued={EmeraldQueued}, diamondQueued={DiamondQueued}.",
             queued,
             maxQueued,
             region,
@@ -452,7 +461,10 @@ public class SummonerMaintenanceJob(
             budget.RecentVelocityPerHour,
             budget.CandidatePressureRatio,
             guardrailDecision.MaxEligibleDeferAgeMinutes,
-            guardrailDecision.DeferAgeThresholdMinutes);
+            guardrailDecision.DeferAgeThresholdMinutes,
+            sample.Slots,
+            emeraldQueued,
+            diamondQueued);
     }
 
     private async Task ReleaseLockAfterQueueFailureAsync(string lockKey, Guid ownerToken)
@@ -513,6 +525,7 @@ public class SummonerMaintenanceJob(
         DateTime patchReleaseUtc,
         DateTime evaluationUtc,
         SummonerMaintenanceJobOptions options,
+        LadderSample sample,
         CancellationToken ct)
     {
         var combined = new List<CandidateSummoner>();
@@ -601,8 +614,11 @@ public class SummonerMaintenanceJob(
 
         if (options.PrioritizeRankedHighEloSummoners && highEloTiers.Count > 0)
         {
-            var highEloCandidates = await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
-                staleCutoffUtc, maxCandidates, ct, analyticsOptions.Value.RankedRefreshIndexEnabled, pressure);
+            var highEloCandidates = sample.Slots > 0
+                ? await RankedRefreshIndex.ReadAsync(db, highEloTiers.ToArray(), region, false,
+                    staleCutoffUtc, maxCandidates, ct, analyticsOptions.Value.RankedRefreshIndexEnabled, pressure)
+                : await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
+                    staleCutoffUtc, maxCandidates, ct, analyticsOptions.Value.RankedRefreshIndexEnabled, pressure);
 
             combined.AddRange(highEloCandidates.Select(x => new CandidateSummoner(
                 x.PlatformRegion, x.GameName, x.TagLine, x.UpdatedAt, IsFavorite: false, IsTrackedHighValue: false, x.Tier)));
@@ -635,9 +651,10 @@ public class SummonerMaintenanceJob(
 
         combined.AddRange(trackedCandidates);
 
-        var rankedCandidates = RankCandidates(combined, patchReleaseUtc, evaluationUtc, maxCandidates);
-
-        return rankedCandidates.ToList();
+        var rankedCandidates = RankCandidates(combined, patchReleaseUtc, evaluationUtc,
+            sample.Slots > 0 ? combined.Count : maxCandidates);
+        return sample.Prioritize(rankedCandidates,
+            c => c.RankTier != null && highEloTiers.Contains(c.RankTier) ? c.RankTier : null, maxCandidates);
     }
 
     private IReadOnlyList<CandidateSummoner> RankCandidates(

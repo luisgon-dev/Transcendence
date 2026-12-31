@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.Service;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Data.Repositories.Interfaces;
@@ -319,6 +320,51 @@ public class SummonerMaintenanceJobTests
             x => x.ReleaseOwnedAsync(
                 RefreshLockKeys.BuildProducerRegionRunKey(nameof(SummonerMaintenanceJob), "NA1"), ownerToken, It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task Maintenance_RespondsToLocalSoloCoverageBeforeTruncatingTheCandidatePage()
+    {
+        var budget = new FixedAdaptiveBudgetPolicy(new AdaptiveThroughputBudgetDecision(
+            AdaptiveThroughputBudgetMode.Balanced, MaxCandidates: 8, QueueTarget: 8, IncludeAllModes: false,
+            CoverageRatio: 0.2d, BacklogAgeMinutes: 120d, RecentVelocityPerHour: 2d, CandidatePressureRatio: 2d));
+        await using var harness = await Harness.CreateAsync(budget);
+        harness.SeedActivePatch("15.2", DateTime.UtcNow.AddHours(-2));
+        harness.SeedSuccessfulMatch("15.2");
+        foreach (var tier in new[] { "MASTER", "EMERALD", "DIAMOND" })
+        for (var i = 0; i < 10; i++)
+        {
+            var name = $"{tier}{i}";
+            harness.SeedSummoner(name, "NA1", DateTime.UtcNow.AddDays(tier == "MASTER" ? -5 : -1));
+            harness.Db.Ranks.Add(new Rank
+            {
+                Summoner = harness.Db.Summoners.Local.Single(s => s.GameName == name),
+                QueueType = "RANKED_SOLO_5x5", Tier = tier
+            });
+        }
+        foreach (var (region, patch, queue, rank) in new[]
+                 {
+                     ("NA1", "15.2", "RANKED_SOLO_DUO", "MASTER"),
+                     ("EUW1", "15.2", "RANKED_SOLO_DUO", "EMERALD"),
+                     ("NA1", "15.1", "RANKED_SOLO_DUO", "DIAMOND"),
+                     ("NA1", "15.2", "RANKED_FLEX", "EMERALD")
+                 })
+            harness.Db.ChampionRoleTierStats.Add(new ChampionRoleTierStat
+            {
+                PlatformRegion = region, Patch = patch, QueueFamily = queue, RankTier = rank,
+                Role = "BOTTOM", ChampionId = 222, Games = 500
+            });
+        await harness.Db.SaveChangesAsync();
+        var queued = new List<string>();
+        harness.BackgroundJobClient.Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>()))
+            .Callback<Job, IState>((job, _) => queued.Add((string)job.Args[0])).Returns("job-id");
+
+        await harness.Job.ExecuteForRegionAsync("NA1", CancellationToken.None);
+
+        queued.Should().HaveCount(8).And.OnlyHaveUniqueItems();
+        queued.Count(name => name.StartsWith("EMERALD")).Should().Be(3);
+        queued.Count(name => name.StartsWith("DIAMOND")).Should().Be(3);
+        queued.Count(name => name.StartsWith("MASTER")).Should().Be(2);
     }
 
     private sealed class Harness : IAsyncDisposable

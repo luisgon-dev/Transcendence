@@ -409,11 +409,11 @@ public class ChampionAnalyticsIngestionJob(
         // tracked players won every tick and nearly every queued refresh persisted zero matches. Cold
         // start is exempt: bootstrap has just stamped every seeded summoner as updated.
         var refreshedBeforeUtc = requiresColdStartProgress ? evaluationUtc : staleCutoffUtc;
-        var cadence = isRampActive ? jobOptions.SelfPaceRampIntervalMinutes : jobOptions.SelfPaceSteadyIntervalMinutes;
-        var epoch = new DateTimeOffset(evaluationUtc).ToUnixTimeSeconds() / (60L * Math.Max(1, cadence));
-        var reserved = CoverageSamplingPolicy.ReservedSlots(queuedTarget, jobOptions.EmeraldDiamondSamplingPercent, epoch);
+        var sample = jobOptions.PrioritizeRankedHighEloSummoners
+            ? await LadderSample.ReadAsync(db, currentPatch, region, queuedTarget, jobOptions.EmeraldDiamondSamplingPercent, ct)
+            : default;
         var candidates = await GetCandidatesAsync(
-            region, maxCandidates, jobOptions, releaseUtc, evaluationUtc, refreshedBeforeUtc, reserved, ct);
+            region, maxCandidates, jobOptions, releaseUtc, evaluationUtc, refreshedBeforeUtc, sample, ct);
         if (jobOptions.CoverageAwareSamplingEnabled)
             candidates = await ApplyCoverageSamplingAsync(candidates, currentPatch, region, queuedTarget, maxCandidates,
                 jobOptions, evaluationUtc, refreshedBeforeUtc, ct);
@@ -436,6 +436,8 @@ public class ChampionAnalyticsIngestionJob(
         }
 
         var queued = 0;
+        var emeraldQueued = 0;
+        var diamondQueued = 0;
         var preemptedByApiPriority = false;
         foreach (var candidate in candidates)
         {
@@ -481,6 +483,8 @@ public class ChampionAnalyticsIngestionJob(
                             lockToken.Value),
                         patchStartEpoch, currentPatch, includeAllModes, CancellationToken.None));
                 queued++;
+                if (candidate.RankTier == "EMERALD") emeraldQueued++;
+                if (candidate.RankTier == "DIAMOND") diamondQueued++;
             }
             catch (OperationCanceledException)
             {
@@ -511,7 +515,7 @@ public class ChampionAnalyticsIngestionJob(
             telemetrySource);
 
         logger.LogInformation(
-            "Champion analytics ingestion queued {QueuedCount}/{QueuedTarget} low-priority summoner refresh jobs (region={Region}, patch {Patch}, mode {Mode}, guardrail={GuardrailOutcome}, forceCatchUp={ForceCatchUp}, matches {MatchCount}/{TargetMatchCount}, stale {IsStale}, includeAllModes {IncludeAllModes}, latestFetchAt {LatestFetchAt}, ramp={Ramp}, coverage={Coverage:F2}, backlogAgeMinutes={BacklogAge:F1}, velocityPerHour={Velocity:F2}, pressure={Pressure:F2}, deferAgeMinutes={DeferAge:F1}, deferThresholdMinutes={DeferThreshold:F1}).",
+            "Champion analytics ingestion queued {QueuedCount}/{QueuedTarget} low-priority summoner refresh jobs (region={Region}, patch {Patch}, mode {Mode}, guardrail={GuardrailOutcome}, forceCatchUp={ForceCatchUp}, matches {MatchCount}/{TargetMatchCount}, stale {IsStale}, includeAllModes {IncludeAllModes}, latestFetchAt {LatestFetchAt}, ramp={Ramp}, coverage={Coverage:F2}, backlogAgeMinutes={BacklogAge:F1}, velocityPerHour={Velocity:F2}, pressure={Pressure:F2}, deferAgeMinutes={DeferAge:F1}, deferThresholdMinutes={DeferThreshold:F1}, ladderSlots={LadderSlots}, emeraldQueued={EmeraldQueued}, diamondQueued={DiamondQueued}).",
             queued,
             queuedTarget,
             region,
@@ -530,7 +534,10 @@ public class ChampionAnalyticsIngestionJob(
             budget.RecentVelocityPerHour,
             budget.CandidatePressureRatio,
             guardrailDecision.MaxEligibleDeferAgeMinutes,
-            guardrailDecision.DeferAgeThresholdMinutes);
+            guardrailDecision.DeferAgeThresholdMinutes,
+            sample.Slots,
+            emeraldQueued,
+            diamondQueued);
     }
 
     private double ResolveRegionWeight(string? region)
@@ -636,7 +643,7 @@ public class ChampionAnalyticsIngestionJob(
         DateTime patchReleaseUtc,
         DateTime evaluationUtc,
         DateTime refreshedBeforeUtc,
-        int reserved,
+        LadderSample sample,
         CancellationToken ct)
     {
         var combined = new List<CandidateSummoner>();
@@ -725,7 +732,7 @@ public class ChampionAnalyticsIngestionJob(
         {
             // Read per tier before truncating. Otherwise a full page of older apex accounts
             // can exclude every Emerald/Diamond player before the sampler sees them.
-            var highEloCandidates = reserved > 0
+            var highEloCandidates = sample.Slots > 0
                 ? await RankedRefreshIndex.ReadAsync(db, highEloTiers.ToArray(), region, false,
                     refreshedBeforeUtc, maxCandidates, ct, jobOptions.RankedRefreshIndexEnabled, pressure)
                 : await RankedRefreshIndex.ReadHighEloAsync(db, highEloTiers.ToArray(), region,
@@ -808,19 +815,10 @@ public class ChampionAnalyticsIngestionJob(
             combined.Where(candidate => candidate.UpdatedAt <= refreshedBeforeUtc || candidate.PlayedSinceRefresh),
             patchReleaseUtc,
             evaluationUtc,
-            reserved > 0 ? combined.Count : maxCandidates);
+            sample.Slots > 0 ? combined.Count : maxCandidates);
 
-        if (reserved == 0 || !jobOptions.PrioritizeRankedHighEloSummoners)
-            return rankedCandidates.Take(maxCandidates).ToList();
-
-        var firstTier = Random.Shared.Next(2) == 0 ? "EMERALD" : "DIAMOND";
-        var sample = rankedCandidates
-            .Where(c => c.RankTier is "EMERALD" or "DIAMOND" && highEloTiers.Contains(c.RankTier))
-            .GroupBy(c => c.RankTier)
-            .OrderByDescending(group => group.Key == firstTier)
-            .SelectMany(group => group.Select((candidate, index) => (candidate, index)))
-            .OrderBy(x => x.index).Select(x => x.candidate).Take(reserved);
-        return sample.Concat(rankedCandidates).Distinct().Take(maxCandidates).ToList();
+        return sample.Prioritize(rankedCandidates,
+            c => c.RankTier != null && highEloTiers.Contains(c.RankTier) ? c.RankTier : null, maxCandidates);
     }
 
     private IReadOnlyList<CandidateSummoner> RankCandidates(

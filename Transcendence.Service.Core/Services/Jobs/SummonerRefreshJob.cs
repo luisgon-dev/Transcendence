@@ -40,7 +40,8 @@ public class SummonerRefreshJob(
     // A Riot page can contain 100 matches with ten players and their rune and item rows each.
     private const int MatchWriteBatchSize = 8;
     private sealed record BackfillSyncResult(int PersistedCount, int FailedCount, int DeferredCount);
-    private sealed record WindowSyncResult(int PersistedCount, int FailedCount, int DeferredCount);
+    private sealed record WindowSyncResult(int PersistedCount, int FailedCount, int DeferredCount,
+        int ListedCount = 0, int KnownCount = 0);
     private sealed record PersistenceResult(List<DataMatch> Matches, int FailedCount);
     private sealed record AnalyticsExecutionContext(string LockKey, bool AllowForcedCatchUpExecution);
     // Recent scopes overlap. Completion metrics count unique matches, never scope attempts.
@@ -397,16 +398,26 @@ public class SummonerRefreshJob(
             {
                 try
                 {
+                    if (await ShouldStopAsync()) return;
+                    var platform = platformRoute.ToString();
+                    var participant = Random.Shared.Next(2) == 0
+                        ? await RecentQueueSample.FindParticipantAsync(db, platform, currentPatch, queueId, ct)
+                        : null;
+                    // This is discovery, not a player refresh. Do not attribute a participant's
+                    // history to the ranked account in downstream diagnostics.
                     var result = await SyncMatchWindowAsync(
-                        gameName, tagLine, summoner.Puuid, regional, platformRoute,
-                        Math.Min(pageSize, RecentQueueSample.MaxMatches), maxPages: 1,
+                        "queue", queueId.ToString(), participant ?? summoner.Puuid, regional, platformRoute,
+                        Math.Min(pageSize, RecentQueueSample.PageSize), maxPages: 1,
                         queue: (Queue)queueId, type: null,
-                        startTimeEpochSeconds: effectiveStartTime, endTimeEpochSeconds: null,
-                        acceptablePatches: ingestiblePatches, lightweight: true,
-                        matchFilter: match => match.QueueId == queueId, shouldStop: ShouldStopAsync, ct);
+                        startTimeEpochSeconds: RecentQueueSample.WindowStart(startTimeEpochSeconds, DateTimeOffset.UtcNow),
+                        endTimeEpochSeconds: null, acceptablePatches: ingestiblePatches, lightweight: true,
+                        matchFilter: match => match.QueueId == queueId &&
+                            (match.PlatformRegion == null || match.PlatformRegion == platform),
+                        shouldStop: ShouldStopAsync, ct, samplePlatform: platform);
                     logger.LogInformation(
-                        "[QueueSample] {Region} queue {QueueId} patch {Patch} persisted={Count} failed={Failed} deferred={Deferred}.",
-                        platformRoute, queueId, currentPatch, result.PersistedCount, result.FailedCount, result.DeferredCount);
+                        "[QueueSample] {Region} queue {QueueId} patch {Patch} persisted={Count} failed={Failed} deferred={Deferred} source={Source} listed={Listed} known={Known}.",
+                        platformRoute, queueId, currentPatch, result.PersistedCount, result.FailedCount, result.DeferredCount,
+                        participant == null ? "ladder" : "participant", result.ListedCount, result.KnownCount);
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
@@ -458,7 +469,8 @@ public class SummonerRefreshJob(
         bool lightweight,
         Func<DataMatch, bool> matchFilter,
         Func<Task<bool>>? shouldStop,
-        CancellationToken ct, ImportAccounting? accounting = null, List<string>? coachingPriorityMatches = null)
+        CancellationToken ct, ImportAccounting? accounting = null, List<string>? coachingPriorityMatches = null,
+        string? samplePlatform = null)
     {
         if (maxPages <= 0)
             return new WindowSyncResult(0, 0, 0);
@@ -467,6 +479,7 @@ public class SummonerRefreshJob(
         var persistenceFailures = 0;
         var deferredCount = 0;
         var stoppedEarly = false;
+        var knownCount = 0;
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
         var nullFetchCount = 0;
         var fetchExceptionCount = 0;
@@ -530,9 +543,17 @@ public class SummonerRefreshJob(
                 coachingPriorityMatches.AddRange(pageIds.Take(CoachingPriorityWriter.MaxRankedHeadMatchIds - coachingPriorityMatches.Count));
 
             var existingMatchIds = await ReadExistingMatchesAsync(pageIds, accounting, ct);
-            var pendingIds = pageIds
-                .Where(id => !existingMatchIds.ContainsKey(id))
-                .ToList();
+            knownCount += existingMatchIds.Count;
+            var pending = pageIds.Where(id => !existingMatchIds.ContainsKey(id));
+            if (samplePlatform != null)
+            {
+                // One filtered page can contain previously sampled games and pre-transfer ids.
+                // Deduplicate and isolate the platform before spending any of the three reads.
+                var prefix = samplePlatform + "_";
+                pending = pending.Where(id => id.StartsWith(prefix, StringComparison.Ordinal))
+                    .Take(RecentQueueSample.MaxMatches);
+            }
+            var pendingIds = pending.ToList();
 
             if (pendingIds.Count == 0)
             {
@@ -668,7 +689,8 @@ public class SummonerRefreshJob(
             }
         }
 
-        return new WindowSyncResult(persistedCount, nullFetchCount + fetchExceptionCount + persistenceFailures, deferredCount);
+        return new WindowSyncResult(persistedCount, nullFetchCount + fetchExceptionCount + persistenceFailures,
+            deferredCount, seenIds.Count, knownCount);
     }
 
     private async Task<BackfillSyncResult> SyncNonRankedBackfillWithCursorAsync(

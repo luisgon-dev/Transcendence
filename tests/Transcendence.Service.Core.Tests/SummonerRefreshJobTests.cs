@@ -620,7 +620,7 @@ public class SummonerRefreshJobTests
             20, null, Queue.SUMMONERS_RIFT_5V5_RANKED_SOLO, start, 0, "ranked", It.IsAny<CancellationToken>()))
             .ReturnsAsync(["NA1_ranked"]);
         harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
-            3, null, (Queue)queueId, start, 0, null, It.IsAny<CancellationToken>()))
+            20, null, (Queue)queueId, start, 0, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(["NA1_current", "NA1_swarm", "NA1_previous", "NA1_extra"]);
         var previous = BuildMatch("NA1_previous", queueId);
         previous.Patch = "14.1";
@@ -642,6 +642,69 @@ public class SummonerRefreshJobTests
             job.Type == typeof(MatchTimelineIngestionJob)), It.IsAny<Hangfire.States.IState>()), Times.Once);
         (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
         harness.RefreshLockRepository.Verify(x => x.ReleaseAsync("lock:sample", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SampleUsesPatchHistoryAndSkipsKnownOrTransferredIdsBeforeItsThreeDetailReads()
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        await SeedSampleCandidate(harness);
+        var start = DateTimeOffset.UtcNow.AddDays(-5).ToUnixTimeSeconds();
+        harness.Db.Matches.Add(BuildMatch("NA1_known", 450));
+        await harness.Db.SaveChangesAsync();
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
+            20, null, (Queue)450, start, 0, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(["EUW1_other", "NA1_known", "NA1_known", "", "NA1_a", "NA1_b", "NA1_b", "NA1_c", "NA1_d"]);
+        foreach (var id in new[] { "NA1_a", "NA1_b", "NA1_c", "NA1_d" })
+        {
+            var game = BuildMatch(id, 450);
+            game.PlatformRegion = id == "NA1_b" ? "EUW1" : "NA1";
+            harness.MatchService.Setup(x => x.GetMatchDetailsLightweightAsync(
+                id, It.IsAny<RegionalRoute>(), PlatformRoute.NA1, It.IsAny<CancellationToken>())).ReturnsAsync(game);
+        }
+
+        await harness.Job.RefreshWithQueueSample("name", "tag", PlatformRoute.NA1, "lock:sample", start, "14.2", 450);
+
+        harness.RiotMatchIdsClient.Invocations.Should().HaveCount(2);
+        ((long)harness.RiotMatchIdsClient.Invocations[0].Arguments[5]!).Should().BeGreaterThan(start);
+        harness.MatchService.Invocations.Select(call => (string)call.Arguments[0]!).Should().Equal("NA1_a", "NA1_b", "NA1_c");
+        (await harness.Db.Matches.Select(m => m.MatchId).ToListAsync()).Should().BeEquivalentTo("NA1_known", "NA1_a", "NA1_c");
+        (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public void SampleWindowNeverGoesBehindFourWeeksOrTheRequestedPatch()
+    {
+        var now = DateTimeOffset.UtcNow;
+        RecentQueueSample.WindowStart(0, now).Should().Be(now.AddDays(-28).ToUnixTimeSeconds());
+        var start = now.AddDays(-15).ToUnixTimeSeconds();
+        RecentQueueSample.WindowStart(start, now).Should().Be(start);
+    }
+
+    [Fact]
+    public async Task QueueDiscoverySeedsOnlyComeFromCompletedLocalGamesOnTheSamePatchAndQueue()
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        foreach (var reason in new[] { "foreign", "wrong-mode", "old", "early", "abort", "failed", "eligible" })
+        {
+            var player = harness.SeedSummoner(reason, "tag", $"puuid-{reason}");
+            var game = BuildMatch($"NA1_{reason}", reason == "wrong-mode" ? 2400 : 450);
+            game.EndOfGameResult = reason == "abort" ? "Abort" : "GameComplete";
+            game.Status = reason == "failed" ? FetchStatus.TemporaryFailure : FetchStatus.Success;
+            game.PlatformRegion = reason == "foreign" ? "EUW1" : "NA1";
+            game.Patch = reason == "old" ? "14.1" : "14.2";
+            game.Participants.Add(new MatchParticipant
+            {
+                Id = Guid.NewGuid(), Match = game, Summoner = player, SummonerId = player.Id, Puuid = player.Puuid,
+                ParticipantId = 1, TeamId = 100, ChampionId = 103, GameEndedInEarlySurrender = reason == "early"
+            });
+            harness.Db.Matches.Add(game);
+        }
+        await harness.Db.SaveChangesAsync();
+        var result = await RecentQueueSample.FindParticipantAsync(harness.Db, "NA1", "14.2", 450, default);
+        result.Should().Be("puuid-eligible");
+        (await RecentQueueSample.FindParticipantAsync(harness.Db, "NA1", "14.2", 440, default)).Should().BeNull();
+        (await RecentQueueSample.FindParticipantAsync(harness.Db, "NA1", "14.2", 2400, default)).Should().BeNull();
     }
 
     [Theory]
@@ -683,7 +746,7 @@ public class SummonerRefreshJobTests
         await using var harness = await SummonerRefreshJobHarness.CreateAsync();
         await SeedSampleCandidate(harness);
         harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
-            3, null, (Queue)440, It.IsAny<long?>(), 0, null, It.IsAny<CancellationToken>()))
+            20, null, (Queue)440, It.IsAny<long?>(), 0, null, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("temporary secondary queue failure"));
 
         await harness.Job.RefreshWithQueueSample("name", "tag", PlatformRoute.NA1, "lock:sample", 0, "14.2", 440);

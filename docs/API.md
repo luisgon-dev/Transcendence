@@ -247,6 +247,7 @@ without legacy accepted DTOs or cross-version fallbacks.
 - `GET /api/lol/analytics/champions/{championId}/builds`
 - `GET /api/lol/analytics/champions/{championId}/pro-builds`
 - `GET /api/lol/analytics/champions/{championId}/matchups`
+  - New matchup calculations count opposing players only when the game completed, lasted at least five minutes and yielded one unambiguous pair of valid champions with opposite results in that lane. Both players must be free of an early-surrender flag. Previously published data is retained until refreshed.
 - `GET /api/lol/analytics/champions/{championId}/synergies`
 - `GET /api/lol/analytics/pro/champions`
 - `GET /api/lol/analytics/pro/players`

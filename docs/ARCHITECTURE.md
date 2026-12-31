@@ -716,7 +716,11 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   to avoid reuse of a mixed result. Solo/Duo cache and snapshot keys stay unchanged.
   The five-minute default-profile job refreshes expired
   synergy snapshots in an isolated per-champion DI scope.
-- Matchup aggregation and its resumable page query share a covering index ordered by patch,
+- Direct matchup reads and newly captured facts require one eligible player on each side
+  in the same lane. Both need a valid champion, a consistent outcome and distinct player
+  and champion IDs. Remakes, early surrenders and ambiguous lanes do not contribute.
+  Receipts still advance for excluded matches. Older facts change on source recapture.
+  Matchup aggregation and its resumable page query share a covering index ordered by patch,
   champion, update time and fact ID. Both fact tables trigger vacuum after 25,000 inserts to keep
   index-only reads effective. Routine passes skip eager freezing of already visible pages.
 - Regional leaderboard refreshes fetch the requested number of ranked rows first. When legacy

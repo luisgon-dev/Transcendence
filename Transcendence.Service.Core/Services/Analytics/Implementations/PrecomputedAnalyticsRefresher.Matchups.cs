@@ -514,10 +514,8 @@ public partial class PrecomputedAnalyticsRefresher
         var participants = await _context.MatchParticipants
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(participant =>
-                matchIds.Contains(participant.MatchId) &&
-                participant.TeamPosition != null &&
-                participant.TeamPosition != "")
+            .ForChampionAnalytics(QueueCatalog.QueueFamilyRankedSoloDuo)
+            .Where(p => matchIds.Contains(p.MatchId) && p.ParticipantId > 0 && (p.TeamId == 100 || p.TeamId == 200))
             .Select(participant => new
             {
                 participant.MatchId,
@@ -549,15 +547,15 @@ public partial class PrecomputedAnalyticsRefresher
             timeline => (timeline.MatchId, timeline.ParticipantId, timeline.MinuteMark));
         var facts = new List<ChampionMatchupFact>(participants.Count);
 
-        foreach (var matchParticipants in participants.GroupBy(participant => participant.MatchId))
+        foreach (var lane in participants.GroupBy(p => (p.MatchId, p.Role)))
         {
-            var ordered = matchParticipants.OrderBy(participant => participant.ParticipantId).ToList();
-            foreach (var champion in ordered)
+            // Multiple assignments to one lane cannot identify an unambiguous opponent.
+            var pair = lane.ToArray();
+            if (pair.Length != 2 || pair[0].TeamId == pair[1].TeamId || pair[0].Win == pair[1].Win ||
+                pair[0].ParticipantId == pair[1].ParticipantId || pair[0].ChampionId == pair[1].ChampionId) continue;
+            foreach (var champion in pair)
             {
-                var opponent = ordered.FirstOrDefault(candidate =>
-                    candidate.Role == champion.Role && candidate.TeamId != champion.TeamId);
-                if (opponent == null)
-                    continue;
+                var opponent = champion == pair[0] ? pair[1] : pair[0];
 
                 var gold = 0;
                 var xp = 0;

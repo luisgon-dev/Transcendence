@@ -22,6 +22,45 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
     private const string Solo = "RANKED_SOLO_DUO";
 
     [Fact]
+    public async Task Default_build_fills_one_page_from_eligible_players_within_the_bounded_window()
+    {
+        var scope = new ChampionSectionScope("997.81", Solo, "NA1", "DIAMOND", "BOTTOM", 222).Normalize()!;
+        await using var host = fixture.Factory.Services.CreateAsyncScope();
+        var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        var start = DateTimeOffset.UtcNow.AddHours(-1);
+        for (var i = 0; i < 520; i++)
+        {
+            // Eight older eligible records lie outside the window. The newest page is all Silver.
+            var rank = i < 8 || i is >= 205 and < 345 ? "DIAMOND" : "SILVER";
+            AddGame(db, scope with { RankTier = rank }, 101, rank == "DIAMOND" ? 3078 : 3031,
+                Guid.CreateVersion7(start.AddSeconds(i)));
+        }
+        await db.SaveChangesAsync();
+        try
+        {
+            var source = new ChampionBuildInputSource(db, scope.Patch, scope.ChampionId, scope.Role!);
+            var selected = await source.SampleAsync("EMERALD_PLUS", Ct);
+            selected.Should().HaveCount(128);
+            selected.Select(row => row.Participant.Id).Should().OnlyHaveUniqueItems();
+            selected.Should().OnlyContain(row => row.RankTiers.Contains("DIAMOND") &&
+                row.Participant.Items.Contains(3078));
+
+            var players = db.MatchParticipants.Where(p => p.Match.Patch == scope.Patch &&
+                p.ChampionId == scope.ChampionId).OrderByDescending(p => p.MatchId).Take(512)
+                .Select(p => p.SummonerId);
+            await db.Ranks.Where(r => players.Contains(r.SummonerId)).ExecuteUpdateAsync(
+                setters => setters.SetProperty(r => r.Tier, "SILVER"));
+            (await source.SampleAsync("EMERALD_PLUS", Ct)).Should().BeEmpty();
+        }
+        finally
+        {
+            var ids = db.MatchParticipants.Local.Select(p => p.SummonerId).ToArray();
+            await db.Matches.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Summoners.Where(s => ids.Contains(s.Id)).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task MidPatch_default_build_uses_scoped_timeline_samples_until_the_full_build_is_published()
     {
         var scope = new ChampionSectionScope("997.6", Solo, "ALL", "EMERALD_PLUS", "BOTTOM", 221).Normalize()!;
@@ -436,7 +475,7 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             ComputedAtUtc = DateTime.UtcNow
         };
 
-    private static void AddGame(TranscendenceContext db, ChampionSectionScope scope, int opponent, int item)
+    private static void AddGame(TranscendenceContext db, ChampionSectionScope scope, int opponent, int item, Guid? id = null)
     {
         var match = new Match
         {
@@ -444,6 +483,7 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             QueueId = scope.QueueFamily == Flex ? 440 : 420, QueueFamily = scope.QueueFamily,
             Status = FetchStatus.Success, Duration = 1500, FetchedAt = DateTime.UtcNow
         };
+        if (id.HasValue) match.Id = id.Value;
         var player = Participant(match, scope, scope.ChampionId, 100, id: 1);
         player.Items.Add(new MatchParticipantItem { SlotIndex = 0, ItemId = item, PatchVersion = scope.Patch });
         db.MatchParticipants.AddRange(player, Participant(match, scope, opponent, 200, id: 2));

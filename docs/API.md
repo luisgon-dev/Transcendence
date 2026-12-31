@@ -451,7 +451,10 @@ not outrank supported pairings. The same `synergies` payload is included by the 
   keeps its existing build or reports `Unavailable` until a snapshot is published. Matchups remain independent.
   When the active Solo/Duo global Emerald+ primary role has a bounded sample available, the profile
   can return it as `Ready` until a complete result is available. `builds.sampledGames` counts the
-  scoped games in that sample, independent of the grade total. It is null or absent for full results.
+  scoped games in that sample, independent of the grade total. The worker takes up to 128
+  rank-qualified participants from a window of at most 512 matching champion and lane records
+  in descending internal match ID order. This temporary sample can overrepresent recent imports.
+  The field is null or absent for full results.
 - Set `includeOptionalSections=false` to skip synergy and recommendation reads and return null for those two fields.
   Fetch them with `GET /api/lol/analytics/champions/{championId}/profile/sections` using the profile's
   effective `patch` and `role` and the same `queue`, `region`, and `rankTier`. This route serves published

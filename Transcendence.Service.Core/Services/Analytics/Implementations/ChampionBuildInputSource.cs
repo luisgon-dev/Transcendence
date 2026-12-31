@@ -26,9 +26,19 @@ internal sealed class ChampionBuildInputSource(TranscendenceContext db, string p
 
     internal Task<List<Guid>> MembersAsync(CancellationToken ct) => Members.Select(p => p.Id).ToListAsync(ct);
 
-    internal async Task<List<ChampionBuildInput>> SampleAsync(CancellationToken ct)
+    internal async Task<List<ChampionBuildInput>> SampleAsync(string rank, CancellationToken ct)
     {
-        var ids = await Members.OrderByDescending(p => p.MatchId).Select(p => p.Id).Take(PageSize).ToArrayAsync(ct);
+        // Draw from the membership index before touching player rows. Bound the rank probes even
+        // on a sparse patch. Only eligible players should consume the expensive timeline page.
+        var candidates = Members.OrderByDescending(p => p.MatchId)
+            .Select(p => new { p.Id, p.MatchId }).Take(PageSize * 4);
+        var eligible = AnalyticsScopeMath.ApplyRankTierScopeToParticipants(db.MatchParticipants.AsNoTracking(),
+            AnalyticsScopeMath.ParseRankTierScope(rank), db.Ranks.AsNoTracking());
+        var ids = await (from candidate in candidates
+                         join player in eligible on candidate.Id equals player.Id
+                         orderby candidate.MatchId descending, candidate.Id
+                         select candidate.Id).Take(PageSize).ToArrayAsync(ct);
+        if (ids.Length == 0) return [];
         return (await CaptureAsync(ids, ct)).Inputs;
     }
 

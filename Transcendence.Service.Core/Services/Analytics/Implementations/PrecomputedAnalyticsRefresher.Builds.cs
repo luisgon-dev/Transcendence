@@ -207,7 +207,7 @@ public partial class PrecomputedAnalyticsRefresher
                 {
                     await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
                     var source = new ChampionBuildInputSource(_context, patch, scope.ChampionId, scope.Role!);
-                    var inputs = await source.SampleAsync(token);
+                    var inputs = await source.SampleAsync(rank, token);
                     var data = await calculator.AggregateCheckpointAsync(scope.ChampionId, scope.Role!, patch, rank, inputs, token, sample: true);
                     if (data.Builds.Count == 0) return;
                     var payload = AnalyticsSnapshotSerialization.Serialize(data);

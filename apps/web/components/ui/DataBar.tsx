@@ -44,7 +44,7 @@ export function DataBar({
   // on the fill end. Mapped onto the track the same way the fill magnitude is.
   const hasGames = typeof games === "number" && Number.isFinite(games) && games > 0;
   const ciHalf = hasGames
-    ? Math.min((winRateIntervalPP(pct, games) / domain) * 50, 50)
+    ? Math.min((winRateIntervalPP(pct / 100, games) / domain) * 50, 50)
     : 0;
   const endPct = positive ? 50 + magnitude : 50 - magnitude;
 

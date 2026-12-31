@@ -3,7 +3,9 @@ using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Caching.Hybrid;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Repositories.Interfaces;
+using Transcendence.Service.Core.Services.Analysis;
 using Transcendence.Service.Core.Services.Analysis.Interfaces;
+using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.RiotApi.DTOs;
 using Transcendence.Service.Core.Services.Summoners.Interfaces;
 
@@ -106,7 +108,7 @@ public sealed class SummonerProfileService(
         var cacheStarted = Stopwatch.GetTimestamp();
         var built = false;
         var profile = await cache.GetOrCreateAsync(
-            $"summoner-profile:v2:{summoner.Id}:{summoner.UpdatedAt.Ticks}:{includePlayedWith}",
+            $"summoner-profile:v3:{summoner.Id}:{summoner.UpdatedAt.Ticks}:{includePlayedWith}",
             async cancel =>
             {
                 built = true;
@@ -136,14 +138,8 @@ public sealed class SummonerProfileService(
     private async Task<SummonerProfileResponse> BuildProfileAsync(Summoner summoner, bool includePlayedWith, CancellationToken ct)
     {
 
-        var soloRank = summoner.Ranks
-            .Where(r => IsSoloRankQueue(r.QueueType))
-            .OrderByDescending(r => r.UpdatedAt)
-            .FirstOrDefault();
-        var flexRank = summoner.Ranks
-            .Where(r => IsFlexRankQueue(r.QueueType))
-            .OrderByDescending(r => r.UpdatedAt)
-            .FirstOrDefault();
+        var soloRank = summoner.Ranks.LatestSoloRank();
+        var flexRank = summoner.Ranks.LatestFlexRank();
 
         // These calls share a scoped DbContext and must remain sequential.
         var activeSeasonStats = await MeasureStageAsync("season", () => statsService.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, ct));
@@ -155,6 +151,8 @@ public sealed class SummonerProfileService(
         var playedWith = includePlayedWith ? await GetFrequentPartnersAsync(summoner.Id, ct) : null;
         var mastery = await MeasureStageAsync("mastery", () => statsService.GetTopMasteryAsync(summoner.Id, 6, ct));
         var overview = activeSeasonStats.Overview;
+        var comparison = RankedCoverageComparison.Compare(
+            overview.TotalMatches, soloRank, activeSeasonStats.Window, activeSeasonStats.SeasonKey);
 
         return new SummonerProfileResponse
         {
@@ -220,12 +218,12 @@ public sealed class SummonerProfileService(
                 MatchIdsDiscovered = activeSeasonStats.FullHistory.MatchIdsDiscovered,
                 FactsPersisted = activeSeasonStats.FullHistory.FactsPersisted,
                 DetailFetchFailures = activeSeasonStats.FullHistory.DetailFetchFailures,
-                CompletedMatchCount = activeSeasonStats.FullHistory.CompletedMatchCount,
-                RiotWins = activeSeasonStats.FullHistory.RiotWins,
-                RiotLosses = activeSeasonStats.FullHistory.RiotLosses,
-                RiotTotal = activeSeasonStats.FullHistory.RiotTotal,
-                RankedCountDelta = activeSeasonStats.FullHistory.RankedCountDelta,
-                CoverageStatus = activeSeasonStats.FullHistory.CoverageStatus,
+                CompletedMatchCount = overview.TotalMatches,
+                RiotWins = comparison.Wins,
+                RiotLosses = comparison.Losses,
+                RiotTotal = comparison.Total,
+                RankedCountDelta = comparison.Delta,
+                CoverageStatus = comparison.Status,
                 ClassifierVersion = activeSeasonStats.FullHistory.ClassifierVersion
             },
             FrequentlyPlayedWith = playedWith,
@@ -251,18 +249,4 @@ public sealed class SummonerProfileService(
                 : null
         };
     }
-
-    private static bool IsSoloRankQueue(string? queueType)
-    {
-        if (string.IsNullOrWhiteSpace(queueType))
-            return false;
-
-        return queueType.Equals("RANKED_SOLO_5x5", StringComparison.OrdinalIgnoreCase) ||
-               queueType.Equals("RANKED_SOLO_5X5", StringComparison.OrdinalIgnoreCase) ||
-               queueType.Equals("RANKED_SOLO_5V5", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsFlexRankQueue(string? queueType) =>
-        !string.IsNullOrWhiteSpace(queueType) &&
-        queueType.StartsWith("RANKED_FLEX", StringComparison.OrdinalIgnoreCase);
 }

@@ -31,8 +31,9 @@ import { analyticsFeatureFlags } from "@/lib/analyticsFeatureFlags";
 import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
 import { pickMostSevereAnalyticsSample, type AnalyticsSampleLike } from "@/lib/analyticsSample";
 import { buildLabChampionHref } from "@/lib/buildLab";
+import { championRoleSample } from "@/lib/championSample";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
-import { formatGames, matchupVerdict } from "@/lib/format";
+import { formatGames, formatPercent, matchupVerdict } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { fetchPublishedAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import { latestPublishedPatchHref, normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
@@ -49,7 +50,6 @@ import { formatEbStory } from "@/lib/confidence";
 import { socialImageUrl } from "@/lib/seo";
 import { decodeGrade, formatStrengthDelta } from "@/lib/tierlist";
 
-type ChampionWinRateDto = components["schemas"]["ChampionWinRateDto"];
 // `computedAtUtc` is the ISO-8601 UTC timestamp (or null) of when the precomputed
 // analytics for the patch were last refreshed; powers the "Updated N min ago" label.
 type ChampionWinRateSummary = components["schemas"]["ChampionWinRateSummary"] & {
@@ -149,18 +149,6 @@ function pickMostPlayedRole(summary: ChampionWinRateSummary | null) {
   if (sorted.length === 0) return null;
   const candidate = sorted[0][0];
   return normalizeRole(candidate);
-}
-
-function pickBestEntry(
-  winrates: ChampionWinRateSummary | null,
-  role: string
-): ChampionWinRateDto | null {
-  if (!winrates?.byRoleTier?.length) return null;
-  const forRole = (winrates.byRoleTier ?? []).filter(
-    (e) => (e.role ?? "").toUpperCase() === role.toUpperCase()
-  );
-  if (forRole.length === 0) return null;
-  return forRole.reduce((best, cur) => ((cur.games ?? 0) > (best.games ?? 0) ? cur : best));
 }
 
 /**
@@ -350,7 +338,7 @@ async function ChampionHeroMeta({
   const effectiveRole = queueOption.hasRoles
     ? explicitRole ?? normalizeRole(profile.effectiveRole) ?? pickMostPlayedRole(winrates) ?? "MIDDLE"
     : "ALL";
-  const heroEntry = pickBestEntry(winrates, effectiveRole);
+  const heroEntry = championRoleSample(winrates?.byRoleTier, effectiveRole, normalizedRankTier);
   // The hero grade is the SAME grade the tier list shows (read off the profile payload), not a locally
   // re-derived one — so a champion reads identically on the list and on its own page.
   const heroGrade = decodeGrade(profile.grade);
@@ -468,6 +456,13 @@ async function ChampionHeroMeta({
         pickRate={heroGrade?.pickRate ?? heroEntry?.pickRate}
         games={heroGrade?.games ?? heroEntry?.games}
       />
+
+      {heroEntry?.majority ? (
+        <p className="text-xs text-muted">
+          {formatPercent(heroEntry.majority.share, { input: "ratio" })} of this sample comes from{" "}
+          {heroEntry.majority.rank === "UNRANKED" ? "players without a recorded rank" : rankTierDisplayLabel(heroEntry.majority.rank)}.
+        </p>
+      ) : null}
 
       {/* ── Filters ── */}
       {filters}

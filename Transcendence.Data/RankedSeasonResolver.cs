@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
-using Transcendence.Data;
-using Transcendence.Data.Models.LoL.Account;
 
-namespace Transcendence.Service.Core.Services.Analysis;
+namespace Transcendence.Data;
 
-public sealed record RankedSeasonWindow(string SeasonKey, string DisplayName, DateTime StartUtc, DateTime? EndUtc);
+public sealed record RankedSeasonWindow(string SeasonKey, string DisplayName, DateTime StartUtc, DateTime? EndUtc)
+{
+    public long StartMs => new DateTimeOffset(StartUtc).ToUnixTimeMilliseconds();
+    public long EndExclusiveMs => EndUtc is { } end ? new DateTimeOffset(end).ToUnixTimeMilliseconds() : long.MaxValue;
+}
 
 public static class RankedSeasonResolver
 {
@@ -23,7 +25,13 @@ public static class RankedSeasonResolver
             .Select(s => new RankedSeasonWindow(s.SeasonKey, s.DisplayName, s.StartUtc, s.EndUtc))
             .FirstOrDefaultAsync(ct);
 
-        return configured ?? BuildCalendarSeason(nowUtc);
+        return configured is null
+            ? BuildCalendarSeason(nowUtc)
+            : configured with
+            {
+                StartUtc = EnsureUtc(configured.StartUtc),
+                EndUtc = configured.EndUtc is { } end ? EnsureUtc(end) : null
+            };
     }
 
     public static async Task<IReadOnlyList<RankedSeasonWindow>> GetConfiguredSeasonsAsync(

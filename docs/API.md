@@ -361,6 +361,7 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
 - Unsupported values return `400 Bad Request` instead of silently falling back to Solo/Duo.
 - Solo/Duo and Flex retain lane roles. ARAM and Arena use the synthetic role `ALL`; their champion pages hide lane-only matchup UI and return an empty matchup collection because those modes have no stable lane pairing.
 - Flex rank scopes use current Flex rank. ARAM/Arena rank scopes use current Solo/Duo rank as a player-skill segment.
+- Standard ARAM uses queue 450 and Arena uses 1700 and 1710. Match history groups Swarm (1810–1840), Brawl (2300) and ARAM Mayhem (2400) under `ROTATING`, ARAM Clash (720) under `CLASH`, and Swiftplay (480) under `NORMAL_SR`. Numeric queue IDs take precedence over stale stored families, including recognized legacy IDs in `QueueType` when `QueueId` is zero. The ID list follows [Riot's queue catalog](https://static.developer.riotgames.com/docs/lol/queues.json).
 
 ### Tier methodology
 

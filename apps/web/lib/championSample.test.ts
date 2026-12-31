@@ -9,14 +9,14 @@ describe("champion role sample", () => {
   it("combines wins across ranks in the selected lane and identifies a majority", () => {
     const sample = championRoleSample([diamond, { ...master, role: "TOP" }, master], "bottom", "EMERALD_PLUS");
     expect(sample).toEqual({
-      games: 100, winRate: 0.53, pickRate: null,
+      games: 100, wins: 53, winRate: 0.53, pickRate: null,
       majority: { rank: "MASTER", share: 0.9 }
     });
   });
 
   it("retains a single rank's pick rate and omits empty samples", () => {
     expect(championRoleSample([diamond], "BOTTOM", "DIAMOND")).toEqual({
-      games: 10, winRate: 0.8, pickRate: 0.1, majority: null
+      games: 10, wins: 8, winRate: 0.8, pickRate: 0.1, majority: null
     });
     expect(championRoleSample([master], "BOTTOM", "EMERALD_PLUS")?.pickRate).toBeNull();
     expect(championRoleSample([master], "MIDDLE", null)).toBeNull();

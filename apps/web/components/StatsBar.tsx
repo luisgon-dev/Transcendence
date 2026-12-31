@@ -12,12 +12,14 @@ export function StatsBar({
   winRate,
   pickRate,
   games,
+  lowSample,
   className
 }: {
   banRate?: number | null;
   winRate?: number | null;
   pickRate?: number | null;
   games?: number | null;
+  lowSample?: boolean;
   className?: string;
 }) {
   const cells: (StatCell | null)[] = [
@@ -25,7 +27,7 @@ export function StatsBar({
       ? {
           label: "Win Rate",
           value: formatPercent(winRate, { decimals: 2 }),
-          colorClass: winRateColorClass(winRate)
+          colorClass: lowSample ? "text-fg" : winRateColorClass(winRate)
         }
       : null,
     pickRate != null

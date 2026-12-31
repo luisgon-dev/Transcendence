@@ -12,6 +12,7 @@ export function championRoleSample(rows: readonly RankRow[] | undefined, role: s
   const exactTier = selected.length === 1 && largest.rankTier === rankScope;
   return {
     games,
+    wins,
     winRate: wins / games,
     // Individual pick rates use different denominators, which the breakdown omits.
     pickRate: exactTier ? largest.pickRate : null,

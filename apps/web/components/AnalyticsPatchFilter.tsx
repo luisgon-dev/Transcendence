@@ -52,14 +52,14 @@ export function AnalyticsPatchFilter({
         className={cn(className ?? "control-select min-w-[148px]", isPending && "opacity-60")}
         aria-label="Patch"
       >
-        <option value="">{patches.some(option => option.state) ? "Latest patch with stats" : "Current patch"}</option>
+        <option value="">{patches.some(option => option.state === "Ready") ? "Latest patch with stats" : "Current patch"}</option>
         {normalizedActivePatch && !hasActivePatchOption ? (
           <option value={normalizedActivePatch}>Patch {normalizedActivePatch}</option>
         ) : null}
         {visiblePatches.map((option) => (
           <option key={option.patch} value={option.patch}>
             {option.state === "Preparing"
-              ? `Patch ${option.patch} (preparing)`
+              ? `Patch ${option.patch} (unpublished)`
               : option.isActive
                 ? `Current (${option.patch})`
                 : `Patch ${option.patch}`}

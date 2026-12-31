@@ -28,10 +28,10 @@ import { Card } from "@/components/ui/Card";
 import { DataBar } from "@/components/ui/DataBar";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { fetchBackendJson } from "@/lib/backendCall";
-import { analyticsQueueOption, normalizeAnalyticsQueue } from "@/lib/analyticsQueues";
+import { analyticsQueueOption, analyticsRank, normalizeAnalyticsQueue } from "@/lib/analyticsQueues";
 import { analyticsFeatureFlags } from "@/lib/analyticsFeatureFlags";
 import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
-import { pickMostSevereAnalyticsSample, type AnalyticsSampleLike } from "@/lib/analyticsSample";
+import { normalizeAnalyticsSample } from "@/lib/analyticsSample";
 import { buildLabChampionHref } from "@/lib/buildLab";
 import { championRoleSample } from "@/lib/championSample";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
@@ -40,7 +40,7 @@ import { formatGames, formatPercent } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { fetchPublishedAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import { latestPublishedPatchHref, normalizeAnalyticsPatch } from "@/lib/lolPatchFilters";
-import { resolveDefaultedRankTier, rankTierDisplayLabel, rankTierLadderOrdinal } from "@/lib/ranks";
+import { rankTierDisplayLabel, rankTierLadderOrdinal } from "@/lib/ranks";
 import { LANE_ROLES as ROLES, roleDisplayLabel } from "@/lib/roles";
 import {
   championIconUrl,
@@ -102,7 +102,7 @@ export async function generateMetadata({
   try {
     const [{ champions }, patches] = await Promise.all([
       fetchChampionMap(),
-      selectedPatch ? Promise.resolve([]) : fetchPublishedAnalyticsPatches(queue.value, resolveDefaultedRankTier(resolvedSearchParams.rankTier))
+      selectedPatch ? Promise.resolve([]) : fetchPublishedAnalyticsPatches(queue.value, analyticsRank(queue.value, resolvedSearchParams.rankTier))
     ]);
     const champion = champions[championId];
     if (champion?.name?.trim()) championName = championDisplayName(champion);
@@ -164,8 +164,7 @@ const loadChampionData = cache(async (championId: number, sp: ChampionSearchPara
   const queueOption = analyticsQueueOption(activeQueue);
   const explicitRole = queueOption.hasRoles ? normalizeRole(sp.role) : null;
   // Champion pages default to Emerald+ unless a rank is in the URL; an explicit
-  // ?rankTier=all resolves to null (all ranks). See resolveDefaultedRankTier.
-  const normalizedRankTier = resolveDefaultedRankTier(sp.rankTier);
+  const normalizedRankTier = analyticsRank(activeQueue, sp.rankTier);
   const selectedPatch = normalizeAnalyticsPatch(sp.patch);
 
   const winrateQuery = new URLSearchParams();
@@ -328,8 +327,6 @@ async function ChampionHeroMeta({
   const patchSelection = profile.patchSelection;
   const ready = !patchSelection || patchSelection.state === "Ready";
   const winrates = profile.winRates ?? null;
-  const builds = profile.builds ?? null;
-  const matchups = profile.matchups ?? null;
   const effectiveRole = queueOption.hasRoles
     ? explicitRole ?? normalizeRole(profile.effectiveRole) ?? pickMostPlayedRole(winrates) ?? "MIDDLE"
     : "ALL";
@@ -338,11 +335,12 @@ async function ChampionHeroMeta({
   // re-derived one — so a champion reads identically on the list and on its own page.
   const heroGrade = decodeGrade(profile.grade);
   const heroTier = heroGrade?.tier ?? null;
-  const sampleNotice = pickMostSevereAnalyticsSample(
-    (winrates as { sample?: unknown } | null)?.sample as AnalyticsSampleLike,
-    !profile.buildsState || profile.buildsState === "Ready" ? builds?.sample : null,
-    !profile.matchupsState || profile.matchupsState === "Ready" ? matchups?.sample : null
-  );
+  // The hero describes the displayed win rate. Builds and matchups report their own coverage.
+  const sample = normalizeAnalyticsSample(winrates?.sample);
+  const games = heroGrade?.games ?? heroEntry?.games;
+  const sampleNotice = sample?.sampleSize === games ? sample : null;
+  const sameRecord = heroEntry && (!heroGrade || (heroGrade.games === heroEntry.games &&
+    Math.round(heroGrade.winRate * heroGrade.games) === heroEntry.wins));
   const linkParams = new URLSearchParams();
   linkParams.set("rankTier", normalizedRankTier ?? "all");
   if (effectiveRole !== "ALL") linkParams.set("role", effectiveRole);
@@ -372,6 +370,8 @@ async function ChampionHeroMeta({
   const patchNotice = (
     <AnalyticsPatchNotice
       selection={patchSelection}
+      queueLabel={queueOption.label}
+      soloHref={activeQueue === "solo" ? undefined : `/lol/champions/${championId}`}
       latestHref={selectedPatch ? latestPublishedPatchHref(`/lol/champions/${championId}`, searchParams) : undefined}
     />
   );
@@ -407,7 +407,7 @@ async function ChampionHeroMeta({
           </span>
         )}
         <p className="text-xs text-muted sm:text-sm">
-          {queueOption.hasRoles ? `${roleDisplayLabel(effectiveRole)} · ` : ""}{queueOption.label} &middot; {rankTierDisplayLabel(normalizedRankTier ?? "all")} &middot; {activeRegionLabel}
+          {queueOption.hasRoles ? `${roleDisplayLabel(effectiveRole)} · ` : ""}{queueOption.label} &middot; {rankTierDisplayLabel(normalizedRankTier ?? "all")}{!queueOption.hasRoles && normalizedRankTier ? " (Solo/Duo)" : ""} &middot; {activeRegionLabel}
           {patchSelection?.effectivePatch ? ` · Patch ${patchSelection.effectivePatch}` : null}
         </p>
         {(winrates as ChampionWinRateSummary | null)?.computedAtUtc ? (
@@ -452,10 +452,11 @@ async function ChampionHeroMeta({
         banRate={heroGrade?.banRate}
         winRate={heroGrade?.winRate ?? heroEntry?.winRate}
         pickRate={heroGrade?.pickRate ?? heroEntry?.pickRate}
-        games={heroGrade?.games ?? heroEntry?.games}
+        games={games}
+        lowSample={heroGrade?.isLowSample || sampleNotice?.status === "low_sample"}
       />
 
-      {heroEntry?.majority ? (
+      {sameRecord && heroEntry?.majority ? (
         <p className="text-xs text-muted">
           {formatPercent(heroEntry.majority.share, { input: "ratio" })} of this sample comes from{" "}
           {heroEntry.majority.rank === "UNRANKED" ? "players without a recorded rank" : rankTierDisplayLabel(heroEntry.majority.rank)}.
@@ -680,7 +681,7 @@ async function ChampionSections({
           {profile.buildsComputedAtUtc ? <UpdatedAgo timestamp={profile.buildsComputedAtUtc} className="mt-1 text-xs" /> : null}
           {profile.buildsState === "Preparing" ? (
             <div role="status" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg/75">
-              <p>Builds for these filters are still being calculated.</p>
+              <p>No builds published for these filters yet.</p>
               <RefreshAnalyticsButton />
             </div>
           ) : profile.buildsState === "Unavailable" || !builds ? (
@@ -692,7 +693,7 @@ async function ChampionSections({
               {builds?.sampledGames != null ? (
                 <p className="text-sm text-muted">
                   {builds.sampledGames < (buildMinGames ?? 100) ? "Low sample · " : ""}
-                  Based on {formatGames(builds.sampledGames)} sampled games. Win rates only include matches that reached each purchase.
+                  Based on {formatGames(builds.sampledGames)} sampled {builds.sampledGames === 1 ? "game" : "games"}. Win rates only include matches that reached each purchase.
                 </p>
               ) : null}
               {/* Sectioned, timing-aware build path (spells, skills, starters, boots, core, situational) */}
@@ -769,7 +770,7 @@ async function ChampionSections({
             <>
               <h2 className="type-section">Matchups</h2>
               <div role="status" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg/75">
-                <p>Matchup stats for these filters are still being calculated.</p>
+                <p>No matchup stats published for these filters yet.</p>
                 {profile.buildsState !== "Preparing" ? <RefreshAnalyticsButton /> : null}
               </div>
             </>

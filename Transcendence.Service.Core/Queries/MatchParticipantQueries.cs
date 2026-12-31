@@ -33,23 +33,26 @@ public static class MatchParticipantQueries
 
     public static IQueryable<MatchParticipant> InAnalyticsQueue(
         this IQueryable<MatchParticipant> participants,
-        string queueFamily) => queueFamily switch
-        {
-            QueueCatalog.QueueFamilyAram => participants.Where(mp =>
-                mp.Match.QueueFamily == QueueCatalog.QueueFamilyAram ||
-                mp.Match.QueueId == 450 ||
-                (mp.Match.QueueId == 0 && mp.Match.QueueType == "450")),
-            QueueCatalog.QueueFamilyArena => participants.Where(mp =>
-                mp.Match.QueueFamily == QueueCatalog.QueueFamilyArena ||
-                mp.Match.QueueId == 1700 || mp.Match.QueueId == 1710 ||
-                mp.Match.QueueId == 1810 || mp.Match.QueueId == 1820 ||
-                mp.Match.QueueId == 1830 || mp.Match.QueueId == 1840),
-            QueueCatalog.QueueFamilyRankedFlex => participants.Where(mp =>
-                mp.Match.QueueFamily == QueueCatalog.QueueFamilyRankedFlex ||
-                mp.Match.QueueId == QueueCatalog.RankedFlexQueueId ||
-                (mp.Match.QueueId == 0 && mp.Match.QueueType == QueueCatalog.RankedFlexQueueId.ToString())),
-            _ => participants.InRankedSoloQueue()
-        };
+        string queueFamily) => queueFamily == QueueCatalog.QueueFamilyRankedSoloDuo
+        ? participants.InRankedSoloQueue()
+        : participants.InQueueFamily(queueFamily);
+
+    /// <summary>Use the stored family only for legacy rows without a recognized numeric queue.</summary>
+    public static IQueryable<MatchParticipant> InQueueFamily(
+        this IQueryable<MatchParticipant> participants, string family)
+    {
+        if (family == QueueCatalog.QueueFamilyAll) return participants;
+        var other = family == QueueCatalog.QueueFamilyOther;
+        var ids = other ? QueueCatalog.KnownQueueIds : QueueCatalog.IdsForFamily(family);
+        var types = QueueCatalog.IdsForFamily(family).Select(id => id.ToString()).ToArray();
+        var custom = family == QueueCatalog.QueueFamilyCustom;
+        return participants.Where(mp =>
+            (mp.Match.QueueId != 0 && ids.Contains(mp.Match.QueueId) != other) ||
+            (mp.Match.QueueId == 0 &&
+             (types.Contains(mp.Match.QueueType!) ||
+              (!QueueCatalog.NumericTypes.Contains(mp.Match.QueueType!) &&
+               (mp.Match.QueueFamily == family || (custom && string.IsNullOrWhiteSpace(mp.Match.QueueFamily)))))));
+    }
 
     public static IQueryable<MatchParticipant> WithAnalyticsRole(
         this IQueryable<MatchParticipant> participants,

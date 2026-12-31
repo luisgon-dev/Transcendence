@@ -421,9 +421,9 @@ export function TierListTable({
             })}
             className={cn(
               "type-tabular cursor-help tabular-nums text-xs font-medium",
-              entry.strengthScore > 0.0001
+              entry.strengthScore >= 0.0005
                 ? "text-wr-high"
-                : entry.strengthScore < -0.0001
+                : entry.strengthScore <= -0.0005
                   ? "text-wr-low"
                   : "text-muted"
             )}

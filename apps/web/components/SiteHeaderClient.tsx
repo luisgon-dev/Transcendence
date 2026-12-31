@@ -20,6 +20,7 @@ const NAV_LINKS: NavLink[] = [
   { href: "/lol/champions", label: "Champions", primary: true },
   { href: "/lol/leaderboards", label: "Leaderboards", primary: true },
   { href: "/lol/draft", label: "Draft Lab", primary: true },
+  { href: "/account/favorites", label: "Favorites" },
   { href: "/lol/builds", label: "Build Lab", requiresBuildLab: true },
   { href: "/lol/research", label: "Patch Research" },
   { href: "/lol/items", label: "Items" },

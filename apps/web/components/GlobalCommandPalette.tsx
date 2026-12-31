@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SearchIcon } from "@/components/ui/icons";
 import { Select } from "@/components/ui/Select";
 import { championCommands, type ChampionSearchItem } from "@/lib/championSearch";
+import { savedPlayerPath, useDeviceFavorites } from "@/lib/deviceFavorites";
 import { recordJourney } from "@/lib/journeyMetrics";
 import { GLOBAL_SEARCH_OPEN_EVENT, isGlobalSearchShortcut } from "@/lib/globalSearch";
 import { buildLolPublicSummonerSearchPath } from "@/lib/lolPublicApi";
@@ -48,6 +49,12 @@ const NAVIGATION_ITEMS: readonly NavigationItem[] = [
     detail: "Champion rankings",
     href: "/lol/tierlist",
     keywords: "tiers rankings"
+  },
+  {
+    label: "Favorites",
+    detail: "Saved players on this device or account",
+    href: "/account/favorites",
+    keywords: "bookmarks saved players favourites"
   },
   {
     label: "Leaderboards",
@@ -167,6 +174,8 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
   const [summonerLoading, setSummonerLoading] = useState(false);
 
   const trimmedQuery = query.trim();
+  const devicePlayers = useDeviceFavorites();
+  const deviceShortcuts = trimmedQuery ? [] : devicePlayers.slice(0, 3);
   const debouncedQuery = useDebouncedValue(trimmedQuery, 150);
   const parsedRiotId = parseRiotIdInput(trimmedQuery);
   const championResults = useMemo(
@@ -302,6 +311,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
 
   const firstPlayer = summonerResults[0];
   const preferredValue = directPlayerValue ?? (
+    deviceShortcuts[0] ? resultValue("device", savedPlayerPath(deviceShortcuts[0])) :
     championResults[0] ? resultValue("champion", championResults[0].href) :
     navigationResults[0] ? resultValue("navigation", navigationResults[0].href) :
     firstPlayer ? resultValue("player", `${firstPlayer.platformRegion}-${firstPlayer.gameName}-${firstPlayer.tagLine}`) :
@@ -339,7 +349,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
         {championResults.map(({ champion, href, label }, index) => (
           <Command.Item
             key={href}
-            aria-label={`${champion.name} ${label}`}
+            aria-label={shortcuts && index > 0 ? `${champion.name} ${label}` : undefined}
             value={resultValue("champion", href)}
             onSelect={() => navigate(href)}
             className={RESULT_ITEM_CLASS}
@@ -362,7 +372,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
                 ) : (
                   <span className="size-[34px] rounded-md bg-surface-2" />
                 )}
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{champion.name}</span>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{champion.name}</span>{" "}
                 <span className="max-w-[62%] text-right text-xs text-muted">{label}</span>
               </>
             )}
@@ -524,6 +534,20 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
             </div>
 
             <Command.List className="max-h-[min(35rem,calc(100dvh-6rem))] overflow-y-auto overscroll-contain py-1 sm:max-h-[min(35rem,calc(90dvh-8rem))]">
+              {deviceShortcuts.length > 0 && (
+                <ResultGroup heading="Saved on this device">
+                  {deviceShortcuts.map(player => {
+                    const path = savedPlayerPath(player);
+                    return (
+                      <Command.Item key={path} value={resultValue("device", path)}
+                        onSelect={() => navigate(path)} className={RESULT_ITEM_CLASS}>
+                        <span className="type-caption shrink-0 text-muted">{player.region.toUpperCase()}</span>
+                        <span className="truncate font-medium">{player.gameName}#{player.tagLine}</span>
+                      </Command.Item>
+                    );
+                  })}
+                </ResultGroup>
+              )}
               {!hasResults ? (
                 <Command.Empty className="px-5 py-10 text-center text-sm text-muted">
                   No results. Try a champion, page, or Riot ID.

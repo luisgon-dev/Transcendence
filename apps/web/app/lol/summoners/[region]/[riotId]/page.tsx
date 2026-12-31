@@ -14,6 +14,7 @@ import { newRequestId } from "@/lib/requestId";
 import { getSafeRequestContext } from "@/lib/requestContext";
 import { decodeRiotIdPath, encodeRiotIdPath } from "@/lib/riotid";
 import { socialImageUrl } from "@/lib/seo";
+import { getRenderAccessToken } from "@/lib/sessionToken";
 import { logEvent } from "@/lib/serverLog";
 import { safeDecodeURIComponent, toCodePoints } from "@/lib/textDebug";
 
@@ -210,7 +211,10 @@ async function SummonerProfileData({
     region
   )}/${encodeURIComponent(riotId.gameName)}/${encodeURIComponent(riotId.tagLine)}${splitProfileReads ? "?includePlayedWith=false" : ""}`;
 
-  const result = await fetchBackendJson<SummonerLookupResponse>(url, { cache: "no-store" });
+  const [result, session] = await Promise.all([
+    fetchBackendJson<SummonerLookupResponse>(url, { cache: "no-store" }),
+    getRenderAccessToken()
+  ]);
 
   let initialLookup: SummonerLookupResponse | null = null;
   let initialError: ApiErrorResponse | null = null;
@@ -268,6 +272,7 @@ async function SummonerProfileData({
 
   return (
     <SummonerProfileClient
+      hasSession={session.ok || session.reason === "unavailable"}
       region={region}
       gameName={riotId.gameName}
       tagLine={riotId.tagLine}

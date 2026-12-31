@@ -99,7 +99,7 @@ export default function TermsPage() {
             <ul className="grid list-disc gap-1.5 pl-5 marker:text-border-strong">
               <li><span className="text-fg/85">Account data:</span> email address and a securely hashed password when you register.</li>
               <li><span className="text-fg/85">Summoner data:</span> summoner names, regions, and match history retrieved from the Riot Games API when you perform searches.</li>
-              <li><span className="text-fg/85">Favorites:</span> summoner profiles you choose to save to your account.</li>
+              <li><span className="text-fg/85">Favorites:</span> players you save while signed in are stored on your account. When signed out, Save on device stores only the Riot ID and region in this browser. Anyone using this browser can see these favorites. Remove them in Favorites or clear site data.</li>
               <li><span className="text-fg/85">Session cookies:</span> used for authentication and session management.</li>
               <li><span className="text-fg/85">Anonymous usage counts:</span> lookup outcomes and return sessions help us improve the site. Small visited/session flags stay in your browser; usage events contain no player names or user identifiers.</li>
             </ul>

@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { DeviceFavoriteButton } from "@/components/DeviceFavorites";
 import { Button } from "@/components/ui/Button";
+import { type DeviceFavorite, savedPlayerPath } from "@/lib/deviceFavorites";
+import { platformRegionToSlug } from "@/lib/lolRegions";
 
 type FavoriteSummonerDto = {
   id: string;
@@ -22,16 +25,19 @@ async function readError(res: Response, fallback: string): Promise<string> {
   return `${message}${rid}`;
 }
 
-export function FavoriteButton({
-  region,
-  gameName,
-  tagLine
-}: {
-  region: string;
-  gameName: string;
-  tagLine: string;
+export function FavoriteButton({ hasSession, puuid, ...player }: DeviceFavorite & {
+  hasSession: boolean;
+  puuid: string;
 }) {
+  const normalized = { ...player, region: platformRegionToSlug(player.region) };
+  return hasSession
+    ? <AccountFavoriteButton key={`${normalized.region}:${puuid}`} {...normalized} puuid={puuid} />
+    : <DeviceFavoriteButton player={normalized} />;
+}
+
+function AccountFavoriteButton({ region, gameName, tagLine, puuid }: DeviceFavorite & { puuid: string }) {
   const [favoriteId, setFavoriteId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -39,31 +45,37 @@ export function FavoriteButton({
   // Seed the toggle from current state so it opens as "Added" when saved.
   useEffect(() => {
     let active = true;
-    const target = `${gameName}#${tagLine}`;
+    const controller = new AbortController();
     void (async () => {
       try {
         const res = await fetch("/api/trn/user/users/me/favorites", {
-          cache: "no-store"
+          cache: "no-store", signal: controller.signal
         });
-        if (!active || !res.ok) return; // 401/unauth stays silent until action
+        if (!active) return;
+        if (res.status === 401) {
+          setNeedsLogin(true);
+          return;
+        }
+        if (!res.ok) throw new Error();
         const items = (await res.json()) as FavoriteSummonerDto[];
-        const match = items.find(
-          (f) =>
-            f.displayName === target &&
-            f.platformRegion.toLowerCase() === region.toLowerCase()
+        const match = items.find(f =>
+          f.summonerPuuid === puuid && platformRegionToSlug(f.platformRegion) === region
         );
-        if (active && match) setFavoriteId(match.id);
+        if (active) setFavoriteId(match?.id ?? null);
       } catch {
-        // ignore — button falls back to "Add to favorites"
+        if (active) setMsg("Couldn’t check favorites. Saving again won’t add a duplicate.");
+      } finally {
+        if (active) setLoading(false);
       }
     })();
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [region, gameName, tagLine]);
+  }, [region, puuid]);
 
   async function toggle() {
-    if (busy) return;
+    if (busy || loading || needsLogin) return;
     setBusy(true);
     setMsg(null);
     setNeedsLogin(false);
@@ -110,15 +122,14 @@ export function FavoriteButton({
   }
 
   const added = favoriteId !== null;
-  const label = busy ? (added ? "Removing…" : "Saving…") : added ? "Saved" : "Add to favorites";
+  const label = loading ? "Checking favorites…" : busy ? (added ? "Removing…" : "Saving…") : added ? "Saved" : "Add to favorites";
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Button
         variant="outline"
-        size="sm"
         onClick={toggle}
-        disabled={busy}
+        disabled={busy || loading || needsLogin}
         aria-pressed={added}
         title={added ? "Remove from favorites" : "Add to favorites"}
       >
@@ -128,14 +139,14 @@ export function FavoriteButton({
         <span className="text-xs text-muted">
           <Link
             className="font-semibold text-primary hover:underline"
-            href="/account/login"
+            href={`/account/login?returnTo=${encodeURIComponent(savedPlayerPath({ region, gameName, tagLine }))}`}
           >
             Sign in
           </Link>{" "}
           to save favorites.
         </span>
       ) : msg ? (
-        <span className="text-xs text-muted">{msg}</span>
+        <span role="status" className="text-xs text-muted">{msg}</span>
       ) : null}
     </div>
   );

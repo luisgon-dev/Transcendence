@@ -30,6 +30,7 @@ type RankedEntry = {
 // surface. Rank sits on the identity line once; the full ranked breakdown stays in the sidebar.
 // Every row exists from first paint with fixed geometry, so data arriving never reflows the page.
 export function ProfileHeroCard({
+  hasSession = false,
   title,
   region,
   gameName,
@@ -48,6 +49,7 @@ export function ProfileHeroCard({
   onRefresh,
   queue
 }: {
+  hasSession?: boolean;
   title: string;
   queue?: string;
   region: string;
@@ -172,7 +174,11 @@ export function ProfileHeroCard({
             <Link className="inline-flex min-h-11 items-center rounded-control bg-surface/95 px-3 text-sm font-semibold text-fg hover:bg-surface-2 hover:text-primary" href={links.multi}>Scout lobby</Link>
             {profile?.summonerId ? <Link className="inline-flex min-h-11 items-center rounded-control bg-surface/95 px-3 text-sm font-semibold text-fg hover:bg-surface-2 hover:text-primary"
               href={`/lol/summoners/${encodeURIComponent(region.toLowerCase())}/${encodeRiotIdPath({ gameName, tagLine })}/coaching`}>Performance review</Link> : null}
-            <FavoriteButton region={region} gameName={gameName} tagLine={tagLine} />
+            {profile?.summonerId && (
+              <FavoriteButton key={`${profile.summonerId}:${region}:${hasSession}`} region={region}
+                gameName={profile.gameName || gameName} tagLine={profile.tagLine || tagLine}
+                puuid={profile.puuid} hasSession={hasSession} />
+            )}
           </div>
         </div>
 

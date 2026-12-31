@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
@@ -21,7 +22,7 @@ public sealed class BuildResourceBatchPostgresTests(PostgresIntegrationFixture f
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task InvalidWriteRollsBackCountsAndReceipts(bool missingKey)
+    public async Task InvalidWriteRollsBackCountsAndReceipts(bool retired)
     {
         await using var db = NewDb();
         var snapshotId = Guid.NewGuid();
@@ -45,20 +46,23 @@ public sealed class BuildResourceBatchPostgresTests(PostgresIntegrationFixture f
         db.ChangeTracker.Clear();
         try
         {
-            var batch = new BuildResourceBatch(snapshotId, [Guid.NewGuid(), receipt]);
-            resource.Games++;
-            resource.Wins++;
-            population.Games++;
-            if (missingKey) population.Id = Guid.NewGuid();
-            batch.ChangedResources.Add(resource);
-            batch.ChangedPopulations.Add(population);
-            batch.NewResources.Add(new BuildResourceStat
+            var batch = new BuildResourceBatch(snapshotId, [Guid.NewGuid(), retired ? Guid.NewGuid() : receipt]);
+            if (retired)
+                await db.BuildResourceSnapshots.Where(r => r.Id == snapshotId).ExecuteUpdateAsync(s => s
+                    .SetProperty(x => x.Status, BuildResourceSnapshotStatus.Retired).SetProperty(x => x.IsActive, false));
+            resource.Id = Guid.CreateVersion7();
+            resource.Games = resource.Wins = 1;
+            population.Id = Guid.CreateVersion7();
+            population.Games = 1;
+            batch.Resources.Add(resource);
+            batch.Populations.Add(population);
+            batch.Resources.Add(new BuildResourceStat
             {
                 Id = Guid.NewGuid(), SnapshotId = snapshotId, Role = "JUNGLE", PlatformRegion = "KR",
                 ChampionId = 64, ResourceType = "rune", ResourceId = 8005, Games = 1, Wins = 1
             });
             Func<Task> write = () => batch.CommitAsync(db, false, default);
-            if (missingKey)
+            if (retired)
                 await write.Should().ThrowAsync<DbUpdateConcurrencyException>();
             else
                 (await write.Should().ThrowAsync<Npgsql.PostgresException>()).Which.SqlState
@@ -82,7 +86,11 @@ public sealed class BuildResourceBatchPostgresTests(PostgresIntegrationFixture f
     {
         const int size = 3;
         var patch = $"r-{Guid.NewGuid():N}"[..12];
-        await using var db = NewDb();
+        var commands = new List<string>();
+        await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString)
+            .LogTo(commands.Add, [RelationalEventId.CommandExecuted])
+            .Options);
         var options = new BuildResourceSnapshotOptions { MatchBatchSize = size, MaxBatchesPerRun = 1 };
         var refresher = new BuildResourceSnapshotRefresher(db, Options.Create(options),
             NullLogger<BuildResourceSnapshotRefresher>.Instance);
@@ -135,7 +143,13 @@ public sealed class BuildResourceBatchPostgresTests(PostgresIntegrationFixture f
             for (var page = 0; page < 3; page++)
             {
                 await SeedAsync(page);
+                commands.Clear();
                 var result = await refresher.RefreshAsync(patch, false, default);
+                commands.Should().Contain(c => c.Contains("INSERT INTO \"BuildResourceStats\""));
+                commands.Should().NotContain(c => c.Contains("FROM \"BuildResourceStats\"") ||
+                    c.Contains("FROM \"BuildResourcePopulationStats\""), "a page must not load prior counts");
+                result.ResourceWrites.Should().Be(size * 70);
+                result.PopulationWrites.Should().Be(size * 10);
                 result.ProcessedMatchCount.Should().Be(size);
                 result.Deferred.Should().BeTrue();
                 var snapshot = await db.BuildResourceSnapshots.AsNoTracking().SingleAsync(x => x.Patch == patch);

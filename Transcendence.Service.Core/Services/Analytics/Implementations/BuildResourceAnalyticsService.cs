@@ -327,8 +327,7 @@ public sealed class BuildResourceAnalyticsService(
     }
 
     /// <summary>
-    /// Writes the all-region index and every detail entry of a generation's version into the cache from
-    /// rows the refresher already holds in memory, so no read path has to aggregate them.
+    /// Warm all-region pages with the same database grouping and eligibility as a cold read.
     /// </summary>
     /// <remarks>
     /// The keys carry the generation version, which changes every hourly in-place add, so a page that
@@ -340,47 +339,25 @@ public sealed class BuildResourceAnalyticsService(
         Guid snapshotId,
         string patch,
         int processedMatchCount,
-        IReadOnlyCollection<BuildResourceStat> stats,
-        IReadOnlyCollection<BuildResourcePopulationStat> populations,
         CancellationToken ct = default)
     {
         const string region = AnalyticsRegionCatalog.GlobalRegionCode;
         var version = new SnapshotSelection(snapshotId, patch, processedMatchCount).Version;
-        var championTotals = populations
-            .Where(row => row.ChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(row.Role))
-            .GroupBy(row => new ChampionRoleKey(row.ChampionId, row.Role))
-            .ToDictionary(group => group.Key, group => group.Sum(row => row.Games));
-        var totalParticipantGames = championTotals.Values.Sum();
-
         foreach (var resourceType in new[] { ItemType, RuneType })
         {
             var metadata = await LoadMetadataAsync(resourceType, patch, ct);
-            var aggregates = stats
-                .Where(row => row.ResourceType == resourceType && metadata.ContainsKey(row.ResourceId) &&
-                              row.ChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(row.Role))
-                .GroupBy(row => (row.ResourceId, row.ChampionId, row.Role))
-                .Select(group => new ResourceAggregateRow
-                {
-                    ResourceId = group.Key.ResourceId,
-                    ChampionId = group.Key.ChampionId,
-                    Role = group.Key.Role,
-                    Games = group.Sum(row => row.Games),
-                    Wins = group.Sum(row => row.Wins)
-                })
-                .ToList();
+            var snapshot = await LoadSnapshotDataAsync(snapshotId, resourceType, region, metadata.Keys.ToArray(), ct);
 
             var index = metadata.Count == 0
                 ? new BuildResourceAnalyticsIndexResponse(resourceType, patch, region, 0, [])
-                : ProjectIndex(
-                    resourceType, patch, region, metadata,
-                    new SnapshotData(aggregates, championTotals, totalParticipantGames));
+                : ProjectIndex(resourceType, patch, region, metadata, snapshot);
             await cache.SetAsync(IndexKey(resourceType, version, region), index, CacheOptions, ["analytics"], ct);
 
-            foreach (var resource in aggregates.GroupBy(row => row.ResourceId))
+            foreach (var resource in snapshot.Aggregates.GroupBy(row => row.ResourceId))
             {
                 var detail = ProjectDetail(
                     resourceType, resource.Key, patch, region, metadata[resource.Key],
-                    new SnapshotData(resource.ToList(), championTotals, totalParticipantGames));
+                    snapshot with { Aggregates = resource.ToList() });
                 await cache.SetAsync(
                     DetailKey(resourceType, resource.Key, version, region), detail, CacheOptions, ["analytics"], ct);
             }

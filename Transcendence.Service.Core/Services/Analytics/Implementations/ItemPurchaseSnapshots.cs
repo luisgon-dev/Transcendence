@@ -15,7 +15,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 /// </summary>
 public sealed class ItemPurchaseSnapshots(
     TranscendenceContext db, BuildLabFactReader reader, ResearchClickHouse store,
-    IStorageMaintenanceSliceGate? gate = null)
+    IStorageMaintenanceSliceGate? gate = null, IAnalyticsPressureGate? pressure = null)
 {
     internal const string Feature = "item-timing-v2";
     internal const string LegacyFeature = "item-timing-v1";
@@ -34,6 +34,7 @@ public sealed class ItemPurchaseSnapshots(
                 .AnyAsync(x => x.Feature == Feature && x.Patch == patch && x.ComputedAtUtc >= due, token) &&
             (await reader.ServingAsync([patch], token)).Length > 0, ct);
         if (!ready) return 0;
+        await CheckPressureAsync(AnalyticsProjectionMode.Backfill, ct);
 
         var inventory = await StorageMaintenanceSlices.RunAsync(gate, "item-timing-inventory", token =>
             store.ExecuteAsync("""
@@ -51,6 +52,7 @@ public sealed class ItemPurchaseSnapshots(
         var totals = new List<Atom>();
         for (var start = 0; start < sizes.Count;)
         {
+            await CheckPressureAsync(AnalyticsProjectionMode.Incremental, ct);
             var end = start;
             var rows = sizes[start].Rows;
             while (end + 1 < sizes.Count && rows + sizes[end + 1].Rows <= RowsPerSlice)
@@ -83,6 +85,7 @@ public sealed class ItemPurchaseSnapshots(
             AddRegion(patch, group.Key, group, results);
         if (results.Count == 0) return 0;
 
+        await CheckPressureAsync(AnalyticsProjectionMode.Incremental, ct);
         return await StorageMaintenanceSlices.RunAsync(gate, "item-timing-publish", async token =>
         {
             var stamp = DateTime.UtcNow;
@@ -98,6 +101,12 @@ public sealed class ItemPurchaseSnapshots(
             await tx.CommitAsync(token);
             return results.Count;
         }, ct);
+    }
+
+    private async ValueTask CheckPressureAsync(AnalyticsProjectionMode mode, CancellationToken ct)
+    {
+        if (pressure != null && !await pressure.CanContinueAsync(mode, ct))
+            throw new StorageMaintenanceDeferredException("item-timing-pressure");
     }
 
     private static void AddRegion(string patch, string region, IEnumerable<Atom> atoms,

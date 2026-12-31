@@ -476,6 +476,12 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - **Champion grades.** `ChampionTierScorer` grades each lane separately. The overview takes
   each champion's most-played role. Roleless queues share one population. The same scorer
   serves the tier list, champion directory, profile and trend history.
+  - `ForChampionAnalytics` defines eligible participants before cohort formation.
+    Every queue requires a successful fetch, GameComplete result, positive champion ID
+    and no early surrender for the participant. Solo/Duo and Flex additionally require
+    a canonical lane and at least 300 seconds. The tabular refresh, live rate queries
+    and Solo/Duo build resource ledger use this predicate. Materialized reads reject
+    invalid lanes left in older publications. Published read caches use the v2 prefix.
   - `strengthScore` measures win rate relative to the role baseline after empirical-Bayes
     shrinkage. The prior and game minimum adapt to role volume. For pick share relative
     to the configured reference (2% by lane, 0.6% without lanes), the score is

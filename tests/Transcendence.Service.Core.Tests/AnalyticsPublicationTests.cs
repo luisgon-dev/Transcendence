@@ -153,6 +153,29 @@ public class AnalyticsPublicationTests
     }
 
     [Fact]
+    public async Task ArchivedLaneErrors_CannotBecomeAChampionPrimaryRoleOrProfileRate()
+    {
+        await using var harness = await Harness.CreateAsync();
+        AddPatch(harness.Db, Current, 0, true);
+        AddPublication(harness.Db, Current, Solo, 300);
+        harness.Db.ChampionRoleTierStats.Add(Atom(Current, Solo, 1111, role: "Invalid"));
+        var badGrade = Grade(Current, Solo, "ALL", 1111);
+        badGrade.ChampionId = 17;
+        badGrade.PrimaryRole = "Invalid";
+        harness.Db.ChampionScopeGradeStats.Add(badGrade);
+        await harness.Db.SaveChangesAsync();
+        var ready = await harness.Publication.ResolveAsync(Solo, Current, default);
+
+        var global = await harness.Analytics.GetPublishedTierListAsync("ALL", null, null, Solo, ready, default);
+        global.Entries.Should().ContainSingle().Which.ChampionId.Should().Be(103);
+        var regional = await harness.Analytics.GetPublishedTierListAsync("ALL", "DIAMOND", "KR", Solo, ready, default);
+        regional.Entries.Should().ContainSingle().Which.Games.Should().Be(300);
+        var filter = new ChampionAnalyticsFilter(RankTier: "DIAMOND", Region: "KR", QueueFamily: Solo, Patch: Current);
+        var rates = await harness.Analytics.GetPublishedWinRatesAsync(103, filter, ready, default);
+        rates.Sample!.SampleSize.Should().Be(300);
+    }
+
+    [Fact]
     public async Task SamePatchRepublication_ReplacesBoardProfileAndRatesWithoutCacheInvalidation()
     {
         await using var harness = await Harness.CreateAsync();

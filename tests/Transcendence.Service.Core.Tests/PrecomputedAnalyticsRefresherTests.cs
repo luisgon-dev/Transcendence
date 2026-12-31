@@ -48,6 +48,40 @@ public class PrecomputedAnalyticsRefresherTests
     }
 
     [Fact]
+    public async Task RefreshTabularCore_UsesTheSameCompletedPicksForGradesMatchesAndBans()
+    {
+        await using var ctx = await SeededAsync();
+        var db = ctx.Db;
+        var shortGame = SeedOne(db, "SHORT", "NA1", 201, "BOTTOM", false, "MASTER");
+        shortGame.Duration = 299;
+        var invalid = SeedOne(db, "INVALID", "NA1", 201, "Invalid", false, "MASTER");
+        var early = SeedOne(db, "EARLY", "NA1", 201, "BOTTOM", false, "MASTER");
+        early.Participants.Single().GameEndedInEarlySurrender = true;
+        var missing = SeedOne(db, "MISSING", "NA1", 201, "BOTTOM", false, "MASTER");
+        missing.EndOfGameResult = null;
+        var aborted = SeedOne(db, "ABORTED", "NA1", 201, "BOTTOM", false, "MASTER");
+        aborted.EndOfGameResult = "Abort_Unexpected";
+        var noPick = SeedOne(db, "EMPTY", "NA1", 0, "BOTTOM", false, "MASTER");
+        var completed = SeedOne(db, "OK", "NA1", 201, "BOTTOM", true, "MASTER");
+        completed.Duration = 300;
+        completed.EndOfGameResult = "GAMECOMPLETE";
+        foreach (var game in new[] { shortGame, invalid, early, missing, aborted, noPick, completed })
+            SeedBan(db, game, 456);
+        await db.SaveChangesAsync();
+        await Refresh(db);
+
+        var rows = await db.ChampionRoleTierStats.AsNoTracking().Where(x => x.RankTier == "MASTER").ToListAsync();
+        rows.Should().ContainSingle(x => x.Games == 1 && x.Wins == 1 && x.ChampionId == 201 && x.Role == "BOTTOM");
+        rows.Should().HaveCount(1);
+        (await db.ScopeMatchCountStats.SingleAsync(x => x.PlatformRegion == "ALL" && x.RankScope == "MASTER"
+            && x.QueueFamily == "RANKED_SOLO_DUO")).TotalMatches.Should().Be(1);
+        (await db.ChampionBanScopeStats.SingleAsync(x => x.PlatformRegion == "ALL" && x.RankScope == "ALL"
+            && x.ChampionId == 456)).BannedMatches.Should().Be(1);
+        (await db.ChampionScopeGradeStats.SingleAsync(x => x.RankScope == "EMERALD_PLUS" && x.Role == "BOTTOM"
+            && x.ChampionId == 201)).Games.Should().Be(1);
+    }
+
+    [Fact]
     public async Task RefreshTabularCore_ScopeMatchCounts_PerRegionAndExplicitGlobalAll()
     {
         await using var ctx = await SeededAsync();
@@ -479,7 +513,7 @@ public class PrecomputedAnalyticsRefresherTests
             Id = Guid.NewGuid(),
             MatchId = matchId,
             MatchDate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            Duration = 1800,
+            Duration = 1800, EndOfGameResult = "GameComplete",
             Patch = Patch,
             QueueId = 420,
             QueueFamily = "RANKED_SOLO_DUO",

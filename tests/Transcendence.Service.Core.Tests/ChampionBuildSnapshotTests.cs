@@ -176,7 +176,7 @@ public class ChampionBuildSnapshotTests
             Id = Guid.NewGuid(),
             MatchId = matchId,
             MatchDate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            Duration = 1800,
+            Duration = 1800, EndOfGameResult = "GameComplete",
             Patch = Patch,
             QueueId = queueId,
             QueueFamily = queueFamily,

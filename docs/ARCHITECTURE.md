@@ -456,7 +456,9 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   own cap for changes since publication. When an eligible role has scheduled work (at least 30 games),
   the enabled publisher handles active global solo build requests for all ranks and Emerald+.
   The demand worker checks again in five minutes without spending a retry. The publisher shares
-  first-publication slots with other due roles.
+  first-publication slots with other due roles for both small and large pairs, and lets small
+  Backfill pairs drain together whenever no large pair is overdue (more than ten minutes since
+  the last large attempt).
 - Profile reads check scheduled coverage separately for builds and matchups. An enabled publisher
   with a matching snapshot owns refreshes even when its source cutoff is older than two hours.
   The worker rechecks coverage before reading raw inputs and retires a superseded request only

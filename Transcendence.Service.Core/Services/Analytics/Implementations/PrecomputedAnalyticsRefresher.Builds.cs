@@ -102,18 +102,32 @@ public partial class PrecomputedAnalyticsRefresher
         var large = due.Where(s => s.EligibleGames > largeLimit && s != canary)
             .OrderByDescending(s => (s.PublishedRevision == Guid.Empty) == preferFirstPublication)
             .ThenByDescending(s => prioritizeRequest && Requested(s)).FirstOrDefault();
+        bool Unpublished(ChampionBuildRefreshScope s) =>
+            s.EligibleGames >= MinBuildGames && s.PublishedRevision == Guid.Empty;
         var lastSmall = scopes.Where(s => s.EligibleGames <= largeLimit).MaxBy(s => s.AttemptedAtUtc);
         var prioritizeSmall = lastSmall == null || lastSmall.AttemptedAtUtc == DateTime.UnixEpoch ||
             !requested.Contains((lastSmall.ChampionId, lastSmall.Role));
+        var preferFirstSmall = lastSmall == null || lastSmall.AttemptedAtUtc == DateTime.UnixEpoch ||
+            !Unpublished(lastSmall);
         var small = due.Where(s => s.EligibleGames <= largeLimit && s != canary)
-            .OrderByDescending(s => prioritizeSmall && s.EligibleGames >= MinBuildGames && Requested(s)).ToList();
+            .OrderByDescending(s => prioritizeSmall && s.EligibleGames >= MinBuildGames && Requested(s))
+            .ThenByDescending(HasUnfinishedWork)
+            .ThenByDescending(s => s.EligibleGames >= MinBuildGames && Unpublished(s) == preferFirstSmall)
+            .ThenBy(s => s.AttemptedAtUtc)
+            .ThenBy(s => s.ChampionId)
+            .ThenBy(s => s.Role, StringComparer.Ordinal)
+            .ToList();
         var largeOverdue = large != null && lastLarge?.AttemptedAtUtc <= now.AddMinutes(-10);
         if (mode == AnalyticsProjectionMode.Incremental && large != null && small.Count > 0)
         {
             largeOverdue = lastSmall?.AttemptedAtUtc >= lastLarge?.AttemptedAtUtc;
         }
-        var order = new[] { canary, largeOverdue ? large : small.FirstOrDefault(), largeOverdue ? small.FirstOrDefault() : large }
-            .OfType<ChampionBuildRefreshScope>().Concat(small).Distinct()
+        // Let small and unpublished pairs drain together between overdue large slots so a single
+        // long large-pair run cannot cap every Backfill tick to one small scope.
+        var order = (largeOverdue
+                ? new[] { canary, large }.OfType<ChampionBuildRefreshScope>().Concat(small)
+                : new[] { canary }.OfType<ChampionBuildRefreshScope>().Concat(small).Concat(large == null ? [] : [large]))
+            .Distinct()
             .Take(mode == AnalyticsProjectionMode.Incremental ? 1 : Math.Clamp(_precomputedOptions.BuildPairsPerRun, 1, 32));
         var started = Stopwatch.StartNew();
         if (resumable && _buildService is ChampionBuildComputeService calculator)

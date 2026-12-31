@@ -606,6 +606,105 @@ public class SummonerRefreshJobTests
         harness.RefreshLockRepository.Verify(x => x.ReleaseAsync("lock:low", It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData(440)]
+    [InlineData(450)]
+    [InlineData(1700)]
+    [InlineData(1710)]
+    public async Task QueueSampleIsOneFilteredPageAfterRankedAndStaysInsideItsOwnCohort(int queueId)
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync(timelines: true);
+        await SeedSampleCandidate(harness);
+        var start = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
+            20, null, Queue.SUMMONERS_RIFT_5V5_RANKED_SOLO, start, 0, "ranked", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(["NA1_ranked"]);
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
+            3, null, (Queue)queueId, start, 0, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(["NA1_current", "NA1_swarm", "NA1_previous", "NA1_extra"]);
+        var previous = BuildMatch("NA1_previous", queueId);
+        previous.Patch = "14.1";
+        foreach (var match in new[] { BuildMatch("NA1_ranked", 420), BuildMatch("NA1_current", queueId),
+                                      BuildMatch("NA1_swarm", 1810), previous, BuildMatch("NA1_extra", queueId) })
+        {
+            harness.MatchService.Setup(x => x.GetMatchDetailsLightweightAsync(
+                match.MatchId!, It.IsAny<RegionalRoute>(), PlatformRoute.NA1, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(match);
+        }
+
+        await harness.Job.RefreshWithQueueSample("name", "tag", PlatformRoute.NA1, "lock:sample", start, "14.2", queueId);
+
+        harness.RiotMatchIdsClient.Invocations.Select(call => (Queue?)call.Arguments[4])
+            .Should().Equal(Queue.SUMMONERS_RIFT_5V5_RANKED_SOLO, (Queue)queueId);
+        (await harness.Db.Matches.Select(m => m.MatchId).ToListAsync()).Should().BeEquivalentTo("NA1_ranked", "NA1_current");
+        harness.MatchService.Invocations.Should().HaveCount(4);
+        harness.BackgroundJobClient.Verify(x => x.Create(It.Is<Hangfire.Common.Job>(job =>
+            job.Type == typeof(MatchTimelineIngestionJob)), It.IsAny<Hangfire.States.IState>()), Times.Once);
+        (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
+        harness.RefreshLockRepository.Verify(x => x.ReleaseAsync("lock:sample", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("priority")]
+    [InlineData("rate-gate")]
+    [InlineData("rollover")]
+    [InlineData("old-job")]
+    [InlineData("unsupported")]
+    public async Task QueueSampleYieldsToRankedWorkAndPatchChanges(string reason)
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        await SeedSampleCandidate(harness);
+        if (reason == "rollover")
+        {
+            harness.Db.Patches.Add(new Patch { Version = "14.3", ReleaseDate = DateTime.UtcNow });
+            await harness.Db.SaveChangesAsync();
+        }
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
+            20, null, Queue.SUMMONERS_RIFT_5V5_RANKED_SOLO, It.IsAny<long?>(), 0, "ranked", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                if (reason == "priority")
+                    harness.RefreshLockRepository.Setup(x => x.AnyActiveByPrefixAsync(
+                        RefreshLockKeys.ApiPriorityRefreshPrefix, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+                return reason == "rate-gate" ? null : Array.Empty<string>();
+            });
+
+        await harness.Job.RefreshWithQueueSample("name", "tag", PlatformRoute.NA1, "lock:sample", 0,
+            reason == "old-job" ? "14.1" : "14.2", reason == "unsupported" ? 1810 : 450);
+
+        harness.RiotMatchIdsClient.Invocations.Should().ContainSingle();
+        harness.MatchService.Invocations.Should().BeEmpty();
+        harness.RefreshLockRepository.Verify(x => x.ReleaseAsync("lock:sample", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task FailedQueueSampleDoesNotReplaySuccessfulRankedWork()
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        await SeedSampleCandidate(harness);
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
+            3, null, (Queue)440, It.IsAny<long?>(), 0, null, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("temporary secondary queue failure"));
+
+        await harness.Job.RefreshWithQueueSample("name", "tag", PlatformRoute.NA1, "lock:sample", 0, "14.2", 440);
+
+        harness.RiotMatchIdsClient.Invocations.Should().HaveCount(2);
+        harness.SummonerRepository.Verify(x => x.MarkRiotIdRefreshedAsync(
+            "NA1", "name", "tag", It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
+        harness.RefreshLockRepository.Verify(x => x.ReleaseAsync("lock:sample", It.IsAny<CancellationToken>()), Times.Once);
+        (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
+    }
+
+    private static async Task SeedSampleCandidate(SummonerRefreshJobHarness harness)
+    {
+        var summoner = harness.SeedSummoner("name", "tag", "puuid-sample");
+        harness.Db.Patches.Add(new Patch { Version = "14.2", IsActive = true, ReleaseDate = DateTime.UtcNow.AddDays(-5) });
+        await harness.Db.SaveChangesAsync();
+        harness.SummonerRepository.Setup(x => x.FindByRiotIdAsync(
+            "NA1", "name", "tag", It.IsAny<Func<IQueryable<Summoner>, IQueryable<Summoner>>?>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(summoner);
+    }
+
     [Fact]
     public async Task RefreshForAnalytics_PreemptsAllModes_WhenPriorityDemandAppearsAfterRankedHead()
     {

@@ -1035,7 +1035,8 @@ Signed-in manual profile refreshes enqueue `FullHistoryBackfillJob` after the no
 - `PrioritizeFavoriteSummoners`
 - `PrioritizeTrackedHighValueSummoners`
 - `PrioritizeRankedHighEloSummoners`
-- `EnableAllModesWidening` (default **`false`**) — when off, low-priority maintenance refreshes are current-patch ranked-head-only; when on, they may widen into all-modes-head + non-ranked backfill if the adaptive budget reports `IncludeAllModes`. Off by default because the widening grinds an uncovered summoner's ancient history through the rate gate and saturates the discovery lane. `ChampionAnalyticsIngestionJob` is always ranked-head-only.
+- `EnableRecentQueueSample` is enabled in the worker's appsettings. Set `Jobs__SummonerMaintenance__EnableRecentQueueSample=false` to stop scheduling samples. A balanced regional run with recent published Solo/Duo coverage at target can check one additional queue for its first eligible player. This costs at most one match-ID request and three match detail requests through the existing Riot gate per qualifying run. Look for `[QueueSample]` logs with region, patch, queue ID and persisted, failed and deferred counts. A zero count can mean that the player has no recent games in that queue.
+- `EnableAllModesWidening` defaults to **`false`**. Enabling it permits all-mode history and non-ranked backfill when the budget allows. These can consume substantial capacity on old patches, so keep this independent of bounded queue sampling. `ChampionAnalyticsIngestionJob` continues to fetch the ranked head only.
 - `HighEloTiers`
 - `PauseWhenApiPriorityRefreshActive`
 - `NewPatchRampHours`

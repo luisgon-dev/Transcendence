@@ -1,3 +1,4 @@
+using Camille.Enums;
 using FluentAssertions;
 using Hangfire;
 using Hangfire.Common;
@@ -10,6 +11,7 @@ using Npgsql;
 using Transcendence.Service.Core.Services.Extensions;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
+using Transcendence.Service.Core.Services.Jobs.Interfaces;
 
 namespace Transcendence.IntegrationTests;
 
@@ -54,6 +56,22 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
         queues.Keys.Should().OnlyContain(queue => HangfireQueues.Served.Contains(queue),
             "a job on a queue no worker pool serves is enqueued and never runs");
         storage.GetMonitoringApi().FindUnservedQueueBacklog(HangfireQueues.Served).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Ranked_and_sampled_refreshes_share_the_discovery_pool_and_preserve_their_scope()
+    {
+        var storage = CreateStorage();
+        var client = new BackgroundJobClient(storage);
+        var ranked = client.Enqueue<ISummonerRefreshJob>(job =>
+            job.RefreshForAnalytics("player", "NA1", PlatformRoute.NA1, "rank-lock", 1L, "16.24", false, default));
+        var sample = client.Enqueue<ISummonerRefreshJob>(job =>
+            job.RefreshWithQueueSample("player", "NA1", PlatformRoute.NA1, "sample-lock", 1L, "16.24", 1710, default));
+
+        storage.GetMonitoringApi().Queues().Single(q => q.Name == HangfireQueues.Discovery).Length.Should().Be(2);
+        using var connection = storage.GetConnection();
+        connection.GetJobData(ranked).Job.Args[6].Should().Be(false);
+        connection.GetJobData(sample).Job.Args[6].Should().Be(1710);
     }
 
     [Fact]

@@ -32,11 +32,15 @@ export function ChampionSynergyPanel({
   version: string;
   linkQuery: string;
 }) {
-  if (!synergies) return null;
+  if (!synergies) return (
+    <p id="synergies" className="hidden scroll-mt-20 text-sm text-muted target:block">
+      Partner data for {championName} is unavailable with these filters.
+    </p>
+  );
   const partners = synergies.bestPartners ?? [];
 
   return (
-    <Card className="overflow-hidden p-0" id="synergies">
+    <Card className="scroll-mt-20 overflow-hidden p-0" id="synergies">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border/40 px-5 py-4">
         <div>
           <p className="type-kicker text-primary">Champion pairings</p>

@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { TierBadge } from "@/components/TierBadge";
 import { WinRateText } from "@/components/WinRateText";
 import { Card } from "@/components/ui/Card";
+import { matchesChampion } from "@/lib/championSearch";
 import { championHref } from "@/lib/championLinks";
 import { championIconUrl } from "@/lib/staticData";
 import { roleDisplayLabel } from "@/lib/roles";
@@ -34,8 +35,7 @@ export function ChampionsGridClient({
 
   const filtered = useMemo(() => {
     if (!query.trim()) return champions;
-    const q = query.trim().toLowerCase();
-    return champions.filter((c) => c.name.toLowerCase().includes(q));
+    return champions.filter((c) => matchesChampion(query, c.name, c.id));
   }, [champions, query]);
 
   return (

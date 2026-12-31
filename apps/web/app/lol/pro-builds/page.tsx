@@ -1,5 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
+import { matchesChampion } from "@/lib/championSearch";
 import { Suspense } from "react";
 import type { components } from "@transcendence/api-client";
 
@@ -176,7 +177,7 @@ export default async function ProBuildsIndexPage({
     ? championCatalog
         .filter(
           (champion) =>
-            champion.name.toLowerCase().includes(queryLower) ||
+            matchesChampion(queryLower, champion.name, champion.slug) ||
             String(champion.championId) === queryLower
         )
         .sort((a, b) => compareChampionQueryRelevance(a, b, queryLower))

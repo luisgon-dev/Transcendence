@@ -37,6 +37,8 @@ export function GlobalCommandPaletteLoader({ buildLabEnabled = false }: { buildL
     };
     window.addEventListener(GLOBAL_SEARCH_OPEN_EVENT, open);
     window.addEventListener("keydown", keydown);
+    const bootstrap = window as Window & { takePendingSearch?: () => boolean };
+    if (bootstrap.takePendingSearch?.()) open();
     return () => {
       window.removeEventListener(GLOBAL_SEARCH_OPEN_EVENT, open);
       window.removeEventListener("keydown", keydown);

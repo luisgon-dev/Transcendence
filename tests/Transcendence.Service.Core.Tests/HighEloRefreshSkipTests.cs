@@ -8,18 +8,54 @@ using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Tests.Support;
+using Transcendence.Service.Core.Services.Jobs.Configuration;
+using Pass = Transcendence.Service.Core.Services.Jobs.AddOrUpdateHighEloProfiles.Pass;
 using State = Transcendence.Service.Core.Services.Jobs.AddOrUpdateHighEloProfiles.ApexLeagueState;
 
 namespace Transcendence.Service.Core.Tests;
 
 /// <summary>
-/// The two-hourly apex refresh skips players whose ladder entry has not moved since their last
+/// The scheduled apex refresh skips players whose ladder entry has not moved since their last
 /// refresh -- three Riot calls each, spent from the budget match ingestion needs -- but must still
 /// re-fetch anyone who played, anyone not stored, and everyone at least once a day.
 /// </summary>
 public class HighEloRefreshSkipTests
 {
     private static readonly DateTime Now = new(2026, 9, 30, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void RefreshOrder_SeedsEveryPlatformBeforeAnyUnboundedRosterAndDoesNotRepeatRegions()
+    {
+        var order = AddOrUpdateHighEloProfiles.RefreshOrder(
+            [PlatformRoute.NA1, PlatformRoute.EUW1, PlatformRoute.NA1, PlatformRoute.OC1],
+            new ChampionAnalyticsIngestionJobOptions());
+
+        order.Should().Equal(
+            (PlatformRoute.NA1, Pass.LadderSample),
+            (PlatformRoute.EUW1, Pass.LadderSample),
+            (PlatformRoute.OC1, Pass.LadderSample),
+            (PlatformRoute.NA1, Pass.Apex),
+            (PlatformRoute.EUW1, Pass.Apex),
+            (PlatformRoute.OC1, Pass.Apex));
+    }
+
+    [Fact]
+    public void RefreshOrder_RespectsDisabledSamplingAndTheRegionalEntryPoint()
+    {
+        var settings = new ChampionAnalyticsIngestionJobOptions { LadderSeedsPerTier = 0 };
+        var platform = PlatformRoute.KR;
+        AddOrUpdateHighEloProfiles.RefreshOrder([platform], settings).Should().Equal((platform, Pass.Apex));
+        settings.LadderSeedsPerTier = 2;
+        settings.PrioritizeRankedHighEloSummoners = false;
+        AddOrUpdateHighEloProfiles.RefreshOrder([platform], settings).Should().Equal((platform, Pass.Apex));
+        settings.PrioritizeRankedHighEloSummoners = true;
+        settings.HighEloTiers = ["MASTER"];
+        AddOrUpdateHighEloProfiles.RefreshOrder([platform], settings).Should().Equal((platform, Pass.Apex));
+        settings.HighEloTiers.Add("emerald");
+        AddOrUpdateHighEloProfiles.RefreshOrder([platform], settings).Should().Equal(
+            (platform, Pass.LadderSample), (platform, Pass.Apex));
+        AddOrUpdateHighEloProfiles.RefreshOrder([], settings).Should().BeEmpty();
+    }
 
     [Fact]
     public void LadderSeeds_AreBoundedUniqueActiveAndVerifiedByQueueAndTier()
@@ -65,7 +101,10 @@ public class HighEloRefreshSkipTests
         await db.SaveChangesAsync();
 
         var skipped = await AddOrUpdateHighEloProfiles.FindUnchangedSinceLastRefreshAsync(
-            db, ladder, Now, CancellationToken.None);
+            db, ladder, "EUW1", Now, CancellationToken.None);
+        var anotherRegion = await AddOrUpdateHighEloProfiles.FindUnchangedSinceLastRefreshAsync(
+            db, ladder, "NA1", Now, CancellationToken.None);
+        anotherRegion.Should().BeEmpty("a prior observation after a region transfer cannot skip the current platform");
 
         skipped.Should().BeEquivalentTo(["unchanged", "next-page"],
             "a game changes the entry, an unknown or day-old profile is always re-fetched");

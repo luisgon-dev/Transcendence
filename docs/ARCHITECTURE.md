@@ -250,6 +250,11 @@ Operational implication:
   "Discovery reserved lane" below). `refresh-low` carries the summoner-maintenance sweep and
   refresh-lock cleanup. The apex ladder crawl (`AddOrUpdateHighEloProfiles`) has its own one-worker
   `apex-crawl` pool: a pass runs for most of a day, which would otherwise hold a main-pool worker.
+  The worker samples the configured number of Emerald and Diamond accounts across all enabled
+  platforms before starting the much larger Master+ rosters. Both passes share the same lease,
+  worker and Riot rate limits. Unchanged profiles can only be skipped on the same platform.
+  Sampled accounts are excluded from one-trick qualification, and each completed profile batch
+  releases its tracked entities before the next batch.
   `ProRosterDiscoveryJob` runs on `default`.
 - Refresh locks use DB-backed lease semantics (atomic acquire/renew + explicit lease expiry on release) so concurrent lock races do not require lock-row deletion.
 - Every Hangfire job start and completion records an in-memory progress timestamp through a global
@@ -765,7 +770,7 @@ The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. 
   one-trick discovery. It sets `IsHighEloOtp` only when the account has a complete latest-50 Ranked
   Solo/Duo sample with at least 30 games on one champion. The job stores champion, sample, and
   evaluation evidence and retires legacy auto-created rows that lack that evidence. A full pass over
-  every region outlasts its two-hour cron, so one run holds the `high-elo-refresh` lock (a 30-minute
+  every region can outlast its schedule, so one run holds the `high-elo-refresh` lock (a 30-minute
   lease renewed every save batch) and later ticks skip while it runs. Overlapping runs once filled all
   eight main-pool workers and starved the `default` queue, including the ingestion dispatcher.
 - The same roster table is also used as a high-value analytics seed source. Pro-build analytics can

@@ -28,7 +28,7 @@ public class AddOrUpdateHighEloProfiles(
     private static readonly Division[] LadderDivisions = [Division.I, Division.II, Division.III, Division.IV];
     private static readonly TimeSpan FullRefreshInterval = TimeSpan.FromHours(24);
 
-    // One run at a time across both entry points. A pass over every region outlasts the two-hour cron,
+    // One run at a time across both entry points. A pass over every region can outlast its schedule,
     // and the old per-region 30-minute lock lapsed mid-region, so runs stacked up until they held all
     // eight main-pool workers and starved the default queue, ingestion dispatcher included. The lease is
     // renewed as the run progresses, so it only lapses when the worker died mid-run.
@@ -49,11 +49,11 @@ public class AddOrUpdateHighEloProfiles(
         try
         {
             var multiRegion = multiRegionOptions.Value;
+            var platforms = new List<PlatformRoute>();
 
             if (multiRegion.Enabled && multiRegion.Regions.Count > 0)
             {
-                var enabledRegions = multiRegion.Regions.Where(r => r.Enabled).ToList();
-                foreach (var regionConfig in enabledRegions)
+                foreach (var regionConfig in multiRegion.Regions.Where(r => r.Enabled))
                 {
                     if (!PlatformRouteParser.TryParse(regionConfig.Region, out var platform))
                     {
@@ -63,14 +63,15 @@ public class AddOrUpdateHighEloProfiles(
                         continue;
                     }
 
-                    if (!await ExecuteForPlatformAsync(platform, runOwner, stoppingToken))
-                        return;
+                    platforms.Add(platform);
                 }
             }
             else
             {
-                await ExecuteForPlatformAsync(PlatformRoute.NA1, runOwner, stoppingToken);
+                platforms.Add(PlatformRoute.NA1);
             }
+
+            await RefreshPlatformsAsync(platforms, runOwner, stoppingToken);
         }
         finally
         {
@@ -94,7 +95,7 @@ public class AddOrUpdateHighEloProfiles(
 
         try
         {
-            await ExecuteForPlatformAsync(platform, runOwner, stoppingToken);
+            await RefreshPlatformsAsync([platform], runOwner, stoppingToken);
         }
         finally
         {
@@ -133,19 +134,46 @@ public class AddOrUpdateHighEloProfiles(
         }
     }
 
-    // Returns false when the run lost its lock and must stop.
-    private async Task<bool> ExecuteForPlatformAsync(
-        PlatformRoute platform,
-        Guid runOwner,
-        CancellationToken stoppingToken)
+    internal enum Pass { LadderSample, Apex }
+
+    // The apex crawl can span multiple worker lifetimes. Don't put another region's
+    // bounded Emerald and Diamond seed work behind a complete Master+ roster.
+    internal static IEnumerable<(PlatformRoute Platform, Pass Pass)> RefreshOrder(
+        IEnumerable<PlatformRoute> platforms, ChampionAnalyticsIngestionJobOptions settings)
     {
-        if (!await TryRenewRunAsync(runOwner, platform, stoppingToken))
-            return false;
+        var enabled = platforms.Distinct().ToArray();
+        if (settings.PrioritizeRankedHighEloSummoners && settings.LadderSeedsPerTier > 0 &&
+            settings.HighEloTiers.Any(tier => tier.Equals("EMERALD", StringComparison.OrdinalIgnoreCase) ||
+                                              tier.Equals("DIAMOND", StringComparison.OrdinalIgnoreCase)))
+            foreach (var region in enabled)
+                yield return (region, Pass.LadderSample);
 
-        const int saveBatchSize = 50;
-        var pendingChanges = 0;
-        var rosterUpdates = 0;
+        foreach (var region in enabled)
+            yield return (region, Pass.Apex);
+    }
 
+    private async Task RefreshPlatformsAsync(IEnumerable<PlatformRoute> platforms, Guid runOwner, CancellationToken ct)
+    {
+        var settings = ingestionOptions?.Value ?? new ChampionAnalyticsIngestionJobOptions();
+        foreach (var (platform, pass) in RefreshOrder(platforms, settings))
+        {
+            if (!await TryRenewRunAsync(runOwner, platform, ct))
+                return;
+
+            var states = pass == Pass.LadderSample
+                ? (await SampleLadderAsync(platform, settings, ct)).DistinctBy(state => state.Puuid)
+                    .ToDictionary(state => state.Puuid, StringComparer.Ordinal)
+                : await ReadApexAsync(platform, ct);
+            if (states.Count == 0 && pass == Pass.LadderSample)
+                continue;
+            if (!await RefreshProfilesAsync(platform, pass, states, runOwner, ct))
+                return;
+        }
+    }
+
+    private async Task<Dictionary<string, ApexLeagueState>> ReadApexAsync(
+        PlatformRoute platform, CancellationToken stoppingToken)
+    {
         var challengerLeague = await riotApiContext.Api.LeagueV4()
             .GetChallengerLeagueAsync(platform, QueueType.RANKED_SOLO_5x5, stoppingToken);
         var challengerObservedAt = DateTime.UtcNow;
@@ -156,95 +184,101 @@ public class AddOrUpdateHighEloProfiles(
             .GetMasterLeagueAsync(platform, QueueType.RANKED_SOLO_5x5, stoppingToken);
         var masterObservedAt = DateTime.UtcNow;
 
-        var leagueStates = new[] { (League: challengerLeague, At: challengerObservedAt), (League: grandmasterLeague, At: grandmasterObservedAt),
+        return new[] { (League: challengerLeague, At: challengerObservedAt), (League: grandmasterLeague, At: grandmasterObservedAt),
                 (League: masterLeague, At: masterObservedAt) }
             .SelectMany(observation => observation.League.Entries.Select(entry => new ApexLeagueState(
                 entry.Puuid, observation.League.Tier.ToString(), entry.Rank.ToString(), entry.LeaguePoints, entry.Wins, entry.Losses, observation.At)))
             .Where(state => !string.IsNullOrWhiteSpace(state.Puuid))
             .GroupBy(state => state.Puuid, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-        // Pull a bounded sample before the long apex pass. The normal profile refresh
-        // verifies the player's current rank. Never add sampled players to the OTP roster.
-        var ladderSeeds = await SampleLadderAsync(platform, stoppingToken);
-        foreach (var state in ladderSeeds)
-            leagueStates.TryAdd(state.Puuid, state);
+    }
+
+    private async Task<bool> RefreshProfilesAsync(
+        PlatformRoute platform,
+        Pass pass,
+        IReadOnlyDictionary<string, ApexLeagueState> leagueStates,
+        Guid runOwner,
+        CancellationToken stoppingToken)
+    {
+        const int saveBatchSize = 50;
+        var updated = 0;
+        var rosterUpdates = 0;
         var unchanged = await FindUnchangedSinceLastRefreshAsync(
-            context, leagueStates, DateTime.UtcNow, stoppingToken);
-        var summonerPuuids = leagueStates.Keys.Where(puuid => !unchanged.Contains(puuid))
-            .OrderByDescending(puuid => leagueStates[puuid].Tier is "EMERALD" or "DIAMOND").ToList();
+            context, leagueStates, platform.ToString(), DateTime.UtcNow, stoppingToken);
+        var summonerPuuids = leagueStates.Keys.Where(puuid => !unchanged.Contains(puuid)).ToList();
 
         await RecordApexRankObservationsAsync(context, leagueStates, platform.ToString(), stoppingToken);
 
         logger.LogInformation(
-            "High-elo profile refresh starting for {Platform}: {Count} summoners to process, {Skipped} unchanged since their last refresh.",
-            platform,
+            "High-elo profile refresh starting for {Platform} ({Pass}): {Count} summoners to process, {Skipped} unchanged since their last refresh.",
+            platform, pass,
             summonerPuuids.Count,
             unchanged.Count);
 
         // Older versions treated every Master+ account as an OTP. Clear those unverified,
         // auto-created rows before rebuilding the roster from match evidence below.
-        await context.TrackedProSummoners
-            .Where(x =>
-                x.PlatformRegion == platform.ToString() &&
-                !x.IsPro &&
-                x.IsHighEloOtp &&
-                x.OtpEvaluatedAtUtc == null &&
-                x.ProName == null &&
-                x.TeamName == null)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(x => x.IsHighEloOtp, false)
-                .SetProperty(x => x.IsActive, false)
-                .SetProperty(x => x.Source, "riot-high-elo")
-                .SetProperty(x => x.UpdatedAtUtc, DateTime.UtcNow), stoppingToken);
-
-        foreach (var summonerPuuid in summonerPuuids)
+        if (pass == Pass.Apex)
         {
-            try
-            {
-                var summoner =
-                    await summonerService.GetSummonerByPuuidAsync(summonerPuuid, platform, stoppingToken);
-                await summonerRepository.AddOrUpdateSummonerAsync(summoner, stoppingToken);
-                var isOtp = leagueStates[summonerPuuid].Tier is not ("EMERALD" or "DIAMOND")
-                    && await ReconcileTrackedOtpAsync(summoner, platform, stoppingToken);
-                pendingChanges++;
-                if (isOtp)
-                    rosterUpdates++;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // Isolate per summoner: a single account that fails to enrich (e.g. a Riot payload the
-                // client can't parse, or a dead riot-id) must not abort the whole platform's refresh.
-                logger.LogWarning(ex,
-                    "High-elo profile refresh skipped summoner {Puuid} on {Platform}.", summonerPuuid, platform);
-                continue;
-            }
-
-            if (pendingChanges < saveBatchSize)
-                continue;
-
-            await context.SaveChangesAsync(stoppingToken);
-            pendingChanges = 0;
-            if (!await TryRenewRunAsync(runOwner, platform, stoppingToken))
-                return false;
+            await context.TrackedProSummoners
+                .Where(x =>
+                    x.PlatformRegion == platform.ToString() &&
+                    !x.IsPro &&
+                    x.IsHighEloOtp &&
+                    x.OtpEvaluatedAtUtc == null &&
+                    x.ProName == null &&
+                    x.TeamName == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(x => x.IsHighEloOtp, false)
+                    .SetProperty(x => x.IsActive, false)
+                    .SetProperty(x => x.Source, "riot-high-elo")
+                    .SetProperty(x => x.UpdatedAtUtc, DateTime.UtcNow), stoppingToken);
         }
 
-        if (pendingChanges > 0)
+        foreach (var batch in summonerPuuids.Chunk(saveBatchSize))
+        {
+            foreach (var summonerPuuid in batch)
+            {
+                try
+                {
+                    var summoner =
+                        await summonerService.GetSummonerByPuuidAsync(summonerPuuid, platform, stoppingToken);
+                    await summonerRepository.AddOrUpdateSummonerAsync(summoner, stoppingToken);
+                    var isOtp = pass == Pass.Apex
+                        && await ReconcileTrackedOtpAsync(summoner, platform, stoppingToken);
+                    updated++;
+                    if (isOtp)
+                        rosterUpdates++;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Isolate per summoner: a single account that fails to enrich (e.g. a Riot payload the
+                    // client can't parse, or a dead riot-id) must not abort the whole platform's refresh.
+                    logger.LogWarning(ex,
+                        "High-elo profile refresh skipped summoner {Puuid} on {Platform}.", summonerPuuid, platform);
+                }
+            }
+
+            // Renew even when every upstream profile in a batch failed. Release the
+            // tracked graphs after committing so work stays bounded across regions.
+            if (!await TryRenewRunAsync(runOwner, platform, stoppingToken))
+                return false;
             await context.SaveChangesAsync(stoppingToken);
+            context.ChangeTracker.Clear();
+        }
 
         logger.LogInformation(
-            "High-elo profile refresh completed for {Platform}. UpdatedSummoners={UpdatedSummoners}, TrackedRosterUpdates={TrackedRosterUpdates}.",
-            platform,
-            summonerPuuids.Count,
+            "High-elo profile refresh completed for {Platform} ({Pass}). UpdatedSummoners={UpdatedSummoners}, TrackedRosterUpdates={TrackedRosterUpdates}.",
+            platform, pass,
+            updated,
             rosterUpdates);
         return true;
     }
 
-    private async Task<List<ApexLeagueState>> SampleLadderAsync(PlatformRoute platform, CancellationToken ct)
+    private async Task<List<ApexLeagueState>> SampleLadderAsync(
+        PlatformRoute platform, ChampionAnalyticsIngestionJobOptions settings, CancellationToken ct)
     {
-        var settings = ingestionOptions?.Value ?? new ChampionAnalyticsIngestionJobOptions();
         var limit = Math.Clamp(settings.LadderSeedsPerTier, 0, 100);
         var sampled = new List<ApexLeagueState>();
-        if (limit == 0 || !settings.PrioritizeRankedHighEloSummoners) return sampled;
 
         foreach (var tier in new[] { Tier.EMERALD, Tier.DIAMOND })
         {
@@ -284,6 +318,7 @@ public class AddOrUpdateHighEloProfiles(
     internal static async Task<HashSet<string>> FindUnchangedSinceLastRefreshAsync(
         TranscendenceContext context,
         IReadOnlyDictionary<string, ApexLeagueState> leagueStates,
+        string platform,
         DateTime nowUtc,
         CancellationToken stoppingToken)
     {
@@ -293,7 +328,7 @@ public class AddOrUpdateHighEloProfiles(
         {
             var stored = await context.Ranks.AsNoTracking()
                 .Where(rank => rank.QueueType == SoloQueueType && chunk.Contains(rank.Summoner!.Puuid) &&
-                    rank.Summoner.UpdatedAt >= refreshedSince)
+                    rank.Summoner.PlatformRegion == platform && rank.Summoner.UpdatedAt >= refreshedSince)
                 .Select(rank => new { rank.Summoner!.Puuid, rank.Tier, rank.RankNumber, rank.LeaguePoints, rank.Wins, rank.Losses })
                 .ToListAsync(stoppingToken);
             foreach (var row in stored)

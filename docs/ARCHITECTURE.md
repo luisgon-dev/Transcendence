@@ -1216,9 +1216,14 @@ and a delegated image recovery control preserve dense-table rendering costs.
 Closed anonymous event counters measure lookup/probe outcomes and return sessions
 without collecting identities. See `docs/DATA-SLOS.md` for provenance and targets.
 
-The command palette is mounted on first search intent, rather than eagerly after
-hydration. Its loader buffers that intent until the dialog installs its event
-listeners, avoiding a lost first click/shortcut. The home hero uses a high-priority
+Login and registration use the same form geometry during prerendering and after
+the server resolves the validated destination. Only the latter is interactive
+and bound to a server action. Neither loading state reads request parameters.
+
+The command palette mounts on first search intent. The initial HTML records
+only a pending shortcut or launch event, with Escape to cancel. The loader
+removes those early listeners and transfers the intent to the dialog once it
+is ready. The home hero uses a high-priority
 55-quality optimized splash; decorative image bytes and optional dialog work do
 not need to compete on the initial render path.
 

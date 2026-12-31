@@ -1,7 +1,3 @@
-"use client";
-
-import { useEffect, useState } from "react";
-
 const ERROR_MESSAGES: Record<string, string> = {
   unavailable: "Riot sign-in is not available right now.",
   cancelled: "Riot sign-in was cancelled.",
@@ -13,17 +9,12 @@ const ERROR_MESSAGES: Record<string, string> = {
   "login-503": "Riot sign-in is unavailable."
 };
 
-export function RiotAuthNotice() {
-  const [message, setMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    const value = new URLSearchParams(window.location.search).get("riotError");
-    if (value) setMessage(ERROR_MESSAGES[value] ?? "Riot sign-in could not be completed.");
-  }, []);
-
-  return message ? (
+export function RiotAuthNotice({ code }: { code?: string }) {
+  if (!code) return null;
+  const message = Object.hasOwn(ERROR_MESSAGES, code) ? ERROR_MESSAGES[code] : "Riot sign-in could not be completed.";
+  return (
     <p className="field-error type-ui mt-4" role="alert">
       {message}
     </p>
-  ) : null;
+  );
 }

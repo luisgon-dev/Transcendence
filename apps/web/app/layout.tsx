@@ -10,6 +10,7 @@ import { ImageRecovery } from "@/components/ImageRecovery";
 import { WebVitalsReporter } from "@/components/WebVitalsReporter";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { getMetadataBase, SITE_NAME, socialImageUrl } from "@/lib/seo";
+import { searchBootstrap } from "@/lib/searchBootstrap";
 
 const displayFont = Bricolage_Grotesque({
   subsets: ["latin"],
@@ -106,7 +107,7 @@ export default function RootLayout({
       className={`${displayFont.variable} ${bodyFont.variable} ${monoFont.variable}`}
     >
       <body className="antialiased">
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <script dangerouslySetInnerHTML={{ __html: themeScript + searchBootstrap }} />
         <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-2 focus:z-50 focus:rounded-md focus:bg-surface focus:px-4 focus:py-3 focus:text-fg focus:ring-2 focus:ring-primary">
           Skip to content
         </a>

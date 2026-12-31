@@ -67,6 +67,11 @@ public sealed class BuildLabService(
         Expiration = TimeSpan.FromMinutes(3),
         LocalCacheExpiration = TimeSpan.FromMinutes(1)
     };
+    private static readonly HybridCacheEntryOptions GlobalRecommendationCacheOptions = new()
+    {
+        Expiration = TimeSpan.FromMinutes(15),
+        LocalCacheExpiration = TimeSpan.FromMinutes(5)
+    };
     private static readonly HybridCacheEntryOptions CoverageCacheOptions = new()
     {
         Expiration = TimeSpan.FromMinutes(5),
@@ -263,10 +268,13 @@ public sealed class BuildLabService(
             string.Join(',', coverage.IncludedPatches), string.Join(',', coverage.PatchWeights.Select(weight =>
                 weight.ToString(System.Globalization.CultureInfo.InvariantCulture))),
             shared ? "OPENING" : query.Section, query.Mode, string.Join(',', path));
+        var cacheOptions = (shared || recommendationStep) && query.OpponentChampionId == null && query.Region == null
+            ? GlobalRecommendationCacheOptions
+            : ResponseCacheOptions;
         var stages = await cache.GetOrCreateAsync(
             cacheKey,
             cancel => ComputeStagesAsync(query, coverage, shared ? OpeningCells : requested, shared || recommendationStep, cancel),
-            ResponseCacheOptions,
+            cacheOptions,
             tags: coverage.IncludedPatches.Select(p => $"build-lab:{p}:{query.ChampionId}:{query.Role}").Concat(["analytics", "analytics:build-lab"]).ToArray(),
             cancellationToken: ct);
         if (shared)

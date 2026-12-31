@@ -755,6 +755,11 @@ decision family and `mode=supported|impact|common` the ranking. Repeated `itemPa
 completed legendaries in order (max 5) and a single `runeSelections` value locks a keystone, so the
 whole state is permalinkable. Invalid context answers `400` ProblemDetails.
 
+Opponent and region breakdowns are separate. With an opponent, matchup decisions use all regions.
+The web client omits the region in this case. `coverage.countedMatches` covers every champion and
+region across the included patches. Use `stages[].games` for each decision's weighted sample and
+`stages[].scope` and `stages[].isFallback` to identify the population.
+
 The numbers are plain win/game counts per build decision, maintained by the worker (see
 `docs/ARCHITECTURE.md` → *Build Lab*), so there is nothing to promote: the response grows as matches
 are counted.

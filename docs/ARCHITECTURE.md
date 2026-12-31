@@ -89,6 +89,9 @@ Transcendence is a backend + web monorepo:
     champion detail pass the active role, patch and region. Build Lab uses the requested role when
     present and otherwise resolves the most-played role from materialized Ranked Solo/Duo role counts.
     It reads its configuration from the URL, so switching champions starts a new champion context.
+    The client reuses the server result until a request parameter changes or the user retries.
+    Loading and failed filters hide the previous choices and estimates. A successful empty cohort
+    gets its own explanation. The opponent and region selectors represent separate populations.
   - `/lol/live` is the first-class live-game scout. It accepts a Riot ID, renders both teams with
     rank/form/streak/champion-pool and loadout context, and re-checks active games every minute.
     It is accessible through global search and profile sidebars reuse a compact version of the same card.

@@ -155,22 +155,22 @@ export function RecommendedBuild({
         Core items follow the previous purchases. Other choices are counted separately.
         {pieces.some(piece => piece.option.isGlobalFallback) ? " Global choices use all games because this sample was too small." : ""}
       </p>
-      <ol className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
+      <ol className="mt-3 grid grid-cols-2 gap-x-3 sm:gap-x-4 lg:grid-cols-4">
         {pieces.map((piece) => (
           <li
             key={piece.label}
-            className="flex min-w-0 items-center gap-2 rounded-control border border-border/60 bg-surface-2/50 px-2.5 py-2"
+            className="flex min-w-0 flex-col items-start gap-1.5 border-t border-border/45 py-3 sm:flex-row sm:items-center sm:gap-2.5"
           >
             <Icons ids={piece.ids} section={piece.section} lookups={lookups} size={28} max={2} />
             <div className="min-w-0">
-              <p className="text-[0.6875rem] text-muted">{piece.label}</p>
+              <p className="text-xs text-muted">{piece.label}</p>
               {/* A skill order is already spelled out by its key caps. */}
               <p className={cn("text-sm font-semibold text-fg [overflow-wrap:anywhere]", piece.section === "skills" && "sr-only")}>
                 {piece.section === "runes"
                   ? entityName(piece.ids[0], "runes", lookups)
                   : optionName(piece.option.actionIds, piece.section, lookups)}
               </p>
-              <p className="text-[0.6875rem] tabular-nums text-muted">
+              <p className="text-xs tabular-nums text-muted">
                 {formatPercent(piece.option.adjustedWinRate)} adj. · {formatPercent(piece.option.pickRate)} pick
               </p>
               <p className="text-xs tabular-nums text-muted">
@@ -286,7 +286,7 @@ export function StageList({
   // Rows are grids rather than a <table> so a phone gets a card (name and action on one line, the
   // numbers in a strip beneath) from the same cells a wide screen lays out in columns: the stat group
   // is `display: contents` from md up, so its cells join the row's own grid.
-  return (
+  const table = (
     <div role="table" aria-label={`${stage.label}: gold-adjusted win rate, lift, pick rate and games per choice`}>
       <div
         role="row"
@@ -350,12 +350,13 @@ export function StageList({
             <div className="col-span-2 row-start-2 grid grid-cols-[minmax(0,1.55fr)_minmax(0,1.15fr)_minmax(0,0.9fr)_minmax(0,0.9fr)] gap-x-2.5 md:contents">
               <div role="cell" className="min-w-0">
                 <p className="text-[0.6875rem] text-muted md:hidden">Adjusted</p>
-                {/* A thin sample's bar would read as confidently as a solid one; muting it keeps the
-                    eye on the rows whose interval actually supports the number. */}
-                <DataBar
-                  value={option.adjustedWinRate}
-                  className={option.isLowSample ? "opacity-45" : undefined}
-                />
+                {option.isLowSample ? (
+                  <span className="type-tabular font-semibold tabular-nums text-muted">
+                    {formatPercent(option.adjustedWinRate)}
+                  </span>
+                ) : (
+                  <DataBar value={option.adjustedWinRate} />
+                )}
                 <p className="mt-0.5 text-[0.6875rem] tabular-nums text-muted">
                   {formatPercent(option.confidenceLow)}–{formatPercent(option.confidenceHigh)}
                 </p>
@@ -394,9 +395,14 @@ export function StageList({
           </div>
         ))}
       </div>
+    </div>
+  );
+  return (
+    <>
+      {table}
       {hidden > 0 ? (
         <div className="border-t border-border/30 px-4 py-2">
-          <Button size="sm" variant="ghost" onClick={() => setExpanded((value) => !value)}>
+          <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
             {expanded
               ? "Show fewer"
               : hiddenLowSample > 0
@@ -405,10 +411,9 @@ export function StageList({
           </Button>
         </div>
       ) : null}
-    </div>
+    </>
   );
 }
-
 
 export function stageNote(stage: BuildLabStage, response: BuildLabResponse) {
   if (stage.isFallback) {

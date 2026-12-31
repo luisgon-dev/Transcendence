@@ -59,7 +59,7 @@ const SECTIONS: Record<string, unknown[]> = {
 function response(section: string) {
   return {
     available: true,
-    context: { championId: 103, role: "MIDDLE", opponentChampionId: null, requestedPatch: null, requestedRegion: "ALL", section: section.toUpperCase(), mode: "SUPPORTED" },
+    context: { championId: 103, role: "MIDDLE", opponentChampionId: null, requestedPatch: null, requestedRegion: "ALL", section: section.toUpperCase(), mode: "COMMON" },
     coverage: {
       includedPatches: ["16.19", "16.18", "16.17"],
       patchWeights: [1, 0.6, 0.35],
@@ -124,10 +124,11 @@ for (const [width, height] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]
       await page.goto(`/lol/builds/103?role=MIDDLE&section=${section}`);
       // next dev's floating indicator can sit over the expander; production builds have none.
       await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
-      // The server renders whatever the backend under test has counted before the page's own
-      // request returns the fixture; wait for the fixture itself (its coverage line) so the checks
-      // never run against the first render and race its replacement.
-      await expect(page.getByText(/311K games/)).toBeVisible();
+      // The server supplies the initial data once. Switch modes to exercise the
+      // real filter request and wait for the fixture's stage denominator.
+      await page.getByLabel("Ranking mode").getByLabel("Most common").click();
+      await expect(page.getByText(/14,400 weighted games/).first()).toBeVisible();
+      await expect(page.getByText(/311K games across all champions/)).toBeVisible();
       await expect(page.getByRole("heading", { name: "Recommended build" })).toBeVisible();
       await expect(page.getByRole("row").nth(1)).toBeVisible();
 

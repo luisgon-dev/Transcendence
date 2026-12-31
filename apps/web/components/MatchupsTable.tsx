@@ -9,6 +9,7 @@ import { DataBar } from "@/components/ui/DataBar";
 import { Input } from "@/components/ui/Input";
 import type { MatchupRow } from "@/lib/championMatchups";
 import { matchesChampion } from "@/lib/championSearch";
+import { matchupDraftHref, type MatchupDraft } from "@/lib/draftShare";
 import { formatGames } from "@/lib/format";
 
 export type { MatchupRow } from "@/lib/championMatchups";
@@ -26,7 +27,12 @@ function difference(value?: number | null) {
   return Math.round(value).toLocaleString("en-US", { signDisplay: "exceptZero" });
 }
 
-function MatchupDetails({ row, buildLabHref }: { row: MatchupRow; buildLabHref?: string | null }) {
+function MatchupDetails({ row, buildLabHref, draftScope }: {
+  row: MatchupRow;
+  buildLabHref?: string | null;
+  draftScope?: MatchupDraft;
+}) {
+  const draft = draftScope && matchupDraftHref(draftScope, row.opponentChampionId);
   const hasDeltas = row.gold != null || row.xp != null;
   return (
     <div className="grid gap-2 text-xs text-muted">
@@ -44,18 +50,25 @@ function MatchupDetails({ row, buildLabHref }: { row: MatchupRow; buildLabHref?:
           {row.timelineGames != null ? ` in ${formatGames(row.timelineGames)} paired timelines.` : ". Timeline count unavailable."}
         </p>
       ) : <p>No paired 15-minute data available.</p>}
-      {buildLabHref ? (
-        <Link href={`${buildLabHref}${buildLabHref.includes("?") ? "&" : "?"}opponentChampionId=${row.opponentChampionId}`}
-          prefetch={false} className="inline-flex min-h-10 w-fit items-center font-semibold text-fg hover:underline">
-          Build vs {row.opponentName} · All ranks ↗
-        </Link>
-      ) : null}
+      {buildLabHref || draft ? <div className="flex flex-wrap items-center gap-x-4">
+        {buildLabHref ? (
+          <Link href={`${buildLabHref}${buildLabHref.includes("?") ? "&" : "?"}opponentChampionId=${row.opponentChampionId}`}
+            prefetch={false} className="inline-flex min-h-11 w-fit items-center font-semibold text-fg hover:underline">
+            Build vs {row.opponentName} · All ranks ↗
+          </Link>
+        ) : null}
+        {draft ? (
+          <Link href={draft} prefetch={false} className="inline-flex min-h-11 items-center font-semibold text-fg hover:underline">
+            Open matchup in Draft Lab ↗
+          </Link>
+        ) : null}
+      </div> : null}
     </div>
   );
 }
 
 export function MatchupsTable({
-  title, subtitle, rows, version, linkQuery, minimumGames = 100, buildLabHref
+  title, subtitle, rows, version, linkQuery, minimumGames = 100, buildLabHref, draftScope
 }: {
   title: string;
   subtitle: string;
@@ -64,6 +77,7 @@ export function MatchupsTable({
   linkQuery: string;
   minimumGames?: number;
   buildLabHref?: string | null;
+  draftScope?: MatchupDraft;
 }) {
   const [sortKey, setSortKey] = useState<(typeof sortOptions)[number]["key"]>("games");
   const [query, setQuery] = useState("");
@@ -172,7 +186,7 @@ export function MatchupsTable({
                 </tr>
                 {open ? (
                   <tr id={detailsId} className="border-b border-border/40 bg-surface-2/40">
-                    <td colSpan={4} className="p-3"><MatchupDetails row={row} buildLabHref={buildLabHref} /></td>
+                    <td colSpan={4} className="p-3"><MatchupDetails row={row} buildLabHref={buildLabHref} draftScope={draftScope} /></td>
                   </tr>
                 ) : null}
               </Fragment>

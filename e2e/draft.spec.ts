@@ -83,3 +83,45 @@ test("owned draft scenarios save, load, update and delete across reload", async 
   await expect(page.getByRole("status").filter({ hasText: "Scenario deleted." })).toBeVisible();
   await expect(page.getByText("No saved scenarios yet.", { exact: true })).toBeVisible();
 });
+
+test("mobile draft shares public selections and keeps private picks off the link", async ({ page }) => {
+  test.skip(!seeded, "Requires a published local draft catalog");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("Clipboard unavailable"); } } });
+  });
+  await page.goto("/lol/draft");
+  const slot = (label: string) => page.getByRole("button", { name: label, exact: true });
+  await expect(slot("Allied Support: choose champion")).toBeInViewport();
+  await pick(page, "Enemy Mid", "Zed");
+  await slot("Allied Mid: choose champion").click();
+  const dialog = page.getByRole("dialog", { name: "Champion picker" });
+  await expect(dialog.getByLabel("Find a champion")).toBeFocused();
+  await dialog.getByLabel("Find a champion").fill("Ahri");
+  await page.keyboard.press("Enter");
+  await expect(slot("Allied Mid: Ahri")).toBeVisible();
+  await slot("Swap sides").click();
+  await expect(slot("Enemy Mid: Ahri")).toBeVisible();
+  await slot("Undo").click();
+  await expect(slot("Enemy Mid: Zed")).toBeVisible();
+  await slot("Add to pool").click();
+  await dialog.getByLabel("Find a champion").fill("Lux");
+  await dialog.getByRole("button", { name: "Select Lux", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(slot("Remove Lux")).toBeVisible();
+  await slot("Copy link").click();
+  const link = await page.getByRole("textbox", { name: "Draft link" }).inputValue();
+  expect(new URL(link).search).toBe("?draft=1-MIDDLE-EMERALD_PLUS-ALL-99.1-103.MIDDLE-238.MIDDLE-");
+  await page.goto(link);
+  await expect(slot("Enemy Mid: Zed")).toBeVisible();
+  await expect(slot("Allied Mid: Ahri")).toBeVisible();
+  await expect(slot("Remove Lux")).toHaveCount(0);
+  await slot("Clear draft").click();
+  await expect(slot("Allied Mid: choose champion")).toBeVisible();
+  await slot("Undo").click();
+  await page.reload();
+  await expect(slot("Allied Mid: Ahri")).toBeVisible();
+  await expect(slot("Enemy Mid: Zed")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Composition fit" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+});

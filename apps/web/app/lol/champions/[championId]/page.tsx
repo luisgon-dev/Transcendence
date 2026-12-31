@@ -786,6 +786,10 @@ async function ChampionSections({
                 subtitle={`${champName} · ${roleDisplayLabel(effectiveRole)} · ${matchupRows.length} opponents`}
                 minimumGames={matchups.sample?.minimumRecommendedSampleSize}
                 buildLabHref={buildLabHref}
+                draftScope={activeQueue === "solo" ? {
+                  championId, role: effectiveRole, rankTier: normalizedRankTier ?? "ALL",
+                  region: activeRegion, patch: matchups.patch ?? selectedPatch ?? null
+                } : undefined}
                 rows={matchupRows}
                 version={version}
                 linkQuery={`${linkQuery}&role=${effectiveRole}`}

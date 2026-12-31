@@ -5,6 +5,8 @@ import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { Portrait } from "@/components/draft/DraftBoard";
+import { championHref } from "@/lib/championLinks";
+import { matchesChampion } from "@/lib/championSearch";
 import { formatPercent } from "@/lib/format";
 import { roleDisplayLabel } from "@/lib/roles";
 import { cn } from "@/lib/cn";
@@ -170,11 +172,11 @@ export function CandidateList({ analysis, champions, onChoose, onBuild, onAddToP
   const [limit, setLimit] = useState(12);
   const [expanded, setExpanded] = useState<number | null>(null);
   const filtered = displayCandidates(analysis.candidates.filter(candidate => (!poolOnly || candidate.inChampionPool) &&
-    candidate.name.toLowerCase().includes(query.trim().toLowerCase())), sort);
+    matchesChampion(query, candidate.name, candidate.alias)), sort);
   return <section aria-labelledby="draft-candidates-title" className="rounded-panel border border-border bg-surface">
     <header className="grid gap-4 border-b border-border/70 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
       <div><h2 id="draft-candidates-title" className="type-section">{roleDisplayLabel(analysis.role)} choices</h2>
-        <p className="mt-1 max-w-[65ch] text-sm text-muted">Compare independent evidence rather than an opaque overall draft score.</p>
+        <p className="mt-1 max-w-[65ch] text-sm text-muted">Compare lane matchups, ally pairings and how often each pick faces a difficult opponent.</p>
       </div>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div><label htmlFor="candidate-search" className="block text-xs font-medium text-muted">Filter champions</label>
@@ -196,7 +198,10 @@ export function CandidateList({ analysis, champions, onChoose, onBuild, onAddToP
         return <article key={candidate.championId}>
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_80px] items-center gap-x-3 gap-y-2 px-4 py-3 md:grid-cols-[minmax(150px,1.3fr)_minmax(100px,1.1fr)_minmax(80px,1fr)_minmax(80px,.8fr)_minmax(72px,.8fr)_80px]">
             <div className="flex min-w-0 items-center gap-2"><Portrait id={candidate.championId} size={34} />
-              <div className="min-w-0"><Link href={`/lol/champions/${candidate.championId}?role=${candidate.role}`} className="block truncate text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">{candidate.name}</Link>
+              <div className="min-w-0"><Link href={championHref(candidate.championId, {
+                role: candidate.role, region: analysis.region, rankTier: analysis.rankTier,
+                patch: analysis.patchSelection.effectivePatch
+              })} prefetch={false} className="block truncate text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">{candidate.name}</Link>
               {candidate.inChampionPool ? <p className="text-xs text-muted">Your pool</p> : null}</div></div>
             <div className="min-w-0 text-sm tabular-nums"><p>{formatPercent(candidate.roleEvidence?.winRate)}</p><p className="break-words text-xs text-muted">{candidate.roleEvidence ? `${candidate.roleEvidence.games.toLocaleString()} games${candidate.roleEvidence.isLowSample ? " · Low sample" : ""}` : "No sample"}</p>
               {candidate.roleEvidence?.scope.rankProvenance === "LATEST_STORED_RANK" ? <p className="text-xs text-muted">Latest stored rank</p> : null}</div>
@@ -205,7 +210,7 @@ export function CandidateList({ analysis, champions, onChoose, onBuild, onAddToP
             <div className="hidden text-xs tabular-nums md:block">{candidate.blindPick.supportedMatchups >= 5 ?
               <><p>{candidate.blindPick.unfavorableMatchups}/{candidate.blindPick.supportedMatchups} difficult</p><p className="text-muted">{candidate.blindPick.unresolvedMatchups} unresolved</p></> : <span className="text-muted">Thin sample</span>}</div>
             <Button size="sm" variant="outline" aria-expanded={expanded === candidate.championId}
-              aria-label={`Details for ${candidate.name}`} onClick={() => setExpanded(value => value === candidate.championId ? null : candidate.championId)}>{expanded === candidate.championId ? "Close" : "View"}</Button>
+              aria-label={`Details for ${candidate.name}`} onClick={() => setExpanded(value => value === candidate.championId ? null : candidate.championId)}>Details</Button>
             <div className="col-span-3 flex flex-wrap gap-3 text-xs text-muted md:hidden"><span>Lane: <Signal pair={candidate.laneMatchup} /></span>
               <span>Allies: {favorite} favorable · {challenging} difficult</span><span>Blind: {candidate.blindPick.supportedMatchups >= 5 ? `${candidate.blindPick.unfavorableMatchups}/${candidate.blindPick.supportedMatchups} difficult` : "Thin sample"}</span></div>
           </div>

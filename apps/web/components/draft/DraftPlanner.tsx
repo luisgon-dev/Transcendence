@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Dialog } from "radix-ui";
+import { DraftLink } from "@/components/draft/DraftLink";
+import { draftHref, parseDraftCode } from "@/lib/draftShare";
+import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { DraftBoard, DraftPicker } from "@/components/draft/DraftBoard";
@@ -13,8 +17,14 @@ import { assignDraftRole, blankDraft, canonicalDraft, DRAFT_RANKS, DRAFT_REGIONS
 import { rankTierDisplayLabel } from "@/lib/ranks";
 import { roleDisplayLabel } from "@/lib/roles";
 
-export function DraftPlanner() {
-  const [draft, setDraft] = useState<DraftRequest>(blankDraft);
+export function DraftPlanner({ initialCode }: { initialCode?: string } = {}) {
+  const [initial] = useState(() => initialCode === undefined ? blankDraft() : parseDraftCode(initialCode));
+  const [draft, setDraft] = useState<DraftRequest>(() => initial ?? blankDraft());
+  const [invalidLink, setInvalidLink] = useState(initial === null);
+  const [history, setHistory] = useState<DraftRequest[]>([]);
+  const [showFilters, setShowFilters] = useState(false);
+  const [pickerDialog, setPickerDialog] = useState(false);
+  const results = useRef<HTMLDivElement>(null);
   const [catalogState, setCatalogState] = useState<{ key: string; data: DraftCatalog | null; error: string | null } | null>(null);
   const [catalogRetry, setCatalogRetry] = useState(0);
   const [target, setTarget] = useState<DraftSelectionTarget | null>(null);
@@ -32,6 +42,13 @@ export function DraftPlanner() {
   const catalogLoading = !catalogReady;
   const catalogError = catalogReady ? catalogState?.error : null;
   const champions = useMemo(() => new Map(catalog?.champions.map(champion => [champion.championId, champion])), [catalog]);
+  const unknownPicks = catalogReady && catalog && [
+    ...draft.allies.map(p => p.championId), ...draft.enemies.map(p => p.championId), ...draft.bans
+  ].some(id => !champions.has(id));
+  const cannotAnalyze = busy || catalogLoading || !champions.size || Boolean(unknownPicks);
+  const shareHref = draftHref({
+    ...draft, patch: draft.patch ?? (catalogReady ? catalog?.patchSelection.effectivePatch : null)
+  });
   const fresh = analysis?.signature === signature;
   const current = fresh ? analysis?.data : null;
   const analyzedPatchOptions = catalog?.patches.map(p => ({ value: p.patch,
@@ -52,12 +69,19 @@ export function DraftPlanner() {
   }, [scope, catalogRetry]);
   useEffect(() => () => analysisController.current?.abort(), []);
 
-  function change(next: DraftRequest) {
+  function change(next: DraftRequest, undo = false) {
+    if (!undo && !invalidLink && canonicalDraft(next) === signature) return;
+    setHistory(previous => undo ? previous.slice(0, -1) : [...previous.slice(-19), draft]);
+    setInvalidLink(false);
+    if (invalidLink || draftHref(next) !== draftHref(draft)) {
+      window.history.replaceState(null, "", draftHref(next));
+    }
     analysisController.current?.abort();
     setBusy(false); setAnalysisError(null); setBuild(null); setDraft(next);
   }
   function choose(target: DraftSelectionTarget) {
     pickerFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPickerDialog(window.matchMedia?.("(max-width: 63.99rem)")?.matches ?? false);
     setTarget(target); setPickerGeneration(n => n + 1);
   }
   function closePicker() {
@@ -74,7 +98,7 @@ export function DraftPlanner() {
     change({ ...draft, championPool: pool });
   }
   async function analyze() {
-    if (busy || !catalogReady || !champions.size) return;
+    if (cannotAnalyze) return;
     analysisController.current?.abort();
     const controller = new AbortController();
     analysisController.current = controller;
@@ -86,62 +110,121 @@ export function DraftPlanner() {
       if (!controller.signal.aborted) setAnalysis({ signature, data: result });
     } catch (error) {
       if (!controller.signal.aborted) setAnalysisError(error instanceof Error ? error.message : "Unable to analyze the draft.");
-    } finally { if (!controller.signal.aborted) setBusy(false); }
+    } finally {
+      if (!controller.signal.aborted) {
+        setBusy(false);
+        requestAnimationFrame(() => {
+          if (controller.signal.aborted) return;
+          results.current?.focus({ preventScroll: true });
+          results.current?.scrollIntoView?.({ block: "start" });
+        });
+      }
+    }
   }
   function loadScenario(scenario: DraftRequest) {
     change({ ...scenario, localChampionId: null });
     setTarget(null);
   }
 
-  return <div className="grid gap-5">
-    <header className="page-hero flex flex-col gap-4 p-5 sm:p-7 lg:flex-row lg:items-end lg:justify-between">
-      <div className="max-w-2xl">
-        <h1 className="type-page-title">Draft intelligence</h1>
-        <p className="mt-3 max-w-[65ch] text-sm leading-relaxed text-fg/75 sm:text-base">Compare compositions, lane opponents and your champion pool using observed Ranked Solo/Duo games. Explore your options before committing to a pick or build.</p>
+  const picker = (
+    <DraftPicker key={pickerGeneration} draft={draft} target={target} champions={catalog?.champions ?? []}
+      loading={catalogLoading} onSelect={select} onClose={closePicker}
+      onQuickPick={id => change(selectDraftChampion(draft, { kind: "pick", side: "allies", role: draft.role }, id))} />
+  );
+  return <div className="grid gap-4">
+    <header className="toolbar min-w-0 px-4 py-3 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="type-page-title">Draft intelligence</h1>
+          <p className="type-caption mt-1 text-muted">Explore picks and counters in Ranked Solo/Duo.</p>
+        </div>
+        <div className="flex min-w-0 flex-wrap gap-2 max-sm:w-full sm:max-w-md sm:justify-end">
+          <DraftLink key={shareHref} href={shareHref} />
+          <Button className="max-sm:grow" onClick={() => void analyze()} disabled={cannotAnalyze}>
+            {busy ? "Analyzing…" : "Analyze draft"}
+          </Button>
+        </div>
       </div>
-      <div className="flex shrink-0 flex-wrap gap-2">
-        <Button variant="outline" onClick={() => { change({ ...blankDraft(), role: draft.role, rankTier: draft.rankTier, region: draft.region, patch: draft.patch, championPool: draft.championPool }); setTarget(null); }}>Clear draft</Button>
-        <Button onClick={() => void analyze()} disabled={busy || catalogLoading || !champions.size}>{busy ? "Analyzing…" : "Analyze draft"}</Button>
-      </div>
+      <section aria-label="Analytics filters" className="mt-3 border-t border-border/70 pt-2 sm:pt-3">
+        <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 text-left text-sm sm:hidden"
+          aria-controls="draft-filters" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}>
+          <span className="min-w-0 font-medium">
+            {rankTierDisplayLabel(draft.rankTier ?? "EMERALD_PLUS")} · {DRAFT_REGIONS.find(r => r.value === (draft.region ?? "ALL"))?.label}
+            {" · "}{draft.patch ?? (catalogReady ? catalog?.patchSelection.effectivePatch : null) ?? "Latest"}
+          </span>
+          <span className="inline-flex items-center gap-1 text-muted">
+            Filters
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" className={showFilters ? "rotate-180" : ""}>
+              <path d="m3 6 5 5 5-5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        </button>
+        <div id="draft-filters" className={cn("gap-3 sm:grid sm:grid-cols-3", showFilters ? "grid" : "hidden")}>
+          <div><p className="text-xs font-semibold text-muted">Rank scope</p><Select className="mt-1.5 w-full" ariaLabel="Draft rank scope"
+            value={draft.rankTier ?? "EMERALD_PLUS"} options={DRAFT_RANKS} onValueChange={value => change({ ...draft, rankTier: value })} /></div>
+          <div><p className="text-xs font-semibold text-muted">Region</p><Select className="mt-1.5 w-full" ariaLabel="Draft region"
+            value={draft.region ?? "ALL"} options={DRAFT_REGIONS} onValueChange={value => change({ ...draft, region: value })} /></div>
+          <div><p className="text-xs font-semibold text-muted">Patch</p><Select className="mt-1.5 w-full" ariaLabel="Draft patch"
+            value={draft.patch ?? "LATEST"} options={patchOptions} onValueChange={value => change({ ...draft, patch: value === "LATEST" ? null : value })} /></div>
+        </div>
+        {catalogLoading ? <p role="status" className="text-sm text-muted mt-2">Loading published champion catalog…</p> : null}
+        {catalogError ? <div role="alert" className="flex flex-wrap items-center gap-2 mt-2"><p className="text-sm text-danger">{catalogError}</p>
+          <Button size="sm" variant="outline" onClick={() => { setCatalogState(null); setCatalogRetry(n => n + 1); }}>Retry</Button></div> : null}
+        {catalogReady && catalog ? <div className={cn("mt-2 text-xs leading-relaxed text-muted",
+          !showFilters && catalog.patchSelection.effectivePatch && catalog.patchSelection.activePatch === catalog.patchSelection.effectivePatch &&
+          catalog.catalogPatch === catalog.patchSelection.effectivePatch && "max-sm:hidden")}>
+          {catalog.patchSelection.effectivePatch ? <p>Analytics: patch {catalog.patchSelection.effectivePatch} · {rankTierDisplayLabel(catalog.rankTier)} · {catalog.region === "ALL" ? "Global" : catalog.region}.
+            {catalog.patchSelection.activePatch !== catalog.patchSelection.effectivePatch ? ` Current game patch is ${catalog.patchSelection.activePatch ?? "unknown"}. The selected evidence is from ${catalog.patchSelection.effectivePatch}.` : ""}</p>
+            : <p>No published analytics for this patch selection yet. You can still prepare a composition and save it.</p>}
+          {catalog.catalogPatch && catalog.catalogPatch !== catalog.patchSelection.effectivePatch ? <p>Champion catalog from patch {catalog.catalogPatch}.</p> : null}
+        </div> : null}
+      </section>
+      {invalidLink ? <p role="alert" className="mt-2 text-sm text-muted">This draft link is incomplete or invalid. Start a new draft below.</p> : null}
+      {unknownPicks ? <p role="alert" className="mt-2 text-sm text-muted">Some champions are unavailable for this patch. Remove the numbered picks or change the patch to analyze.</p> : null}
     </header>
-    <section aria-label="Analytics filters" className="grid gap-3 rounded-card border border-border bg-surface p-4 sm:grid-cols-3">
-      <div><p className="text-xs font-semibold text-muted">Rank scope</p><Select className="mt-1.5 w-full" ariaLabel="Draft rank scope"
-        value={draft.rankTier ?? "EMERALD_PLUS"} options={DRAFT_RANKS} onValueChange={value => change({ ...draft, rankTier: value })} /></div>
-      <div><p className="text-xs font-semibold text-muted">Region</p><Select className="mt-1.5 w-full" ariaLabel="Draft region"
-        value={draft.region ?? "ALL"} options={DRAFT_REGIONS} onValueChange={value => change({ ...draft, region: value })} /></div>
-      <div><p className="text-xs font-semibold text-muted">Patch</p><Select className="mt-1.5 w-full" ariaLabel="Draft patch"
-        value={draft.patch ?? "LATEST"} options={patchOptions} onValueChange={value => change({ ...draft, patch: value === "LATEST" ? null : value })} /></div>
-      {catalogLoading ? <p role="status" className="text-sm text-muted sm:col-span-3">Loading published champion catalog…</p> : null}
-      {catalogError ? <div role="alert" className="flex flex-wrap items-center gap-2 sm:col-span-3"><p className="text-sm text-danger">{catalogError}</p>
-        <Button size="sm" variant="outline" onClick={() => { setCatalogState(null); setCatalogRetry(n => n + 1); }}>Retry</Button></div> : null}
-      {catalogReady && catalog ? <div className="text-xs leading-relaxed text-muted sm:col-span-3">
-        {catalog.patchSelection.effectivePatch ? <p>Analytics: patch {catalog.patchSelection.effectivePatch} · {rankTierDisplayLabel(catalog.rankTier)} · {catalog.region === "ALL" ? "Global" : catalog.region}.
-          {catalog.patchSelection.activePatch !== catalog.patchSelection.effectivePatch ? ` Current game patch is ${catalog.patchSelection.activePatch ?? "unknown"}; this analysis uses the latest published data.` : ""}</p>
-          : <p>No published analytics for this patch selection yet. You can still prepare a composition and save it.</p>}
-        {catalog.catalogPatch && catalog.catalogPatch !== catalog.patchSelection.effectivePatch ? <p>Champion catalog from patch {catalog.catalogPatch}.</p> : null}
-      </div> : null}
-    </section>
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-      <DraftBoard draft={draft} champions={champions} active={target} onChoose={choose} onChangeRole={role => change({ ...draft, role, localChampionId: null })}
+      <DraftBoard
+        onClear={() => {
+          change({ ...draft, allies: [], enemies: [], bans: [], localChampionId: null });
+          setTarget(null);
+        }}
+        onSwap={() => {
+          change({ ...draft, allies: draft.enemies, enemies: draft.allies, localChampionId: null });
+          setTarget(null);
+        }}
+        onUndo={history.length ? () => { change(history[history.length - 1], true); setTarget(null); } : undefined}
+        draft={draft} champions={champions} active={target} onChoose={choose} onChangeRole={role => change({ ...draft, role, localChampionId: null })}
         onRemove={(side, id) => change(removeDraftPick(draft, side, id))}
         onAssign={(side, id, role) => change(assignDraftRole(draft, side, id, role === "UNKNOWN" ? null : role))}
         onRemoveBan={id => change({ ...draft, bans: draft.bans.filter(ban => ban !== id) })}
         onRemovePool={id => change({ ...draft, championPool: draft.championPool.filter(champ => champ !== id) })} />
       <div className="grid min-w-0 gap-4">
-        <DraftPicker key={pickerGeneration} draft={draft} target={target} champions={catalog?.champions ?? []}
-          loading={catalogLoading} onSelect={select} onClose={closePicker} />
+        {target && pickerDialog ? (
+          <Dialog.Root open onOpenChange={open => { if (!open) closePicker(); }}>
+            <Dialog.Portal>
+              <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
+              <Dialog.Content className="fixed inset-x-2 top-[4dvh] z-50 mx-auto max-h-[92dvh] max-w-lg overflow-y-auto overscroll-contain rounded-panel bg-surface shadow-overlay"
+                aria-describedby={undefined}
+                onOpenAutoFocus={event => event.preventDefault()}
+                onCloseAutoFocus={event => event.preventDefault()}>
+                <Dialog.Title className="sr-only">Champion picker</Dialog.Title>
+                {picker}
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+        ) : picker}
         <section aria-label="Linked player history" className="rounded-panel border border-border bg-surface px-4 pb-4 sm:px-5 sm:pb-5">
           <PersonalPool draft={draft} champions={champions} onAdd={addPool} />
         </section>
       </div>
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-border bg-surface px-4 py-3">
+    <div ref={results} tabIndex={-1} className="flex scroll-mt-24 flex-wrap items-center justify-between gap-3 rounded-card border border-border bg-surface px-4 py-3">
       <div aria-live="polite">
         <p className="text-sm font-semibold">Explore {roleDisplayLabel(draft.role)}</p>
         <p className="mt-1 text-xs text-muted">{busy ? "Reading scoped evidence…" : current ? "Results match the selected draft."
           : analysis ? "Draft changed. Analyze again to compare the updated choices." : "Analyze with or without a lane opponent to compare available picks."}</p>
       </div>
-      <Button disabled={busy || catalogLoading || !champions.size} onClick={() => void analyze()}>{busy ? "Analyzing…" : "Analyze draft"}</Button>
+      <Button disabled={cannotAnalyze} onClick={() => void analyze()}>{busy ? "Analyzing…" : "Analyze draft"}</Button>
     </div>
     {analysisError ? <div role="alert" className="rounded-card border border-danger/40 bg-surface px-4 py-3 text-sm text-danger">{analysisError}</div> : null}
     {current ? <>

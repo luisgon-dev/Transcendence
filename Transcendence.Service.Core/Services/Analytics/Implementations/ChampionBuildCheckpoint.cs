@@ -26,15 +26,21 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
             .Where(w => w.Patch == scope.Patch && w.ChampionId == scope.ChampionId && w.Role == scope.Role);
         var work = await SliceAsync(async token => await existing.SingleOrDefaultAsync(token) ?? await CreateAsync(token), ct);
         if (work == null) return 0;
-        var pending = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id && p.Revision == null)
-            .OrderBy(p => p.Bucket).ThenBy(p => p.Number).Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision))
+        // Upgrade older checkpoints under the same page budget as captures. A
+        // timeout during the final repeatable-read proof won't undo this progress.
+        var pending = await SliceAsync(token => db.Set<ChampionBuildWorkPage>().AsNoTracking()
+            .Where(p => p.WorkId == work.Id && (p.Revision == null || p.Revision.StartsWith("v1.")))
+            .OrderBy(p => p.Revision != null).ThenBy(p => p.Bucket).ThenBy(p => p.Number)
+            .Select(p => new Page(p.Bucket, p.Number, p.Members, p.Revision))
             .Take(pageLimit + 1).ToListAsync(token), ct);
         // A one-page build can capture inside the publishing snapshot without rereading every input.
-        if (pending.Count == 1 && scope.EligibleGames <= PageSize)
+        if (pending.Count == 1 && pending[0].Revision == null && scope.EligibleGames <= PageSize)
             return await VerifyAndPublishAsync(work, pageLimit, publish, ct);
         foreach (var page in pending.Take(pageLimit))
         {
-            if (!await SliceAsync(token => CaptureAsync(work.Id, page, token), ct)) return 0;
+            if (!await SliceAsync(token => page.Revision == null
+                    ? CaptureAsync(work.Id, page, token)
+                    : UpgradeAsync(work.Id, page, token), ct)) return 0;
             // Leave time for a cold read. Resume from committed pages instead of cancelling midway through the next one.
             if (Stopwatch.GetElapsedTime(started) >= captureBudget) return 0;
         }
@@ -112,6 +118,22 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
         ON CONFLICT ("WorkId","Bucket","Number") DO UPDATE SET "Members"=excluded."Members","Revision"=NULL,"Inputs"=NULL
         """, ct);
 
+    private async Task<bool> UpgradeAsync(Guid workId, Page page, CancellationToken ct)
+    {
+        var revision = await source.UpgradeAsync(Unpack(page.Members), page.Revision!, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await OwnsScopeAsync(ct)) return false;
+        var current = db.Set<ChampionBuildWorkPage>().Where(p => p.WorkId == workId &&
+            p.Bucket == page.Bucket && p.Number == page.Number && p.Revision == page.Revision);
+        var updated = revision == null
+            ? await current.ExecuteUpdateAsync(s => s.SetProperty(p => p.Revision, (string?)null)
+                .SetProperty(p => p.Inputs, (byte[]?)null), ct)
+            : await current.ExecuteUpdateAsync(s => s.SetProperty(p => p.Revision, revision), ct);
+        await transaction.CommitAsync(ct);
+        if (updated == 1) telemetry?.RecordBuildCheckpointPage("verify");
+        return updated == 1;
+    }
+
     private async Task<bool> CaptureAsync(Guid workId, Page page, CancellationToken ct)
     {
         var (revision, inputs) = await source.CaptureAsync(Unpack(page.Members), ct);
@@ -152,9 +174,9 @@ internal sealed class ChampionBuildCheckpoint(TranscendenceContext db, ChampionB
             foreach (var page in stable)
             {
                 var ids = Unpack(page.Members);
-                var revisions = await SliceAsync(token => source.RevisionsAsync(ids, token), ct, finalizing: true);
+                var currentInputs = await SliceAsync(token => source.VerifyAsync(ids, page.Revision!, token), ct, finalizing: true);
                 telemetry?.RecordBuildCheckpointPage("verify");
-                if (ids.Any(id => !revisions.ContainsKey(id)) || page.Revision != ChampionBuildInputSource.Hash(ids.Select(id => (id, revisions[id]))))
+                if (!currentInputs)
                     changed[(page.Bucket, page.Number)] = page;
                 // A later attempt must verify every page again in its own repeatable-read snapshot.
                 if (changed.Count > repairsAvailable) break;

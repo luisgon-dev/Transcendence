@@ -275,7 +275,12 @@ internal static class ChampionBuildVolumeReplay
                     Interlocked.Increment(ref Captures);
                     if (Interlocked.Exchange(ref BeforeCapture,null) is { } pause) await pause();
                 }
-                else Interlocked.Increment(ref Verifications);
+                else
+                {
+                    command.CommandText.Should().Contain("\"LoadoutRevision\"")
+                        .And.NotContain("\"MatchParticipantItems\"").And.NotContain("\"MatchParticipantRunes\"");
+                    Interlocked.Increment(ref Verifications);
+                }
             }
             return await base.ReaderExecutingAsync(command,eventData,result,ct);
         }

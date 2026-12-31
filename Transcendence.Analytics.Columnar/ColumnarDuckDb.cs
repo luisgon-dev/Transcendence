@@ -229,7 +229,13 @@ internal sealed class ColumnarDuckDb : IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 if (output.Count >= maxRows) throw new InvalidDataException("Columnar table returned too many rows.");
-                output.Add(project(reader));
+                try { output.Add(project(reader)); }
+                catch (IndexOutOfRangeException error)
+                {
+                    // DuckDB.NET 2 throws when a named column is absent. Treat this as a
+                    // malformed projection so the reader invalidates it and falls back to CSV.
+                    throw new InvalidDataException($"Incompatible Parquet columns in {table}.", error);
+                }
             }
             return output;
         });

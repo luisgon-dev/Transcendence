@@ -32,9 +32,10 @@ public sealed class QueueDiscoveryTests(PostgresIntegrationFixture fixture)
             });
         await db.SaveChangesAsync();
 
-        var result = await RecentQueueSample.FindLocalAsync(db, platform, 440, players[4].Puuid, now.AddDays(-7), default);
-        result.Should().Be(players[5].Puuid);
-        (await RecentQueueSample.FindLocalAsync(db, platform, 2400, players[4].Puuid, now.AddDays(-7), default)).Should().BeNull();
+        var result = await RecentQueueSample.FindLocalAsync(db, platform, 440, new HashSet<string> { players[4].Puuid }, now.AddDays(-7), default);
+        result.First().Should().Be(players[5].Puuid);
+        result.Should().BeEquivalentTo(players[2].Puuid, players[3].Puuid, players[5].Puuid);
+        (await RecentQueueSample.FindLocalAsync(db, platform, 2400, new HashSet<string> { players[4].Puuid }, now.AddDays(-7), default)).Should().BeEmpty();
         await tx.RollbackAsync();
     }
 
@@ -65,12 +66,12 @@ public sealed class QueueDiscoveryTests(PostgresIntegrationFixture fixture)
         games[^1].Participants.Add(Participation(games[^1]));
         db.Matches.AddRange(games);
         await db.SaveChangesAsync();
-        (await RecentQueueSample.FindParticipantAsync(db, "KR", patch, 450, default)).Should().BeNull();
+        (await RecentQueueSample.FindParticipantsAsync(db, "KR", patch, 450, default)).Should().BeEmpty();
 
         db.MatchParticipants.Add(Participation(games[0]));
         await db.SaveChangesAsync();
-        (await RecentQueueSample.FindParticipantAsync(db, "KR", patch, 450, default)).Should().Be(player.Puuid);
-        (await RecentQueueSample.FindParticipantAsync(db, "JP1", patch, 450, default)).Should().BeNull();
+        (await RecentQueueSample.FindParticipantsAsync(db, "KR", patch, 450, default)).Should().Equal(player.Puuid);
+        (await RecentQueueSample.FindParticipantsAsync(db, "JP1", patch, 450, default)).Should().BeEmpty();
         await tx.RollbackAsync();
     }
 }

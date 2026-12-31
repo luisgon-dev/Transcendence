@@ -65,6 +65,8 @@ public partial class SummonerRefreshJobTests
         await using var harness = await SummonerRefreshJobHarness.CreateAsync(stub: stub, gate: gate.Object,
             historyEnabled: reason != "disabled");
         await SeedSampleCandidate(harness);
+        // Even with another local account available, an admitted repair keeps both remaining calls.
+        if (reason == "gap") harness.SeedSummoner("spare", "tag", "spare");
         var player = harness.SeedSummoner("Ranked", "NA1", "target");
         player.LastActiveAtUtc = now.AddHours(-1);
         var requested = now.AddDays(reason == "old" ? -45 : -8);
@@ -111,6 +113,8 @@ public partial class SummonerRefreshJobTests
         locks.Setup(x => x.TryRenewOwnedAsync(key, owner, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(reason != "expired-owner");
         var ids = harness.RiotMatchIdsClient;
+        ids.Setup(x => x.GetMatchIdsByPuuidAsync(RegionalRoute.AMERICAS, "spare", 20, null, (Queue)450,
+            It.IsAny<long?>(), 0, null, It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<string>());
         ids.Setup(x => x.GetMatchIdsByPuuidAsync(RegionalRoute.AMERICAS, "target", 20, null, (Queue)450,
             It.IsAny<long?>(), 0, null, It.IsAny<CancellationToken>())).ReturnsAsync(
             reason == "second-deferred" ? null : reason == "second-used" ? ["NA1_aram"] : Array.Empty<string>());

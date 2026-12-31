@@ -406,29 +406,24 @@ public class SummonerRefreshJob(
                     if (await ShouldStopAsync()) return;
                     var platform = platformRoute.ToString();
                     var start = RecentQueueSample.WindowStart(startTimeEpochSeconds, DateTimeOffset.UtcNow);
-                    var tryParticipant = Random.Shared.Next(2) == 0;
-                    var participant = tryParticipant
-                        ? await RecentQueueSample.FindParticipantAsync(db, platform, currentPatch, queueId, ct)
-                        : null;
-                    var first = participant ?? summoner.Puuid;
-                    var result = await SampleAsync(first, participant == null ? "ladder" : "participant", RecentQueueSample.MaxMatches);
-                    // Only a successful empty or fully known page can donate an unused detail
-                    // request to a second listing. A deferral or failed lookup ends the sample.
-                    if (result.UnspentDetails && !await ShouldStopAsync())
+                    // One listing plus three details, two listings plus two details, or three
+                    // listings plus one detail. Stop at the first unknown, error or deferral.
+                    var remaining = RecentQueueSample.MaxMatches;
+                    await foreach (var (player, source) in RecentQueueSample.PlayersAsync(
+                        db, platform, currentPatch, queueId, summoner.Puuid,
+                        DateTimeOffset.FromUnixTimeSeconds(start).UtcDateTime, Random.Shared.Next(2) == 0, ct))
                     {
-                        var alternate = tryParticipant ? null
-                            : await RecentQueueSample.FindParticipantAsync(db, platform, currentPatch, queueId, ct);
-                        if (alternate != null && alternate != first)
-                            result = await SampleAsync(alternate, "participant", RecentQueueSample.MaxMatches - 1);
-                        else if (await RecentQueueSample.FindLocalAsync(db, platform, queueId, first,
-                                     DateTimeOffset.FromUnixTimeSeconds(start).UtcDateTime, ct) is { } local)
-                            result = await SampleAsync(local, "region", RecentQueueSample.MaxMatches - 1);
-
-                        // At most two listings and no details so far. Only a confirmed gap in a
-                        // recently requested history can use the remaining two Match-V5 calls.
-                        if (result.UnspentDetails && history != null && !await ShouldStopAsync())
-                            await history.TryRepairRecentAsync(platformRoute, ShouldStopAsync, ct);
+                        var result = await SampleAsync(player, source, remaining);
+                        remaining--;
+                        if (!result.UnspentDetails || remaining == 0 || await ShouldStopAsync()) return;
+                        // A confirmed user-history gap owns both remaining requests, even
+                        // if that repair cannot complete once admitted.
+                        if (remaining == 1 && history != null &&
+                            await history.TryRepairRecentAsync(platformRoute, ShouldStopAsync, ct)) return;
                     }
+                    // The region may not yet have a second distinct player.
+                    if (remaining == 2 && history != null && !await ShouldStopAsync())
+                        await history.TryRepairRecentAsync(platformRoute, ShouldStopAsync, ct);
 
                     async Task<WindowSyncResult> SampleAsync(string player, string source, int details)
                     {

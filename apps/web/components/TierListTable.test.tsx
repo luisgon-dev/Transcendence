@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { UITierListEntry } from "@/lib/tierlist";
 
+import { TierStoryBadge } from "./TierStoryBadge";
 import { TierPatchChanges } from "./TierPatchChanges";
 import { TierListTable } from "./TierListTable";
 
@@ -69,8 +70,7 @@ const defaultBoard = {
   champions,
   version: "16.14.1",
   rankTierValue: "EMERALD_PLUS",
-  activeRegion: "ALL",
-  minGames: 500
+  activeRegion: "ALL"
 };
 
 describe("TierPatchChanges", () => {
@@ -135,6 +135,10 @@ describe("TierListTable", () => {
       .toBe("/lol/champions/103?role=MIDDLE&queue=flex&rankTier=EMERALD_PLUS&region=NA1&patch=16.14");
     await user.selectOptions(panel.getByRole("combobox", { name: "Second champion" }), "17");
     expect(panel.getByText("Low sample")).toBeTruthy();
+    expect(panel.getByText(/Unrated/)).toBeTruthy();
+    expect(panel.getByText(/47W 43L/)).toBeTruthy();
+    expect(panel.queryByText(/#3/)).toBeNull();
+    expect(panel.queryByText("vs. lane")).toBeNull();
     expect(panel.getByRole("link", { name: "Open Teemo Top builds" })).toBeTruthy();
     await user.click(panel.getByRole("button", { name: "Copy link" }));
     expect(await navigator.clipboard.readText()).toBe(`${window.location.origin}/lol/tierlist?${shareScope}&compare=103%2C17`);
@@ -160,6 +164,26 @@ describe("TierListTable", () => {
     rerender(<TierListTable {...props} includeOffMeta entries={[{ ...entries[0], isOffMeta: true }]} />);
     expect(screen.getByText("Off-meta")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Hide off-meta (1)" })).toBeTruthy();
+  });
+
+  it("presents one-game observations without a rank, grade or strongest pick", () => {
+    render(<TierListTable {...defaultBoard} entries={[{ ...entries[2], games: 1, winRate: 1 }]}
+      includeLowSample lowSampleCount={0} activeQueue="aram" showRoles={false} rankTierValue={null} />);
+    const early = within(screen.getByRole("table", { name: "Unrated picks (1)" }));
+    expect(early.getByText("1W 0L")).toBeTruthy();
+    expect(early.getByRole("link", { name: "Teemo" }).getAttribute("href"))
+      .toBe("/lol/champions/17?queue=aram&rankTier=all");
+    expect(screen.queryByText(/Best WR|Tier B|100\.00%|Weighted WR/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Sort by|More/ })).toBeNull();
+  });
+
+  it("hides placeholder grades on champion pages and describes the correct baseline", () => {
+    const { rerender } = render(<TierStoryBadge tier="B" lowSample delta="+4%" />);
+    expect(screen.getByText("Unrated")).toBeTruthy();
+    expect(screen.queryByText("B")).toBeNull();
+    expect(screen.queryByText(/\+4%/)).toBeNull();
+    rerender(<TierStoryBadge tier="A" baseline="mode" delta="+4%" />);
+    expect(screen.getByText("vs mode avg +4%")).toBeTruthy();
   });
 
   it("filters by champion and renders a useful empty state", async () => {
@@ -191,6 +215,8 @@ describe("TierListTable", () => {
     expect(screen.getByRole("link", { name: "Hide low-sample (1)" }).getAttribute("href"))
       .toBe("/lol/tierlist");
 
+    expect(screen.getByRole("table", { name: "Unrated picks (1)" })).toBeTruthy();
+    expect(within(screen.getByText("Tier B").closest("section")!).queryByText("Teemo")).toBeNull();
     const winRateSort = screen.getAllByRole("button", { name: /^Sort by Win Rate/ })[0];
     await user.click(winRateSort);
     const activeSort = await screen.findByRole("button", {

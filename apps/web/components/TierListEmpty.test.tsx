@@ -26,6 +26,13 @@ describe("tier lists without publishable results", () => {
       .toBe("/lol/tierlist?queue=flex&patch=16.23&rankTier=all");
   });
 
+  it("opens early records in the requested queue without describing them as graded", () => {
+    render(<TierListEmpty queue="aram" scope="rankTier=all&queue=aram" lowSamples={5} offMeta={0} />);
+    expect(screen.getByRole("link", { name: "See 5 unrated picks" }).getAttribute("href"))
+      .toBe("/lol/tierlist?rankTier=all&queue=aram&includeLowSample=true");
+    expect(screen.queryByText(/B grade/)).toBeNull();
+  });
+
   it("avoids empty controls when a broad selection has no matches", () => {
     render(<TierListEmpty queue="arena" scope="rankTier=all&queue=arena" lowSamples={0} offMeta={0} />);
     expect(screen.getByText("No picks recorded for these filters")).toBeTruthy();

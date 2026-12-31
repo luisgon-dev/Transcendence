@@ -27,7 +27,7 @@ export function TierListEmpty({ queue, scope, lowSamples, offMeta }: {
       <p className="mt-2 max-w-prose text-sm text-muted">
         {hidden ? (
           <>
-            {lowSamples ? "Picks with too few games get a default B grade." : ""}
+            {lowSamples ? "There are too few games to grade these picks. You can still see their records." : ""}
             {lowSamples && offMeta ? " " : ""}
             {offMeta ? "Off-meta picks account for less than 0.3% of picks in this group." : ""}
           </>
@@ -36,7 +36,7 @@ export function TierListEmpty({ queue, scope, lowSamples, offMeta }: {
       <div className="mt-2 flex flex-wrap items-center gap-x-5 text-sm">
         {hidden ? (
           <Link className={action} href={`/lol/tierlist?${expand}`} prefetch={false} scroll={false}>
-            Show {hidden} hidden {hidden === 1 ? "pick" : "picks"}
+            {offMeta ? "Show" : "See"} {hidden} {offMeta ? "hidden" : "unrated"} {hidden === 1 ? "pick" : "picks"}
           </Link>
         ) : null}
         {params.has("role") || params.has("region") || params.get("rankTier") !== "all" ? (

@@ -409,9 +409,11 @@ async function ChampionHeroMeta({
         {heroTier ? (
           <TierStoryBadge
             tier={heroTier}
+            baseline={queueOption.hasRoles ? "role" : "mode"}
             story={
               heroGrade
                 ? formatEbStory({
+                    baseline: queueOption.hasRoles ? "role" : "mode",
                     winRate: heroGrade.winRate,
                     roleBaseline: heroGrade.roleBaseline,
                     strengthScore: heroGrade.strengthScore,

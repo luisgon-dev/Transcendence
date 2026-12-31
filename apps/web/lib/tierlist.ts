@@ -287,7 +287,7 @@ export function filterTierListEntries<T extends UITierListEntry>(
   const focusTier = options?.focusTier ?? "ALL";
 
   return entries.filter((entry) => {
-    if (focusTier !== "ALL" && entry.tier !== focusTier) return false;
+    if (focusTier !== "ALL" && (entry.isLowSample || entry.tier !== focusTier)) return false;
     if (!query) return true;
 
     const champion = champions[String(entry.championId)];
@@ -326,17 +326,19 @@ export function summarizeTierListEntries(entries: UITierListEntry[]): TierListSu
   let topWinRate = Number.NEGATIVE_INFINITY;
 
   for (const entry of entries) {
-    tierCounts[entry.tier] += 1;
+    if (!entry.isLowSample) {
+      tierCounts[entry.tier] += 1;
+      topWinRate = Math.max(topWinRate, entry.winRate);
+    }
     totalGames += entry.games;
     totalWinRate += entry.winRate * entry.games;
-    topWinRate = Math.max(topWinRate, entry.winRate);
   }
 
   return {
     visibleCount: entries.length,
     totalGames,
     averageWinRate: totalGames > 0 ? totalWinRate / totalGames : null,
-    topWinRate,
+    topWinRate: Number.isFinite(topWinRate) ? topWinRate : null,
     tierCounts
   };
 }

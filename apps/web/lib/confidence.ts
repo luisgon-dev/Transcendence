@@ -80,11 +80,13 @@ export function confidenceSampleLabel(
  * "Observed 58.0% over 120 games · role avg 50.4% · adjusted +2.9% vs role average".
  */
 export function formatEbStory(input: {
+  baseline?: "role" | "mode";
   winRate: number;
   roleBaseline: number;
   strengthScore: number;
   games: number;
 }): string {
+  const baseline = input.baseline ?? "role";
   const observed = toWinPercent(input.winRate) ?? 0;
   const delta = formatStrengthDelta(input.strengthScore);
   const head = `Observed ${observed.toFixed(1)}% over ${formatGames(input.games)} games`;
@@ -92,7 +94,7 @@ export function formatEbStory(input: {
   const roleAvg = toWinPercent(input.roleBaseline);
   if (roleAvg == null || !(roleAvg > 0)) {
     // No role baseline on the wire — only assert what we can defend.
-    return `${head} · adjusted ${delta} vs role average`;
+    return `${head} · adjusted ${delta} vs ${baseline} average`;
   }
 
   // Explain the win-rate adjustment before the separate role popularity calculation.
@@ -100,7 +102,7 @@ export function formatEbStory(input: {
     roleBaseline: input.roleBaseline,
     strengthScore: input.strengthScore
   });
-  return `${head} · role avg ${roleAvg.toFixed(1)}% · adjusted ${adjusted.toFixed(
+  return `${head} · ${baseline} avg ${roleAvg.toFixed(1)}% · adjusted ${adjusted.toFixed(
     1
-  )}% (${delta} vs role avg)`;
+  )}% (${delta} vs ${baseline} avg)`;
 }

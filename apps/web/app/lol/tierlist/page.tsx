@@ -99,6 +99,8 @@ export default async function TierListPage({
   const selectedPatch = normalizeAnalyticsPatch(resolvedSearchParams?.patch);
   const effectiveRankParam = analyticsRank(activeQueue, resolvedSearchParams.rankTier);
   const includeLowSample = resolvedSearchParams.includeLowSample === "true";
+  const previewEarlyPicks = activeQueue !== "solo" && resolvedSearchParams.includeLowSample == null &&
+    resolvedSearchParams.view !== "changes";
   const includeOffMeta = resolvedSearchParams.includeOffMeta === "true";
 
   const verbosity = getErrorVerbosity();
@@ -109,7 +111,7 @@ export default async function TierListPage({
     if (region !== GLOBAL_ANALYTICS_REGION) requestQuery.set("region", region);
     if (selectedPatch) requestQuery.set("patch", selectedPatch);
     if (activeQueue !== "solo") requestQuery.set("queue", activeQueue);
-    if (includeLowSample) requestQuery.set("includeLowSample", "true");
+    if (includeLowSample || previewEarlyPicks) requestQuery.set("includeLowSample", "true");
     if (includeOffMeta) requestQuery.set("includeOffMeta", "true");
 
     return fetchBackendJson<TierListBoardResponse>(
@@ -179,7 +181,13 @@ export default async function TierListPage({
   const tierlist = res.body!;
   const patchSelection = tierlist.patchSelection;
   const ready = !patchSelection || patchSelection.state === "Ready";
-  const entries = tierListBoardRows(tierlist.entries);
+  // An early queue can have only unrated observations. Show the records immediately in
+  // that case. Otherwise keep the API's graded order and both opt-in filters intact.
+  const onlyEarlyPicks = tierlist.lowSampleCount > 0 && tierlist.lowSampleCount === tierlist.totalEntryCount;
+  const showEarlyPicks = includeLowSample || (previewEarlyPicks && onlyEarlyPicks);
+  const entries = tierListBoardRows(showEarlyPicks
+    ? tierlist.entries
+    : tierlist.entries.filter(entry => !entry.isLowSample));
   const hasRows = ready && entries.length > 0;
   const { version, champions } = hasRows ? await fetchChampionMap() : { version: "", champions: {} };
 
@@ -189,10 +197,7 @@ export default async function TierListPage({
       : null;
 
   const sample = (tierlist as { sample?: unknown } | null)?.sample as AnalyticsSampleLike;
-  // The per-row "Stable" threshold for the confidence layer: the patch sample's
-  // recommended games floor. Undefined when no sample (confidence falls back to its default).
   const normalizedSample = normalizeAnalyticsSample(sample);
-  const minGames = normalizedSample?.minimumRecommendedSampleSize;
   const comparison = typeof resolvedSearchParams.compare === "string" && /^\d{1,5},\d{1,5}$/.test(resolvedSearchParams.compare)
     ? resolvedSearchParams.compare : undefined;
   const scope = new URLSearchParams({
@@ -201,7 +206,7 @@ export default async function TierListPage({
     ...(queueOption.hasRoles && roleParam && roleParam !== "ALL" ? { role: roleParam } : {}),
     ...(effectiveRegion !== GLOBAL_ANALYTICS_REGION ? { region: effectiveRegion } : {}),
     ...(activeQueue !== "solo" ? { queue: activeQueue } : {}),
-    ...(includeLowSample ? { includeLowSample: "true" } : {}),
+    ...(showEarlyPicks ? { includeLowSample: "true" } : {}),
     ...(includeOffMeta ? { includeOffMeta: "true" } : {})
   }).toString();
 
@@ -286,7 +291,7 @@ export default async function TierListPage({
         />
       ) : null}
 
-      {hasRows && tierScopeConfidence && tierScopeConfidence !== "RESOLVED" ? (
+      {entries.some(entry => !entry.isLowSample) && hasRows && tierScopeConfidence && tierScopeConfidence !== "RESOLVED" ? (
         <Card
           role="status"
           className="border-warning/40 bg-warning/10 px-4 py-3"
@@ -333,7 +338,7 @@ export default async function TierListPage({
           previousPatch={tierlist.previousPatch}
           comparison={comparison}
           entries={entries}
-          lowSampleCount={tierlist.lowSampleCount}
+          lowSampleCount={onlyEarlyPicks && activeQueue !== "solo" ? 0 : tierlist.lowSampleCount}
           includeLowSample={includeLowSample}
           lowSampleHref={toggleHref("includeLowSample")}
           offMetaCount={tierlist.offMetaCount}
@@ -346,7 +351,6 @@ export default async function TierListPage({
           activePatch={selectedPatch}
           activeQueue={activeQueue}
           showRoles={queueOption.hasRoles}
-          minGames={minGames}
         />
       ) : null}
     </div>

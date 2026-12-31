@@ -1,21 +1,25 @@
 namespace Transcendence.Service.Core.Services.Analytics.Models;
 
 /// <summary>
-/// A specific item + rune build with performance stats.
+/// An observed group of completed items and the same rune selections.
 /// </summary>
 public record ChampionBuildDto(
-    List<int> Items,              // Completed build-impact item IDs only
-    List<int> CoreItems,          // Items that appear in 70%+ of all games (not just this build)
-    List<int> SituationalItems,   // Items in this build that aren't core
+    List<int> Items,              // Completed items in the group key, sorted by ID
+    List<int> CoreItems,          // Group items also in GlobalCoreItems
+    List<int> SituationalItems,   // Remaining items when grouping on the exact inventory
     int PrimaryStyleId,           // Primary rune tree (e.g., Precision)
     int SubStyleId,               // Secondary rune tree (e.g., Domination)
     List<int> PrimaryRunes,       // 4 runes from primary tree
     List<int> SubRunes,           // 2 runes from sub tree
     List<int> StatShards,         // 3 stat shards
-    int Games,                    // Number of games with this exact build
+    int Games,                    // Games sharing the group key and runes
     double WinRate,               // Win rate for this build (0.0 to 1.0)
-    double PickRate = 0           // Share of all scoped games on this exact build (0.0 to 1.0)
-);
+    double PickRate = 0           // Share of eligible inventories (0.0 to 1.0)
+)
+{
+    internal const int MinimumSupportedGames = 30;
+    public bool IsLowSample => Games < MinimumSupportedGames;
+}
 
 /// <summary>
 /// A summoner spell pair (normalized so the lower id is first) with usage stats.
@@ -90,7 +94,8 @@ public record ChampionBuildsResponse(
     List<SituationalSlotDto>? SituationalSlots = null,
     string QueueFamily = "RANKED_SOLO_DUO",
     int? SampledGames = null,
-    int? OpeningGames = null
+    int? OpeningGames = null,
+    int? EligibleGames = null
 );
 
 public record ProPlayerContextDto(

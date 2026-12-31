@@ -458,7 +458,7 @@ public class ChampionAnalyticsComputeServiceTests
                 win: i < 6,
                 spell1: 4,
                 spell2: 12,
-                finalItems: [6672, 3031, 3072, 6694],
+                finalItems: i < 6 ? [6672, 3031, 3072, 6694] : [6672, 3031, 3072],
                 purchases: purchases,
                 firstThree: "QWE",
                 maxOrder: "Q>E>W");
@@ -470,7 +470,13 @@ public class ChampionAnalyticsComputeServiceTests
 
         var response = await service.ComputeBuildsAsync(championId, role, rankTier: null, region: null, patch: "15.2", CancellationToken.None);
 
-        response.Builds.Should().NotBeEmpty();
+        response.EligibleGames.Should().Be(10);
+        var group = response.Builds.Should().ContainSingle().Which;
+        group.Games.Should().Be(10);
+        group.Items.Should().Equal(3031, 3072, 6672);
+        group.CoreItems.Should().BeEquivalentTo(group.Items);
+        group.SituationalItems.Should().BeEmpty();
+        group.IsLowSample.Should().BeTrue();
 
         response.SummonerSpells.Should().NotBeNull();
         response.SummonerSpells!.Should().ContainSingle();

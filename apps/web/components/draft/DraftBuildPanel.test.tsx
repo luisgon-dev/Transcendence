@@ -53,7 +53,7 @@ describe("DraftBuildPanel", () => {
     await user.click(within(stage).getByRole("button", { name: "Lock" }));
     expect(await screen.findByRole("heading", { name: "Second item" })).toBeDefined();
     expect(screen.getByRole("heading", { name: "Composition-sensitive alternatives" })).toBeDefined();
-    expect(screen.getByRole("heading", { name: "Rank-scoped complete builds" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Item and rune groups" })).toBeDefined();
     const lastBuildQuery = new URL(String([...fetchMock.mock.calls].reverse().find(([url]) => String(url).includes("/draft/build/"))?.[0]), "https://example.invalid").searchParams;
     expect(lastBuildQuery.getAll("itemPath")).toEqual(["6655"]);
     expect(lastBuildQuery.getAll("enemyChampionIds")).toEqual(["238"]);

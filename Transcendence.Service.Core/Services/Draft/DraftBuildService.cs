@@ -36,7 +36,7 @@ public sealed class DraftBuildService(
         var notes = new List<string>
         {
             "Build Lab uses its own tracked population and gold-adjusted decision outcomes. Rank is not silently imposed on these decisions.",
-            "Rank-scoped complete builds use the published split shown in the response, including its sample and current-rank provenance.",
+            "Item and rune groups use the selected rank and region. The record covers the shared items and rune page.",
             "Item tags describe possible composition trade-offs; these are not enemy-composition-conditioned win rates."
         };
         if (effective == null)

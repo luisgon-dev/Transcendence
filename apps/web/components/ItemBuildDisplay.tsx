@@ -75,6 +75,7 @@ function ItemRow({
 
 export function ItemBuildDisplay({
   allItems,
+  label,
   coreItems,
   situationalItems,
   version,
@@ -84,6 +85,7 @@ export function ItemBuildDisplay({
   className
 }: {
   allItems: number[];
+  label?: string;
   coreItems: number[];
   situationalItems: number[];
   version: string;
@@ -97,7 +99,7 @@ export function ItemBuildDisplay({
       {coreItems.length > 0 ? (
         <ItemRow
           itemIds={coreItems}
-          label="Core Build"
+          label={label ?? "Core Build"}
           version={version}
           items={items}
           winRate={winRate}
@@ -106,7 +108,7 @@ export function ItemBuildDisplay({
       ) : allItems.length > 0 ? (
         <ItemRow
           itemIds={allItems}
-          label="Full Build"
+          label={label ?? "Full Build"}
           version={version}
           items={items}
           winRate={winRate}

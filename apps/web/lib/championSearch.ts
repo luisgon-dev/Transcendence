@@ -3,7 +3,7 @@ import { normalizeSearchText, searchMatchScore } from "@/lib/searchNormalization
 
 export type ChampionSearchItem = { championId: number; name: string; slug: string };
 
-type Action = "overview" | "build" | "matchups" | "synergies" | "pro" | "trends" | "lab";
+type Action = "overview" | "runes" | "build" | "matchups" | "synergies" | "pro" | "trends" | "lab";
 export type ChampionCommand = {
   champion: ChampionSearchItem;
   href: string;
@@ -21,7 +21,7 @@ const nicknames = new Map(Object.entries({
 }));
 
 const intentions = new Map<string, Action>([
-  ["build", "build"], ["builds", "build"], ["items", "build"], ["runes", "build"], ["rune", "build"],
+  ["build", "build"], ["builds", "build"], ["items", "build"], ["runes", "runes"], ["rune", "runes"],
   ["pro", "pro"], ["pro build", "pro"], ["pro builds", "pro"], ["probuilds", "pro"],
   ["counters", "matchups"], ["counter", "matchups"], ["matchups", "matchups"], ["matchup", "matchups"],
   ["duo", "synergies"], ["duos", "synergies"], ["synergies", "synergies"], ["partners", "synergies"],
@@ -64,7 +64,8 @@ function command(champion: ChampionSearchItem, action: Action, role?: string, op
   });
   switch (action) {
     case "overview": return result("Overview", overview);
-    case "build": return result("Builds & runes", `${overview}#builds`);
+    case "build": return result("Builds", `${overview}#builds`);
+    case "runes": return result("Runes", `${overview}#runes`);
     case "matchups": return result("Counters & matchups", `${overview}#matchups`);
     case "synergies": return result("Duo partners", `${overview}#synergies`);
     case "pro": return result("Pro builds", `/lol/pro-builds/${id}${query}`);

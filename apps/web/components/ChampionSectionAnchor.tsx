@@ -7,9 +7,10 @@ import { useEffect } from "react";
 export function ChampionSectionAnchor() {
   useEffect(() => {
     const target = window.location.hash.slice(1);
-    if (!["builds", "matchups", "synergies"].includes(target)) return;
+    if (!["builds", "matchups", "synergies", "setup", "runes"].includes(target)) return;
     const frame = requestAnimationFrame(() => {
-      const section = document.getElementById(target);
+      const section = document.getElementById(target) ??
+        (target === "runes" || target === "setup" ? document.getElementById("builds") : null);
       if (!section || window.location.hash !== `#${target}` || document.activeElement !== document.body) return;
       // An earlier native jump can leave a nonzero scroll position when a
       // recommendation inserts content above the target. Check the target itself.

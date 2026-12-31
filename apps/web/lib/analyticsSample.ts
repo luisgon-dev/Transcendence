@@ -1,6 +1,7 @@
 export type AnalyticsSampleLike =
   | {
       sampleStatus?: unknown;
+      status?: AnalyticsSampleStatus;
       sampleSize?: unknown;
       minimumRecommendedSampleSize?: unknown;
       patchAgeHours?: unknown;
@@ -86,7 +87,7 @@ export function normalizeAnalyticsSample(
   if (!sample) return null;
 
   return {
-    status: normalizeAnalyticsSampleStatus(sample.sampleStatus),
+    status: normalizeAnalyticsSampleStatus(sample.sampleStatus ?? sample.status),
     sampleSize: Math.max(0, Math.floor(asNumber(sample.sampleSize, 0))),
     minimumRecommendedSampleSize: Math.max(
       1,

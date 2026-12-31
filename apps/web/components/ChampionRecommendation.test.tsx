@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { ChampionRecommendation, type ChampionRecommendationSummary } from "./ChampionRecommendation";
@@ -58,6 +58,7 @@ function renderRecommendation(recommendation: ChampionRecommendationSummary, pag
       observedItems={[6672]}
       sampledGames={40}
       championId={103}
+      championName="Ahri"
       role="MIDDLE"
       patch="26.14"
       region="NA1"
@@ -82,17 +83,49 @@ describe("ChampionRecommendation", () => {
   it("shows each choice with its adjusted win rate, lift, pick rate and games", () => {
     renderRecommendation(summary());
 
-    // The core build is the item path, read in order; its numbers are the first item's.
     expect(screen.getByText("Core build")).toBeTruthy();
-    expect(screen.getByText("Kraken Slayer → Infinity Edge")).toBeTruthy();
-    expect(screen.getAllByText("51.7%")).toHaveLength(3);
-    expect(screen.getAllByText("+1.4 pp")).toHaveLength(3);
-    expect(screen.getAllByText("1,240 games")).toHaveLength(3);
+    expect(screen.getByText("Kraken Slayer")).toBeTruthy();
+    expect(screen.getByText("Infinity Edge")).toBeTruthy();
+    expect(screen.getAllByText("51.7%")).toHaveLength(4);
+    expect(screen.getAllByText("+1.4 pp")).toHaveLength(4);
+    expect(screen.getAllByText("1,240 games")).toHaveLength(4);
     expect(screen.getByText("Levels 1–3").parentElement?.textContent).toContain("Q › E › W");
     expect(screen.getByText("Max order").parentElement?.textContent).toContain("Q › W › E");
-    // A rune page is named for its keystone, not a list of every rune on it.
+    expect(screen.getByText("Triumph")).toBeTruthy();
     expect(screen.getByText("Press the Attack")).toBeTruthy();
     expect(screen.getByText("Flash + Heal")).toBeTruthy();
+  });
+
+  it("uses the evidence at each step and identifies a global fallback in copied text", async () => {
+    renderRecommendation(summary({ summary: {
+      ...summary().summary!,
+      starter: option({ actionIds: [1055, 2003], games: 731 }),
+      boots: option({ actionIds: [3006], games: 296 }),
+      items: [option(), option({ actionIds: [3031], games: 164, isGlobalFallback: true, isLowSample: true })]
+    } }), "GOLD");
+
+    const second = screen.getByText("Infinity Edge").parentElement!.parentElement!;
+    expect(within(second).getByText("164 games · Global · Low sample")).toBeTruthy();
+    expect(screen.getByText("731 games")).toBeTruthy();
+    expect(screen.getByText("296 games")).toBeTruthy();
+    expect(screen.getByText("Item 2 · 13:30 avg")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy setup" }));
+    const fallback = await screen.findByRole("textbox", { name: "Select and copy your setup" });
+    expect((fallback as HTMLTextAreaElement).value).toContain("Item 2 · Infinity Edge · Global fallback");
+    expect((fallback as HTMLTextAreaElement).value).toContain("Skills · Gold · Q → E → W");
+  });
+
+  it("keeps every rune and repeated shard in order even with no supported core path", () => {
+    renderRecommendation(summary({ summary: {
+      items: [],
+      runePage: option({ actionIds: [8005, 9111, 9103, 8017, 8321, 8347, 5008, 5008, 5011] })
+    } }));
+    expect(screen.getByText("Primary")).toBeTruthy();
+    expect(screen.getByText("Secondary")).toBeTruthy();
+    expect(screen.getByText("Shards")).toBeTruthy();
+    expect(screen.getAllByText("Rune 5008")).toHaveLength(2);
+    expect(screen.getByText("Rune 5011")).toBeTruthy();
+    expect(screen.queryByText("Observed setup")).toBeNull();
   });
 
   it("names every pooled patch rather than implying the newest alone", () => {
@@ -105,7 +138,7 @@ describe("ChampionRecommendation", () => {
     renderRecommendation(summary(), "GOLD");
 
     expect(screen.getByText("All tracked ranks")).toBeTruthy();
-    expect(screen.getByText(/The Gold filter applies to the champion stats and skills/)).toBeTruthy();
+    expect(screen.getByText(/The Gold filter applies to the champion stats and observed skills/)).toBeTruthy();
   });
 
   it("says nothing about rank when the page is not filtered", () => {

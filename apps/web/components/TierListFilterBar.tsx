@@ -21,14 +21,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 const DEFAULT_ROLES = ["ALL", ...LANE_ROLES] as const;
 const DEFAULT_RANKS = RANK_TIER_FILTERS;
 
-/**
- * Tier-list-specific filter layout. Rank / Region / Patch sit in a quiet
- * controls row; the Lane selector is a prominent icon-tab bar pinned to the
- * bottom so it reads directly onto the champion table beneath it (u.gg-style).
- * Reuses the shared analytics filter children + FilterBar's query-param
- * cross-wiring; the shared FilterBar (champion/matchup detail pages) is left
- * untouched.
- */
+/** Shared scope controls for tier lists and individual champion stats. */
 export function TierListFilterBar({
   roles = DEFAULT_ROLES,
   activeRole = "ALL",

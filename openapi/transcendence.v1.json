@@ -9171,6 +9171,10 @@
           },
           "isLowSample": {
             "type": "boolean"
+          },
+          "isGlobalFallback": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false

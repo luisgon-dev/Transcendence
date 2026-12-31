@@ -47,6 +47,9 @@ describe("analyticsSample", () => {
     );
 
     expect(picked?.status).toBe("no_data");
+    // A banner can receive an already-normalized aggregate.
+    expect(normalizeAnalyticsSample(picked)?.status).toBe("no_data");
+    expect(normalizeAnalyticsSample(normalizeAnalyticsSample({ sampleStatus: 1 }))?.status).toBe("low_sample");
   });
 
   it("computes confidence coverage and shortfall", () => {

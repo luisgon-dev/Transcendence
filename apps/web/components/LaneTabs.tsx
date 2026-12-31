@@ -39,7 +39,11 @@ export function LaneTabs({
   }
 
   return (
-    <nav aria-label="Lane" className={cn("grid grid-cols-[.8fr_.9fr_1.18fr_.9fr_.9fr_1.32fr] sm:flex sm:flex-wrap sm:gap-1", className)}>
+    <nav aria-label="Lane" className={cn(
+      "grid sm:flex sm:flex-wrap sm:gap-1",
+      roles.length === 5 ? "grid-cols-[.9fr_1.18fr_.9fr_.9fr_1.32fr]" : "grid-cols-[.8fr_.9fr_1.18fr_.9fr_.9fr_1.32fr]",
+      className
+    )}>
       {roles.map((role) => {
         const active = role.toUpperCase() === activeRole.toUpperCase();
         return (

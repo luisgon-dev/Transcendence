@@ -20,7 +20,7 @@ it("uses the same aliases in catalog filters without matching punctuation alone"
 describe("championCommands", () => {
   it.each([
     ["TF mid pro builds", "/lol/pro-builds/4?role=MIDDLE"],
-    ["j4 jg runes", "/lol/champions/59?role=JUNGLE#builds"],
+    ["j4 jg runes", "/lol/champions/59?role=JUNGLE#runes"],
     ["  jinx   adc  counters ", "/lol/champions/222?role=BOTTOM#matchups"],
     ["K6 trends", "/lol/research?championId=121"],
     ["KHA ZIX", "/lol/champions/121"],

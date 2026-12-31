@@ -66,6 +66,7 @@ export type BuildLabOption = {
   confidenceHigh: number;
   averageTimingMinutes?: number | null;
   isLowSample: boolean;
+  isGlobalFallback?: boolean | null;
 };
 
 export type BuildLabStage = {

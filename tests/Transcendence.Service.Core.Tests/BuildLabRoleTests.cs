@@ -90,7 +90,14 @@ public class BuildLabRoleTests
         var complete = await service.GetAsync(query);
         complete.Stages.Should().BeEquivalentTo(decision.Stages, assertions => assertions.WithStrictOrdering());
         complete.Summary!.Items.Should().ContainSingle().Which.ActionKey.Should().Be("6655");
+        complete.Summary.Items[0].IsGlobalFallback.Should().BeTrue();
         counter.OptionReads.Should().BeGreaterThan(1);
+
+        var global = await service.GetAsync(query with { OpponentChampionId = null });
+        global.Summary!.Items.Should().ContainSingle().Which.IsGlobalFallback.Should().BeFalse();
+        var regional = await service.GetAsync(query with { OpponentChampionId = null, Region = "NA1" });
+        regional.Summary!.Items.Should().ContainSingle().Which.IsGlobalFallback.Should().BeTrue();
+        decision.Stages[0].Options[0].IsGlobalFallback.Should().BeNull();
     }
 
     private sealed class OptionReadCounter : DbCommandInterceptor

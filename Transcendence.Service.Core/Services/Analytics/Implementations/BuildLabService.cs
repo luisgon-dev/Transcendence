@@ -541,10 +541,12 @@ public sealed class BuildLabService(
 
     private static BuildLabOptionDto? Best(BuildLabResponse response, BuildLabFamily family, int stage)
     {
-        var options = response.Stages
-            .FirstOrDefault(candidate => candidate.Family == FamilyName(family) && candidate.Stage == stage)?
-            .Options;
-        return options == null ? null : BuildLabEstimator.Recommend(options);
+        var decision = response.Stages
+            .FirstOrDefault(candidate => candidate.Family == FamilyName(family) && candidate.Stage == stage);
+        if (decision == null || BuildLabEstimator.Recommend(decision.Options) is not { } choice)
+            return null;
+
+        return choice with { IsGlobalFallback = decision.IsFallback };
     }
 
     private static BuildLabQuery Normalize(BuildLabQuery query)

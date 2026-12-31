@@ -162,7 +162,7 @@ public sealed class DraftEvidenceReader(
             if (published is not { TotalGames: > 0 }) continue;
             var allyScope = PublishedScope(patch, rank, "ALL") with { Source = "PUBLISHED_ALLY_ANCHORED_PAIRS" };
             var allyBaseline = DraftStatistics.Rate(published.TotalGames, published.TotalWins, allyScope);
-            foreach (var partner in published.BestPartners.Where(x => x.Games > 0))
+            foreach (var partner in published.BestPartners.Concat(published.OtherPartners ?? []).Where(x => x.Games > 0))
             {
                 var key = (partner.PartnerChampionId, partner.PartnerRole, ally.ChampionId, ally.Role!);
                 if (result.TryGetValue(key, out var current) && (!current.Pair.Observed.IsLowSample || current.Pair.Observed.Games >= partner.Games))

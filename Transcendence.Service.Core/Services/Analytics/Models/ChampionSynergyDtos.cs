@@ -20,4 +20,7 @@ public record ChampionSynergiesResponse(
     int TotalGames,
     int TotalWins,
     double BaselineWinRate,
-    IReadOnlyList<ChampionSynergyEntryDto> BestPartners);
+    IReadOnlyList<ChampionSynergyEntryDto> BestPartners,
+    IReadOnlyList<ChampionSynergyEntryDto>? OtherPartners = null,
+    int? MinimumPairGames = null,
+    DateTime? ComputedAtUtc = null);

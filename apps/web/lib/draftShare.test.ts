@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { safeReturnPath } from "@/lib/authReturn";
 import { blankDraft } from "@/lib/draftPlanner";
-import { draftCode, draftHref, matchupDraftHref, parseDraftCode } from "@/lib/draftShare";
+import { draftCode, draftHref, matchupDraftHref, parseDraftCode, partnerDraftHref } from "@/lib/draftShare";
 
 const board = {
   ...blankDraft(), rankTier: "MASTER_PLUS", region: "EUW1", patch: "16.24",
@@ -10,6 +10,14 @@ const board = {
 };
 
 describe("draft links", () => {
+  it("puts both picks on the same team and keeps the published scope", () => {
+    const scope = { championId: 222, role: "BOTTOM", rankTier: "EMERALD_PLUS", region: "KR", patch: "16.24" };
+    expect(partnerDraftHref(scope, 40, "UTILITY")).toBe("/lol/draft?draft=1-BOTTOM-EMERALD_PLUS-KR-16.24-222.BOTTOM_40.UTILITY--");
+    expect(partnerDraftHref(scope, 222, "UTILITY")).toBeNull();
+    expect(partnerDraftHref(scope, 40, "BOTTOM")).toBeNull();
+    expect(partnerDraftHref(scope, 40, "Invalid")).toBeNull();
+  });
+
   it("round trips public selections through sign-in without sharing the private pool", () => {
     const privateBoard = { ...board, championPool: [15, 222], localChampionId: 222, name: "personal" };
     const url = draftHref(privateBoard);

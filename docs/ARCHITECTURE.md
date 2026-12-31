@@ -724,6 +724,9 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   before computing baselines, writes only expired or missing snapshots and records progress after
   publication. Without compact coverage, each raw fallback reads just one default lane under
   the backfill pressure gate.
+  The ten highest-confidence partners stay in the existing list. Newly computed responses also
+  carry other qualifying pairs, so profiles and Draft Lab can use the full published result
+  without another match scan. Older payloads remain readable with the original snapshot time.
 - Direct matchup reads and newly captured facts require one eligible player on each side
   in the same lane. Both need a valid champion, a consistent outcome and distinct player
   and champion IDs. Remakes, early surrenders and ambiguous lanes do not contribute.

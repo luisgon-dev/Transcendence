@@ -10556,6 +10556,23 @@
             "items": {
               "$ref": "#/components/schemas/ChampionSynergyEntryDto"
             }
+          },
+          "otherPartners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChampionSynergyEntryDto"
+            },
+            "nullable": true
+          },
+          "minimumPairGames": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "computedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           }
         },
         "additionalProperties": false

@@ -89,6 +89,9 @@ Transcendence is a backend + web monorepo:
     champion detail pass the active role, patch and region. Build Lab uses the requested role when
     present and otherwise resolves the most-played role from materialized Ranked Solo/Duo role counts.
     It reads its configuration from the URL, so switching champions starts a new champion context.
+    The client reuses the server result until a request parameter changes or the user retries.
+    Loading and failed filters hide the previous choices and estimates. A successful empty cohort
+    gets its own explanation. The opponent and region selectors represent separate populations.
   - `/lol/live` is the first-class live-game scout. It accepts a Riot ID, renders both teams with
     rank/form/streak/champion-pool and loadout context, and re-checks active games every minute.
     It is accessible through global search and profile sidebars reuse a compact version of the same card.
@@ -111,6 +114,7 @@ Transcendence is a backend + web monorepo:
   - The champion detail page (`/lol/champions/[championId]`) streams: the champion identity shell (icon/name/title, from cached Data Dragon static data) renders immediately, while the profile-dependent regions (tier badge + stats + filters, and the win-rate/builds/matchups sections) stream behind `<Suspense>` so a cold backend profile (3–6s) no longer blocks first paint. A single `cache()`-wrapped loader is shared by the two streamed regions so the profile is fetched once.
   - Its splash backdrop uses responsive `next/image` optimization at quality 55 instead of a full-resolution CSS background. It loads eagerly because browser verification identifies that visual as the page's LCP; the small identity icon remains prioritized as well.
   - Data Dragon static fetchers (`lib/staticData.ts` — champion/item/rune maps, version lookup — and `lib/lolAnalyticsPatches.ts`) are wrapped in React `cache()` so the version lookup + heavy JSON transform run once per render and dedupe across the page and sibling components (they previously re-ran per fetcher and per page).
+  - Champion ability guides stream independently of profile statistics. The server reads one champion detail file for the explicit patch (latest Data Dragon revision for that patch), or the current catalog when unfiltered. The guide labels that version and shows base-kit descriptions as plain text. A missing revision, identity mismatch or failed read omits the guide without changing the selected analytics scope.
   - The unified LoL profile hero backdrop uses the most-played champion's splash; a stable per-summoner skin is only used once its splash art loads (some skin `num`s lack art and would blank the backdrop), otherwise the base `_0` splash.
 
 ### `packages/api-client`
@@ -1252,6 +1256,8 @@ maps, and expose a retry with a twelve-second client deadline and unmount abort.
 
 Scouting links share an encoded identity/region/queue vocabulary across profiles,
 multi-search and live views. Existing match-history filters survive refreshes.
+Lobby search prerenders an inert copy of its empty form until URL parameters resolve.
+Repeated query keys use their first value, and prefilled IDs require explicit submission.
 Lobby search batches up to five distinct visible identities per platform. Each
 player's form, lane shares and champion pool use one bounded Solo/Duo read over
 eligible compact history and new imports. Ties carry no main role. Missing
@@ -1392,5 +1398,9 @@ When both are due, the large build slot alternates between scopes awaiting their
 A successful timeline capture upserts one PostgreSQL work row per patch and match in the same transaction as the source. A revision supersedes prior outstanding work. Separate continuous consumers reserve capacity for new captures and historical matches. A keyset scan seeds the existing counted cohort before scanning the remaining eligible sources. The scan and its cursor commit together.
 
 The capture worker reads each claimed batch under repeatable read, derives participant decisions and stores one compressed contribution per match. ClickHouse receives batches keyed by patch, champion and match with a monotonically increasing revision. Readers select the latest version before aggregating. A zero-champion row carries coverage for eligible games with no decisions. A changed champion receives an empty replacement for its old contribution. PostgreSQL acknowledges a publication only if its captured revision still matches. A separate consumer invalidates affected champion and role summaries after a correction.
+
+A full Build Lab recommendation reads starters, first items, boots, runes, summoner spells and skill decisions at the same empty purchase prefix. The service groups these families in one read for the supported ranking and caches ranked stages by patch list, weights, champion, lane, opponent, region and source. It selects only the requested section when building each response. Items two and three each have their own prefix. Single-section draft queries remain narrow. Cached stages inherit patch, champion and role invalidation. Request context and coverage stay outside the shared entry.
+
+Build Lab reads each distinct serving patch sequentially to bound the memory used by ClickHouse `FINAL`. Patch remains part of every decision group. A failed partition discards the incomplete read. A promoted patch never silently falls back to older PostgreSQL totals during an outage. Unpromoted patches still use their own PostgreSQL counts and the surrounding champion and draft pages can render without the optional section.
 
 Build Lab and item purchase reads move together per patch after the worker verifies coverage of the previous processed-match ledger and compares published decisions with their PostgreSQL inputs. The old aggregates stay readable during adoption and recovery. The publisher checks its inventory against PostgreSQL in bounded pages. Champion build snapshots keep the two rank scopes atomic and can reuse verified input pages across successive publications.

@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import { cache, Suspense } from "react";
 import type { components } from "@transcendence/api-client";
 
+import { ChampionAbilities } from "@/components/ChampionAbilities";
 import { ChampionBookmark } from "@/components/ChampionBookmark";
 import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
 import { BackendErrorCard } from "@/components/BackendErrorCard";
@@ -34,6 +35,7 @@ import { analyticsFeatureFlags } from "@/lib/analyticsFeatureFlags";
 import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
 import { normalizeAnalyticsSample } from "@/lib/analyticsSample";
 import { buildLabChampionHref } from "@/lib/buildLab";
+import { fetchChampionKit } from "@/lib/championAbilities";
 import { championRoleSample } from "@/lib/championSample";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
 import { matchupTableRows } from "@/lib/championMatchups";
@@ -219,6 +221,13 @@ const loadChampionData = cache(async (championId: number, sp: ChampionSearchPara
   };
 });
 
+async function ChampionAbilityGuide({ championId, slug, patch }: {
+  championId: number; slug: string; patch: string | null;
+}) {
+  const kit = await fetchChampionKit(championId, slug, patch);
+  return kit ? <ChampionAbilities kit={kit} /> : null;
+}
+
 export default async function ChampionDetailPage({
   params,
   searchParams
@@ -261,7 +270,7 @@ export default async function ChampionDetailPage({
         </div>
 
         <div className="relative flex flex-col gap-3">
-          <div className="flex items-start gap-3 sm:items-center sm:gap-4">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 sm:grid-cols-[auto_minmax(0,1fr)_auto_auto] sm:items-center sm:gap-4">
             <Image
               src={championIconUrl(version, champSlug)}
               alt={champName}
@@ -276,7 +285,18 @@ export default async function ChampionDetailPage({
                 <p className="mt-0.5 text-xs uppercase tracking-wide text-muted">{champ.title}</p>
               ) : null}
             </div>
-            {champ && <ChampionBookmark id={championId} name={champName} />}
+            {champ && (
+              <>
+                <div className="col-start-3 row-start-1 sm:col-start-4">
+                  <ChampionBookmark id={championId} name={champName} />
+                </div>
+                <div className="col-span-3 row-start-2 sm:col-span-1 sm:col-start-3 sm:row-start-1">
+                  <Suspense fallback={<div aria-hidden="true" className="h-11 w-[244px] rounded-control bg-surface-2 sm:w-[252px]" />}>
+                    <ChampionAbilityGuide championId={championId} slug={champSlug} patch={normalizeAnalyticsPatch(resolvedSearchParams.patch)} />
+                  </Suspense>
+                </div>
+              </>
+            )}
           </div>
 
           <Suspense fallback={<ChampionHeroMetaSkeleton />}>

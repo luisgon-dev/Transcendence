@@ -55,6 +55,9 @@ describe("Build Lab URL state", () => {
   it("sends only the choices that condition a decision to the backend", () => {
     const query = buildLabRequestQuery(completeState);
 
+    expect(query.has("region")).toBe(false);
+    expect(query.get("opponentChampionId")).toBe("64");
+    expect(buildLabRequestQuery({ ...completeState, opponentChampionId: undefined }).get("region")).toBe("NA1");
     expect(query.getAll("itemPath")).toEqual(["6672", "3031"]);
     expect(query.getAll("runeSelections")).toEqual(["8005"]);
     for (const terminal of ["starter", "boots", "runePage", "spellPair", "keystone", "skillPriority", "skillStart"]) {

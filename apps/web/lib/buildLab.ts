@@ -300,6 +300,8 @@ export function buildLabQuery(state: BuildLabState) {
  */
 export function buildLabRequestQuery(state: BuildLabState) {
   const query = contextQuery(state);
+  // A matchup already spans every region. Never send a second, ignored filter.
+  if (state.opponentChampionId) query.delete("region");
   if (state.keystone) query.append("runeSelections", String(state.keystone));
   return query;
 }

@@ -758,9 +758,17 @@ decision family and `mode=supported|impact|common` the ranking. Repeated `itemPa
 completed legendaries in order (max 5) and a single `runeSelections` value locks a keystone, so the
 whole state is permalinkable. Invalid context answers `400` ProblemDetails.
 
+Opponent and region breakdowns are separate. With an opponent, matchup decisions use all regions.
+The web client omits the region in this case. `coverage.countedMatches` covers every champion and
+region across the included patches. Use `stages[].games` for each decision's weighted sample and
+`stages[].scope` and `stages[].isFallback` to identify the population.
+
 The numbers are plain win/game counts per build decision, maintained by the worker (see
-`docs/ARCHITECTURE.md` → *Build Lab*), so there is nothing to promote: the response grows as matches
-are counted.
+`docs/ARCHITECTURE.md` → *Build Lab*). The worker verifies a patch before switching to its published counts.
+If a published Build Lab partition cannot be read or verified, the standalone endpoint returns
+`503` ProblemDetails. A successful empty sample still returns `200` with `available=false`.
+In champion profiles and draft analysis only the embedded recommendation or decision section is
+unavailable. The requested population is preserved across retries.
 
 - `coverage` says what was counted: `includedPatches` with their `patchWeights`, `countedMatches`,
   `lastCountedAtUtc`, `includedRegions`, and `rankScope` (`ALL_TRACKED` — every tracked rank, not a

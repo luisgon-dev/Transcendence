@@ -68,29 +68,6 @@ export default async function ChampionBuildLabPage({
     `${getBackendBaseUrl()}/api/lol/analytics/build-lab/${championId}?${buildLabRequestQuery(state).toString()}`,
     { cache: "no-store" }
   );
-  const emptyResponse: BuildLabResponse = {
-    available: false,
-    context: {
-      championId,
-      role: state.role ?? null,
-      opponentChampionId: state.opponentChampionId,
-      requestedPatch: state.patch ?? null,
-      requestedRegion: state.region ?? "ALL",
-      section: state.section.toUpperCase(),
-      mode: state.mode.toUpperCase()
-    },
-    coverage: {
-      includedPatches: [],
-      patchWeights: [],
-      countedMatches: 0,
-      lastCountedAtUtc: null,
-      includedRegions: [],
-      rankScope: "ALL_TRACKED"
-    },
-    selectedPath: [],
-    stages: [],
-    unavailableReason: result.ok ? null : "Couldn't load Build Lab. Try again shortly."
-  };
   const champions = Object.entries(championStatic.champions)
     .map(([id, entry]) => ({
       championId: Number(id),
@@ -112,7 +89,7 @@ export default async function ChampionBuildLabPage({
       runes={runeStatic.runeById}
       spellVersion={spellStatic.version}
       spells={spellStatic.spells}
-      initialResponse={result.body ?? emptyResponse}
+      initialResponse={result.ok ? result.body : null}
     />
   );
 }

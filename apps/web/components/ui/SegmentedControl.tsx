@@ -16,10 +16,10 @@ const groupClass =
   "inline-flex items-center gap-0.5 rounded-control border border-border bg-surface-2/50 p-0.5";
 
 const itemBase =
-  "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[0.45rem] px-3 text-sm font-medium text-muted transition-colors duration-150 ease-[cubic-bezier(0.25,1,0.5,1)] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40";
+  "inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-1.5 rounded-[0.45rem] px-3 text-sm font-medium text-muted transition-colors duration-150 ease-[cubic-bezier(0.25,1,0.5,1)] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40";
 
 const itemActive =
-  "bg-surface text-fg shadow-soft data-[state=on]:bg-surface data-[state=on]:text-fg";
+  "data-[state=on]:bg-surface data-[state=on]:text-fg data-[state=on]:shadow-soft data-[state=on]:ring-1 data-[state=on]:ring-inset data-[state=on]:ring-border-strong";
 
 // Stateful segmented control (Radix ToggleGroup, single select) — replaces
 // hand-rolled pill/tab clusters with a keyboard-accessible roving tabindex.

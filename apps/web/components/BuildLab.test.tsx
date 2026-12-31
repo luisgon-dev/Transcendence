@@ -129,7 +129,7 @@ const baseResponse: BuildLabResponse = {
 function renderLab({
   state = {},
   response = {}
-}: { state?: Partial<BuildLabState>; response?: Partial<BuildLabResponse> } = {}) {
+}: { state?: Partial<BuildLabState>; response?: Partial<BuildLabResponse> | null } = {}) {
   const initialState: BuildLabState = {
     role: "MIDDLE",
     section: "items",
@@ -163,7 +163,7 @@ function renderLab({
       runes={runes}
       spellVersion="16.19.1"
       spells={spells}
-      initialResponse={initialResponse}
+      initialResponse={response === null ? null : initialResponse}
     />
   );
 }
@@ -199,12 +199,52 @@ describe("BuildLab", () => {
     renderLab({ state: { role: undefined }, response: { context: { ...baseResponse.context, role: "JUNGLE" } } });
 
     expect(screen.getByRole("combobox", { name: "Role" }).textContent).toContain("Jungle");
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
-    expect(new URL(requestedUrls()[0], location.origin).searchParams.has("role")).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
 
     window.history.replaceState(null, "", "/lol/builds/103?role=UTILITY");
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Role" }).textContent).toContain("Support"));
     expect(requestedUrls().at(-1)).toContain("role=UTILITY");
+  });
+
+  it("keeps a server outage distinct from an empty sample and retries the selected path once", async () => {
+    const user = userEvent.setup();
+    renderLab({ state: { itemPath: [6655] }, response: null });
+    expect(screen.getByText("Couldn’t load Build Lab")).toBeTruthy();
+    expect(screen.queryByText("Not enough games yet")).toBeNull();
+    expect(screen.queryByText(/No patches counted|0 games · all tracked/)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findAllByText(/6,900 weighted games/);
+    expect(requestedUrls()).toHaveLength(1);
+    expect(requestedUrls()[0]).toContain("itemPath=6655");
+    expect(screen.getByText(/128K games across all champions/)).toBeTruthy();
+  });
+
+  it("hides old recommendations and counts while new filters are pending or failed", async () => {
+    const user = userEvent.setup();
+    renderLab({ response: { summary: {
+      starter: null, items: [option({})], boots: null, runePage: null, spellPair: null, skillPriority: null
+    } } });
+    let finish!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    expect(screen.getByText("Follow this build")).toBeTruthy();
+    await user.click(screen.getByText("Runes"));
+    await screen.findByText("Updating Ahri runes…");
+    expect(screen.queryByText("Follow this build")).toBeNull();
+    expect(screen.queryByText(/6,900 weighted games/)).toBeNull();
+    finish(new Response("Gateway timeout", { status: 504 }));
+    await screen.findByText("Couldn’t load Build Lab");
+    expect(screen.queryByText("Follow this build")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/128K games/)).toBeNull();
+  });
+
+  it("uses all regions for an opponent even on old dual-filter links", () => {
+    renderLab({ state: { opponentChampionId: 238, region: "NA1" } });
+    expect(screen.getByRole("combobox", { name: "Region" }).textContent).toContain("All regions");
+    expect(screen.getByText(/Matchup results use all regions/)).toBeTruthy();
+    expect(screen.getByText("vs. Zed · All regions")).toBeTruthy();
   });
 
   it("shows the adjusted win rate, lift, interval, raw rate, pick rate and games per choice", async () => {
@@ -216,7 +256,7 @@ describe("BuildLab", () => {
       expect(cells.some((cell) => cell.includes(value)), value).toBe(true);
     }
     expect(screen.getByText(/Patches 16\.19, 16\.18/)).toBeTruthy();
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("flags a low-sample choice and does not colour its lift as a win", async () => {
@@ -230,13 +270,13 @@ describe("BuildLab", () => {
       within(tableRow).getAllByRole("cell").find((cell) => cell.textContent?.includes(lift))!;
     expect(liftCell(rare, "+4.4 pp").className).not.toContain("text-success");
     expect(liftCell(row("Luden's Companion"), "+1.2 pp").className).toContain("text-success");
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("locks a legendary into the path and reads the next item under it", async () => {
     const user = userEvent.setup();
     renderLab();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch).not.toHaveBeenCalled();
 
     await user.click(within(row("Luden's Companion")).getByRole("button", { name: "Lock" }));
 
@@ -247,14 +287,14 @@ describe("BuildLab", () => {
   it("records a starter pick in the build without refetching", async () => {
     const user = userEvent.setup();
     renderLab();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch).not.toHaveBeenCalled();
 
     await user.click(within(row("Doran's Ring")).getByRole("button", { name: "Pick" }));
 
     expect(window.location.search).toContain("starter=1056");
     expect(screen.getByText("Your build")).toBeTruthy();
     // A terminal pick conditions nothing, so the read the page already has stays valid.
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("undo removes only the last locked item", async () => {
@@ -281,7 +321,7 @@ describe("BuildLab", () => {
     expect(
       screen.getAllByText("Too few games for this matchup. Showing all opponents.").length
     ).toBeGreaterThan(0);
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("explains an empty answer and offers the broader context", async () => {
@@ -318,7 +358,7 @@ describe("BuildLab", () => {
     });
 
     expect(screen.getAllByText("Doran's Ring + 2× Health Potion").length).toBeGreaterThan(0);
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("tells same-keystone rune pages apart by what each swaps in", async () => {
@@ -343,7 +383,7 @@ describe("BuildLab", () => {
     expect(screen.getAllByText("Taste of Blood · Manaflow Band").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Swaps in Scorch").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Same runes, different order").length).toBeGreaterThan(0);
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
   it("shows the top eight choices of a long stage and expands to the rest on request", async () => {
     const user = userEvent.setup();
@@ -362,7 +402,7 @@ describe("BuildLab", () => {
 
     expect(screen.queryByText("Malignance")).toBeNull();
     expect(screen.getAllByText("Luden's Companion").length).toBeGreaterThan(0);
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("shows few-games choices when they are all a stage has", async () => {
@@ -382,7 +422,7 @@ describe("BuildLab", () => {
     expect(screen.getAllByText("Luden's Companion").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Malignance").length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: /Show \d+ more/ })).toBeNull();
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
   it("leads with the recommended build and follows it into the lab", async () => {
     const user = userEvent.setup();
@@ -425,6 +465,6 @@ describe("BuildLab", () => {
     });
 
     expect(screen.getAllByText("Q › E › W").length).toBeGreaterThan(0);
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

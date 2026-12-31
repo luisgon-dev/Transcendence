@@ -900,6 +900,20 @@ public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture
             .SumAsync(row => row.Games)).Should().Be(2);
     }
 
+    private sealed class CountDecisionReads : DbCommandInterceptor
+    {
+        internal int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"BuildLabOptionStats\"", StringComparison.Ordinal))
+                Count++;
+            return new(result);
+        }
+    }
+
     [Fact]
     public async Task Service_SummarizesTheRecommendedChoiceAtEveryDecision_FollowingTheItemPath()
     {
@@ -914,8 +928,37 @@ public sealed partial class BuildLabRealPostgresTests(PostgresIntegrationFixture
         }
         await RefreshAsync();
 
-        var response = await ServiceGetAsync(new BuildLabQuery(
-            Ahri, "MIDDLE", null, patch, null, "items", "supported", [], []));
+        var counter = new CountDecisionReads();
+        await using var readDb = NewDb(counter);
+        var services = new ServiceCollection();
+        services.AddHybridCache();
+        await using var provider = services.BuildServiceProvider();
+        var service = new BuildLabService(readDb, provider.GetRequiredService<HybridCache>(),
+            Options.Create(new BuildLabOptions { Enabled = true }));
+        var query = new BuildLabQuery(Ahri, "MIDDLE", null, patch, null, "items", "supported", [], []);
+        var response = await service.GetAsync(query);
+        // One shared opening and two conditioned item prefixes, including the empty third item.
+        counter.Count.Should().Be(3);
+        response.Stages.Select(stage => stage.Family).Should().BeEquivalentTo(["STARTER", "ITEM", "BOOTS"]);
+        foreach (var section in new[] { "RUNES", "SPELLS", "SKILLS" })
+        {
+            var other = await service.GetAsync(query with { Section = section });
+            other.Context.Section.Should().Be(section);
+            other.Stages.Should().OnlyContain(stage => section == "RUNES"
+                ? stage.Family == "RUNE" || stage.Family == "RUNE_PAGE"
+                : stage.Family == section);
+            other.Stages.Should().NotBeEmpty();
+            other.Summary.Should().BeEquivalentTo(response.Summary);
+        }
+        counter.Count.Should().Be(3);
+        var narrow = await service.GetDecisionSectionAsync(query with { Section = "SPELLS" });
+        narrow.Summary.Should().BeNull();
+        narrow.Stages.Single().Family.Should().Be("SPELLS");
+        counter.Count.Should().Be(4);
+        var scoped = await service.GetAsync(query with { Region = "KR" });
+        scoped.Context.RequestedRegion.Should().Be("KR");
+        scoped.Stages.Should().OnlyContain(stage => stage.IsFallback);
+        counter.Count.Should().BeGreaterThan(4);
         var summary = response.Summary!;
 
         summary.Starter!.ActionKey.Should().Be("1056");

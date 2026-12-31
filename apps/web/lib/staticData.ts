@@ -153,9 +153,12 @@ export type RuneStaticData = {
 // cache() dedupes the version lookup + heavy JSON parse/transform within a single
 // server render, so the page (and its sibling components) share one result instead of
 // each fetcher independently re-fetching versions.json and re-building the maps.
+export const fetchDataDragonVersions = cache(() =>
+  fetchStaticJson<DDragonVersions>(
+    "https://ddragon.leagueoflegends.com/api/versions.json", "Failed to fetch Data Dragon versions."));
+
 const fetchLatestVersion = cache(async () => {
-  const versions = await fetchStaticJson<DDragonVersions>(
-    "https://ddragon.leagueoflegends.com/api/versions.json", "Failed to fetch Data Dragon versions.");
+  const versions = await fetchDataDragonVersions();
   const version = Array.isArray(versions) ? versions[0] : null;
   if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid Data Dragon version.");
   return version;

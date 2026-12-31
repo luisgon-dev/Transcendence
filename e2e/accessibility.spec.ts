@@ -35,6 +35,21 @@ test("scouting links preserve region, identity and queue for keyboard navigation
   await expect(page.getByRole("combobox", { name: "Lobby region" })).toHaveText("EUW");
 });
 
+test("repeated lobby link parameters keep the first player and require explicit submission", async ({ page }) => {
+  const submissions: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/trn/app/lol/summoners/multi-search")) submissions.push(request.url());
+  });
+  await page.goto("/lol/multi-search?region=euw&region=na&riotId=Test%23EUW&riotId=Second%23NA1&queue=420&queue=440");
+  const lobby = page.getByRole("textbox", { name: "Lobby Riot IDs" });
+  await expect(lobby).toHaveValue("Test#EUW");
+  await expect(page.getByRole("combobox", { name: "Lobby region" })).toHaveText("EUW");
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(lobby).toHaveValue("");
+  await expect(lobby).toBeFocused();
+  expect(submissions).toEqual([]);
+});
+
 test("image failures offer a user retry and recover without reloading the page", async ({ page }) => {
   let fail = true;
   await page.route("**/_next/image?*", route => fail ? route.fulfill({ status: 503, body: "temporary outage" }) : route.continue());

@@ -13,14 +13,23 @@ public sealed partial class FullHistoryBackfillJob
 {
     // Called only with two spare reads from an already admitted maintenance sample.
     // Never restart a user operation, advance its cursor or feed these games to tier lists.
-    internal async Task TryRepairRecentAsync(PlatformRoute platformRoute, Func<Task<bool>> shouldStop,
+    internal async Task<bool> TryRepairRecentAsync(PlatformRoute platformRoute, Func<Task<bool>> shouldStop,
         CancellationToken ct)
     {
-        if (!options.Value.Enabled) return;
+        if (!options.Value.Enabled) return false;
         var now = DateTime.UtcNow;
         var platform = platformRoute.ToString();
         var gap = await FindRecentGapAsync(platform, now, ct);
-        if (gap == null || await shouldStop()) return;
+        if (gap == null) return false;
+        if (!await shouldStop())
+            await RepairGapAsync(gap, platformRoute, now, shouldStop, ct);
+        return true;
+    }
+
+    private async Task RepairGapAsync(RecentGap gap, PlatformRoute platformRoute, DateTime now,
+        Func<Task<bool>> shouldStop, CancellationToken ct)
+    {
+        var platform = platformRoute.ToString();
         var playerId = gap.SummonerId;
         var key = $"fullhistory-backfill:{playerId:N}";
         var owner = await refreshLockRepository.TryAcquireOwnedAsync(key, TimeSpan.FromMinutes(2), ct);

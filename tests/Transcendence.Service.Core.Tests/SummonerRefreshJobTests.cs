@@ -718,6 +718,48 @@ public partial class SummonerRefreshJobTests
         (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("empty", 3, 1)]
+    [InlineData("known", 3, 1)]
+    [InlineData("deferred", 2, 0)]
+    [InlineData("priority", 2, 0)]
+    [InlineData("failed", 2, 0)]
+    public async Task ThirdQueueListingUsesOnlyTheLastUnreservedPairOfCalls(string reason, int expectedListings, int expectedDetails)
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        await SeedSampleCandidate(harness);
+        for (var i = 0; i < 4; i++) harness.SeedSummoner($"candidate{i}", "tag", $"local{i}");
+        harness.Db.Matches.Add(BuildMatch("NA1_known", 450));
+        await harness.Db.SaveChangesAsync();
+        var players = new List<string>();
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(RegionalRoute.AMERICAS,
+                It.IsAny<string>(), 20, null, (Queue)450, It.IsAny<long?>(), 0, null, It.IsAny<CancellationToken>()))
+            .Callback(new InvocationAction(call => players.Add((string)call.Arguments[1]!)))
+            .ReturnsAsync(() =>
+            {
+                if (players.Count == 1) return [];
+                if (players.Count == 2)
+                {
+                    if (reason == "priority") harness.RefreshLockRepository.Setup(x => x.AnyActiveByPrefixAsync(
+                        RefreshLockKeys.ApiPriorityRefreshPrefix, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+                    if (reason == "deferred") return null;
+                    if (reason == "failed") throw new HttpRequestException("try later");
+                    return reason == "known" ? ["NA1_known"] : Array.Empty<string>();
+                }
+                return ["KR_transfer", "NA1_known", "NA1_new", "NA1_other"];
+            });
+        harness.MatchService.Setup(x => x.GetMatchDetailsLightweightAsync("NA1_new", RegionalRoute.AMERICAS,
+            PlatformRoute.NA1, It.IsAny<CancellationToken>())).ReturnsAsync(BuildMatch("NA1_new", 450));
+
+        await harness.Job.RefreshWithQueueSample("name", "tag", PlatformRoute.NA1, "lock:sample", 0, "14.2", 450);
+
+        players.Should().HaveCount(expectedListings).And.OnlyHaveUniqueItems();
+        players[0].Should().Be("puuid-sample");
+        harness.MatchService.Invocations.Should().HaveCount(expectedDetails);
+        (await harness.Db.Matches.AnyAsync(m => m.MatchId == "NA1_new")).Should().Be(expectedDetails == 1);
+        (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
+    }
+
     [Fact]
     public void SampleWindowNeverGoesBehindFourWeeksOrTheRequestedPatch()
     {
@@ -727,14 +769,45 @@ public partial class SummonerRefreshJobTests
         RecentQueueSample.WindowStart(start, now).Should().Be(start);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QueueDiscoveryRotatesDistinctPlayersAndRetainsTheLadderSample(bool modeFirst)
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        await SeedSampleCandidate(harness);
+        var match = BuildMatch("NA1_sample", 450);
+        match.PlatformRegion = "NA1";
+        match.EndOfGameResult = "GameComplete";
+        foreach (var name in new[] { "one", "two" })
+        {
+            var player = harness.SeedSummoner(name, "tag", name);
+            match.Participants.Add(new MatchParticipant
+            {
+                Id = Guid.NewGuid(), Match = match, Summoner = player, SummonerId = player.Id, Puuid = name,
+                ParticipantId = match.Participants.Count + 1, TeamId = 100, ChampionId = 103
+            });
+        }
+        harness.Db.Matches.Add(match);
+        await harness.Db.SaveChangesAsync();
+
+        var choices = await RecentQueueSample.PlayersAsync(harness.Db, "NA1", "14.2", 450,
+            "puuid-sample", DateTime.UtcNow.AddDays(-3), modeFirst, default).ToListAsync();
+
+        choices.Select(c => c.Player).Should().BeEquivalentTo("puuid-sample", "one", "two");
+        choices.Select(c => c.Source).Should().Equal(modeFirst ? ["participant", "participant", "region"] :
+            new[] { "ladder", "participant", "region" });
+    }
+
     [Fact]
     public async Task QueueDiscoverySeedsOnlyComeFromCompletedLocalGamesOnTheSamePatchAndQueue()
     {
         await using var harness = await SummonerRefreshJobHarness.CreateAsync();
-        foreach (var reason in new[] { "foreign", "wrong-mode", "old", "early", "abort", "failed", "eligible" })
+        foreach (var reason in new[] { "foreign", "wrong-mode", "old", "early", "abort", "short", "failed", "eligible" })
         {
             var player = harness.SeedSummoner(reason, "tag", $"puuid-{reason}");
             var game = BuildMatch($"NA1_{reason}", reason == "wrong-mode" ? 2400 : 450);
+            if (reason == "short") game.Duration = 299;
             game.EndOfGameResult = reason == "abort" ? "Abort" : "GameComplete";
             game.Status = reason == "failed" ? FetchStatus.TemporaryFailure : FetchStatus.Success;
             game.PlatformRegion = reason == "foreign" ? "EUW1" : "NA1";
@@ -747,10 +820,10 @@ public partial class SummonerRefreshJobTests
             harness.Db.Matches.Add(game);
         }
         await harness.Db.SaveChangesAsync();
-        var result = await RecentQueueSample.FindParticipantAsync(harness.Db, "NA1", "14.2", 450, default);
-        result.Should().Be("puuid-eligible");
-        (await RecentQueueSample.FindParticipantAsync(harness.Db, "NA1", "14.2", 440, default)).Should().BeNull();
-        (await RecentQueueSample.FindParticipantAsync(harness.Db, "NA1", "14.2", 2400, default)).Should().BeNull();
+        var result = await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 450, default);
+        result.Should().Equal("puuid-eligible");
+        (await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 440, default)).Should().BeEmpty();
+        (await RecentQueueSample.FindParticipantsAsync(harness.Db, "NA1", "14.2", 2400, default)).Should().BeEmpty();
     }
 
     [Theory]

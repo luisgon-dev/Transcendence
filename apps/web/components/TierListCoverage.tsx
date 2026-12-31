@@ -30,7 +30,7 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes }: {
   return (
     <details className="mx-1 text-xs leading-relaxed text-muted">
       <summary className="cursor-pointer py-1 hover:text-fg">
-        <span className="tabular-nums">{total.toLocaleString("en-US")} recorded picks</span>
+        <span className="tabular-nums">{total.toLocaleString("en-US")} recorded {total === 1 ? "pick" : "picks"}</span>
         {top && showMix ? (
           <span className="ml-2 font-medium text-fg">{share(top.picks, total)} {rankName(top.rankTier)}</span>
         ) : null}
@@ -65,11 +65,11 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes }: {
         ) : null}
         <div className="max-w-prose space-y-2 leading-relaxed">
           {showMix ? (
-            <p>These shares describe the picks we tracked. Ranks with more picks have more influence on the results. Select a rank to see its tier list.</p>
+            <p>These shares describe the picks we tracked. Ranks with more picks have more influence on the results. {ranks.some(row => row.rankTier !== "UNRANKED") ? "Select a rank to see its tier list." : ""}</p>
           ) : null}
           <p>Each pick counts one player’s game on a champion. The total includes hidden picks.
             {primaryLanes ? " The all-lanes view counts only each champion’s most played lane." : ""}
-            {" "}Ranks use the latest observation for each player. The displayed win rate is weighted by games.
+            {" "}Ranks use the latest observation for each player. The summary win rate weights the visible picks by games played.
           </p>
         </div>
       </div>

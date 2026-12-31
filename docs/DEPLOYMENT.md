@@ -88,7 +88,11 @@ required.
    the staging secrets, Redis address, feature flags or PostgreSQL tuning.
 4. Capture a private rollback configuration, actual running image IDs, ports,
    mounts, environment and networks. Retention tags keep previous images local.
-5. Prepare log/cache mount ownership and run the migration-only worker once.
+5. For ClickHouse, reuse the digest-pinned image on the Docker host after isolated
+   staging. Compose pulls it only when missing. The deployer checks the running
+   container's image ID against that exact reference and requires healthy status
+   before applying research SQL. A mismatch stops promotion before migration.
+   Prepare log/cache mount ownership and run the migration-only worker once.
    Normal API/worker containers have automatic migration disabled.
 6. Replace worker → API → web, health-check each, verify their actual image IDs,
    then probe the public site and expected web revision through the real proxy.

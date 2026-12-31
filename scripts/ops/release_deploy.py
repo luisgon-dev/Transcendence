@@ -340,6 +340,12 @@ SELECT false;
             if self.inspect(component)["Image"] != expected:
                 raise RuntimeError(f"{component} is running an unexpected image")
 
+    def attest_research_store(self, image):
+        expected = self.run(["docker", "image", "inspect", image, "--format", "{{.Id}}"]).strip()
+        actual = self.inspect("clickhouse")
+        if not expected or actual["Image"] != expected or actual["State"].get("Health", {}).get("Status") != "healthy":
+            raise RuntimeError("ClickHouse image or readiness differs from the release")
+
     def diagnostics(self):
         command_log = self.attempt / "last-command.log"
         original_failure = command_log.read_bytes() if command_log.exists() else None
@@ -493,10 +499,7 @@ SELECT false;
             retained = json.loads(Path(current["config"]).read_text())
             store = retained["services"].get("clickhouse")
             if store:
-                actual = self.inspect("clickhouse")
-                expected = self.run(["docker", "image", "inspect", store["image"], "--format", "{{.Id}}"]).strip()
-                if actual["Image"] != expected or actual["State"].get("Health", {}).get("Status") != "healthy":
-                    raise RuntimeError("ClickHouse image or readiness differs from the accepted release")
+                self.attest_research_store(store["image"])
             http_probe(base_url, self.manifest["revision"], profile, current.get("candidate"), api_url)
             self.status("healthy")
             return
@@ -531,10 +534,13 @@ SELECT false;
         store_changed = False
         try:
             if "clickhouse" in config["services"]:
-                self.compose("pull", "clickhouse", timeout=600)
+                # Isolated staging normally populated this digest on the same daemon.
+                # Avoid a second registry request on every application-only rollout.
+                self.compose("pull", "--policy", "missing", "clickhouse", timeout=600)
                 store_changed = True
                 self.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "clickhouse")
                 self.wait(["clickhouse"])
+                self.attest_research_store(config["services"]["clickhouse"]["image"])
                 self.compose("exec", "-T", "clickhouse", "clickhouse-client", "--multiquery",
                              input=(self.bundle / "config/deploy/research-store.sql").read_text())
             self.compose("run", "--rm", "--no-deps", "--pull", "never", "operational-logs-init")

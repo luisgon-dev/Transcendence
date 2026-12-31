@@ -47,7 +47,12 @@ public sealed partial class BuildLabRealPostgresTests
             await using var db = NewDb();
             var token = CancellationToken.None;
             var store = Client("research_publisher");
-            var reader = new BuildLabFactReader(db, Client("research_reader"), Options.Create(new BuildLabOptions { ServeMatchFacts = true }));
+            var cellServices = new ServiceCollection();
+            cellServices.AddHybridCache();
+            await using var cellProvider = cellServices.BuildServiceProvider();
+            var cellCache = cellProvider.GetRequiredService<HybridCache>();
+            var reader = new BuildLabFactReader(db, Client("research_reader"),
+                Options.Create(new BuildLabOptions { ServeMatchFacts = true }), cache: cellCache);
             using var telemetry = new BuildLabTelemetry();
             var pipeline = new BuildLabFactPipeline(db, store, telemetry: telemetry);
             var matches = await ImportProductionDecisionsAsync(root, patch, db);
@@ -70,7 +75,9 @@ public sealed partial class BuildLabRealPostgresTests
             output.WriteLine($"Eligible matches {matches.Count}. Capture and publication {factSeconds:F3}s, {factWal} PostgreSQL WAL bytes. Legacy counting {legacySeconds:F3}s, {legacyWal} PostgreSQL WAL bytes.");
             await pipeline.DiscoverAsync(patch, token, baseline: true);
             (await pipeline.PromoteAsync(patch, token)).Should().BeTrue();
-            (await reader.ServingAsync([patch], token)).Should().ContainSingle().Which.Should().Be(patch);
+            var published = (await reader.PublicationsAsync([patch], token)).Should().ContainSingle().Which;
+            published.Patch.Should().Be(patch);
+            published.PublishedAtUtc.Should().NotBeNull();
             var reference = await BuildLabStorageReader.Cells(db).Where(r => r.Patch == patch).ToListAsync();
             reference.Should().NotBeEmpty();
             foreach (var scope in reference.GroupBy(r => (r.ChampionId, r.Role)))
@@ -78,7 +85,7 @@ public sealed partial class BuildLabRealPostgresTests
                 var all = scope.Where(r => r.OpponentChampionId == 0 && r.Region == "ALL").ToList();
                 foreach (var subset in scope.GroupBy(r => (r.OpponentChampionId, r.Region)))
                 {
-                    var rows = await reader.CellsAsync([patch], scope.Key.ChampionId, scope.Key.Role, subset.Key.OpponentChampionId,
+                    var rows = await reader.CellsAsync([published], scope.Key.ChampionId, scope.Key.Role, subset.Key.OpponentChampionId,
                         subset.Key.Region, all.Select(r => r.PrefixHash).Distinct().ToArray(), Enum.GetValues<BuildLabFamily>(), token);
                     var expected = all.Concat(subset).Distinct().ToList();
                     rows.Should().BeEquivalentTo(expected, o => o.Excluding(x => x.ChampionId).Excluding(x => x.Role));
@@ -115,9 +122,24 @@ public sealed partial class BuildLabRealPostgresTests
                     1, "900092", 0, true, 500, true) }
             });
             await store.ExecuteAsync("INSERT INTO research.match_decisions_v1 FORMAT JSONEachRow", token, data: extra);
-            var pooled = await reader.CellsAsync([patch, earlier, patch], 77777, "BOTTOM", 0, "ALL", [0], [BuildLabFamily.Item], token);
+            var prior = published with { Patch = earlier };
+            var pooled = await reader.CellsAsync([published, prior, published], 77777, "BOTTOM", 0, "ALL", [0], [BuildLabFamily.Item], token, patch);
             pooled.Where(cell => cell.Patch == patch).Sum(cell => cell.Games).Should().Be(330);
             pooled.Single(cell => cell.Patch == earlier).ActionKey.Should().Be("900092");
+            // Change the backing rows before exposing the new revision. The historical global
+            // recommendation is pinned to its first successful publication until it advances.
+            var correction = extra.Replace("900092", "900093").Replace("\"Revision\":1", "\"Revision\":2");
+            await store.ExecuteAsync("INSERT INTO research.match_decisions_v1 FORMAT JSONEachRow", token, data: correction);
+            async Task<string[]> Keys(BuildLabFactReader.Publication part, string? head, string region = "ALL") =>
+                (await reader.CellsAsync([part], 77777, "BOTTOM", 0, region, [0], [BuildLabFamily.Item], token, head))
+                    .Select(row => row.ActionKey).Distinct().ToArray();
+            (await Keys(prior, patch)).Should().Equal("900092");
+            (await Keys(prior, earlier)).Should().Equal("900093");
+            (await Keys(prior, null)).Should().Equal("900093");
+            (await Keys(prior, patch, "NA1")).Should().Equal("900093");
+            (await Keys(prior with { PublishedAtUtc = prior.PublishedAtUtc!.Value.AddSeconds(1) }, patch)).Should().Equal("900093");
+            await cellCache.RemoveByTagAsync($"build-lab:{earlier}:77777:BOTTOM", token);
+            (await Keys(prior, patch)).Should().Equal("900093");
             await projected.ExecuteUpdateAsync(u => u.SetProperty(s => s.Feature, ItemPurchaseSnapshots.LegacyFeature));
             (await projection.RefreshAsync(patch, token)).Should().BePositive();
             var timing = JsonSerializer.Deserialize<Dictionary<string, ItemPurchaseTimingDto>>(

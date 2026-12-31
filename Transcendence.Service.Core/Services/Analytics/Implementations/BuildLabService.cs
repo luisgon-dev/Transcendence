@@ -226,7 +226,7 @@ public sealed class BuildLabService(
             step = await GetAsync(
                 context with { Section = "ITEMS", ItemPath = path.Select(item => item.ActionIds[0]).ToArray() },
                 coverage,
-                ct);
+                ct, recommendationStep: true);
         }
 
         var runes = await GetAsync(context with { Section = "RUNES" }, coverage, ct);
@@ -245,7 +245,8 @@ public sealed class BuildLabService(
         BuildLabQuery query,
         BuildLabCoverageDto coverage,
         CancellationToken ct,
-        bool includeSummary = true)
+        bool includeSummary = true,
+        bool recommendationStep = false)
     {
         if (coverage.IncludedPatches.Count == 0)
             return Empty(query, coverage, "No games have been counted yet.");
@@ -264,7 +265,7 @@ public sealed class BuildLabService(
             shared ? "OPENING" : query.Section, query.Mode, string.Join(',', path));
         var stages = await cache.GetOrCreateAsync(
             cacheKey,
-            cancel => ComputeStagesAsync(query, coverage, shared ? OpeningCells : requested, cancel),
+            cancel => ComputeStagesAsync(query, coverage, shared ? OpeningCells : requested, shared || recommendationStep, cancel),
             ResponseCacheOptions,
             tags: coverage.IncludedPatches.Select(p => $"build-lab:{p}:{query.ChampionId}:{query.Role}").Concat(["analytics", "analytics:build-lab"]).ToArray(),
             cancellationToken: ct);
@@ -289,6 +290,7 @@ public sealed class BuildLabService(
         BuildLabQuery query,
         BuildLabCoverageDto coverage,
         IReadOnlyList<(BuildLabFamily Family, long PrefixHash)> cells,
+        bool recommendation,
         CancellationToken ct)
     {
         var families = cells.Select(cell => cell.Family).Distinct().ToArray();
@@ -322,8 +324,8 @@ public sealed class BuildLabService(
         var scopedRegion = opponent == 0 && query.Region != null ? query.Region : BuildLabStatsRefresher.AllRegions;
         var narrow = opponent != 0 || scopedRegion != BuildLabStatsRefresher.AllRegions;
 
-        var serving = facts == null ? [] : await facts.ServingAsync(patches, ct);
-        var legacy = patches.Except(serving).ToArray();
+        var serving = facts == null ? [] : await facts.PublicationsAsync(patches, ct);
+        var legacy = patches.Except(serving.Select(row => row.Patch)).ToArray();
         var rows = legacy.Length == 0 ? [] : await BuildLabStorageReader.Cells(context)
             .Where(row =>
                 row.ChampionId == query.ChampionId &&
@@ -361,7 +363,8 @@ public sealed class BuildLabService(
             .ToListAsync(ct);
 
         if (serving.Length > 0)
-            rows.AddRange(await facts!.CellsAsync(serving, query.ChampionId, query.Role!, opponent, scopedRegion, prefixes, families, ct));
+            rows.AddRange(await facts!.CellsAsync(serving, query.ChampionId, query.Role!, opponent, scopedRegion,
+                prefixes, families, ct, recommendation ? patches[0] : null));
 
         var stages = new List<BuildLabStageDto>();
         foreach (var stageRows in rows

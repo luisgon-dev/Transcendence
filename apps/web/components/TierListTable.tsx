@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/Button";
 import { buttonClassName } from "@/components/ui/buttonStyles";
 import { Card } from "@/components/ui/Card";
 import { ChampionIcon } from "@/components/ui/ChampionIcon";
-import { ConfidenceBadge } from "@/components/ui/Confidence";
 import { DataBar } from "@/components/ui/DataBar";
 import { SearchIcon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/Input";
@@ -108,8 +107,7 @@ export function TierListTable({
   showRoles = true,
   comparison,
   shareScope = "",
-  previousPatch,
-  minGames
+  previousPatch
 }: {
   entries: RowEntry[];
   lowSampleCount: number;
@@ -128,8 +126,6 @@ export function TierListTable({
   comparison?: string;
   shareScope?: string;
   previousPatch?: string | null;
-  /** Games floor at which a row reads as a "Stable" sample (from the response sample). */
-  minGames?: number;
 }) {
   const [sortCol, setSortCol] = useState<SortColumn>("rank");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
@@ -152,15 +148,18 @@ export function TierListTable({
     () => filterTierListEntries(entries, champions, { query: deferredQuery, focusTier }),
     [entries, champions, deferredQuery, focusTier]
   );
+  const graded = useMemo(() => filteredEntries.filter(entry => !entry.isLowSample), [filteredEntries]);
+  const early = useMemo(() => filteredEntries.filter(entry => entry.isLowSample), [filteredEntries]);
+  const hasGrades = entries.some(entry => !entry.isLowSample);
 
   const sortedEntries = useMemo(() => {
     if (sortCol === "rank") {
-      return sortDir === "desc" ? [...filteredEntries].reverse() : filteredEntries;
+      return sortDir === "desc" ? [...graded].reverse() : graded;
     }
 
-    const sorted = [...filteredEntries].sort((a, b) => a[sortCol] - b[sortCol]);
+    const sorted = [...graded].sort((a, b) => a[sortCol] - b[sortCol]);
     return sortDir === "desc" ? sorted.reverse() : sorted;
-  }, [filteredEntries, sortCol, sortDir]);
+  }, [graded, sortCol, sortDir]);
 
   const allSummary = useMemo(() => summarizeTierListEntries(entries), [entries]);
   const summary = useMemo(() => summarizeTierListEntries(filteredEntries), [filteredEntries]);
@@ -317,7 +316,7 @@ export function TierListTable({
                     ) : null}
                   </button>
                 ) : (
-                  <span>{column.label}</span>
+                  <span>{!showRoles && column.label === "vs. role average" ? "vs. mode average" : column.label}</span>
                 )}
               </th>
             );
@@ -394,14 +393,6 @@ export function TierListTable({
               <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-xs text-muted"
                 data-tooltip="Fewer than 0.3% of picks in this role">Off-meta</span>
             ) : null}
-            {entry.isLowSample ? (
-              <ConfidenceBadge
-                games={entry.games}
-                isLowSample={entry.isLowSample}
-                minGames={minGames}
-                className="shrink-0"
-              />
-            ) : null}
           </div>
         </td>
         {showRoles ? <td className="hidden px-2 py-2.5 sm:table-cell md:px-3">
@@ -416,6 +407,7 @@ export function TierListTable({
         <td className="hidden px-3 py-2.5 text-right md:table-cell">
           <span
             data-tooltip={formatEbStory({
+              baseline: showRoles ? "role" : "mode",
               winRate: entry.winRate,
               roleBaseline: entry.roleBaseline ?? 0,
               strengthScore: entry.strengthScore,
@@ -496,7 +488,7 @@ export function TierListTable({
             className="h-10 pl-9"
           />
         </div>
-        {previousPatch ? (
+        {hasGrades && previousPatch ? (
           <Link href={`/lol/tierlist?${shareScope}&view=changes`} prefetch={false}
             className={buttonClassName({ variant: "outline", size: "sm", className: "max-sm:px-2" })}
             aria-label="Patch changes">
@@ -511,7 +503,7 @@ export function TierListTable({
         ) : null}
         <div className="ml-auto hidden items-center gap-3 text-xs tabular-nums text-muted lg:flex">
           <span>{formatGames(summary.totalGames)} picks shown</span>
-          {summary.averageWinRate != null ? (
+          {summary.topWinRate != null && summary.averageWinRate != null ? (
             <span className="border-l border-border pl-3">
               Weighted WR {formatPercent(summary.averageWinRate, { decimals: 2, input: "ratio" })}
             </span>
@@ -522,73 +514,80 @@ export function TierListTable({
         <TierComparison entries={entries} champions={champions} version={version} initial={comparison}
           shareScope={shareScope} showRoles={showRoles} championQuery={championQuery} />
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="grid flex-1 grid-cols-6 items-center gap-1 sm:flex sm:flex-none sm:gap-1.5">
-          {(["ALL", ...TIER_ORDER] as const).map((tier) => (
-            <button
-              key={tier}
-              type="button"
-              className="tierlist-filter-pill justify-center max-sm:min-h-11 max-sm:gap-0 max-sm:px-1"
-              data-active={focusTier === tier}
-              aria-pressed={focusTier === tier}
-              onClick={() => applyFocusTier(tier)}
-            >
-              <span className="font-semibold">{tier === "ALL" ? "All" : tier}</span>
-              <span className="type-tabular hidden tabular-nums text-muted sm:inline">
-                {tier === "ALL" ? allSummary.visibleCount : allSummary.tierCounts[tier]}
-              </span>
-            </button>
-          ))}
-        </div>
+      {(hasGrades || lowSampleCount > 0 || offMetaCount > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          {hasGrades ? (
+            <div className="grid flex-1 grid-cols-6 items-center gap-1 sm:flex sm:flex-none sm:gap-1.5">
+              {(["ALL", ...TIER_ORDER] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  className="tierlist-filter-pill justify-center max-sm:min-h-11 max-sm:gap-0 max-sm:px-1"
+                  data-active={focusTier === tier}
+                  aria-pressed={focusTier === tier}
+                  onClick={() => applyFocusTier(tier)}
+                >
+                  <span className="font-semibold">{tier === "ALL" ? "All" : tier}</span>
+                  <span className="type-tabular hidden tabular-nums text-muted sm:inline">
+                    {tier === "ALL" ? allSummary.visibleCount : allSummary.tierCounts[tier]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : <span className="text-sm text-muted lg:hidden">{formatGames(summary.totalGames)} picks shown</span>}
 
-        <Button variant="ghost" size="sm" className="min-h-11 px-2 sm:hidden"
-          onClick={() => setMoreOpen(!moreOpen)} aria-expanded={moreOpen}>
-          {moreOpen ? "Less" : "More"}{includeLowSample || includeOffMeta || isFilteredView ? " •" : ""}
-        </Button>
-        <div className={cn("flex-wrap items-center gap-1 text-xs tabular-nums text-muted sm:flex", moreOpen ? "flex" : "hidden")}>
-          <span className="w-full sm:hidden">
-            {formatGames(summary.totalGames)} picks shown
-            {summary.averageWinRate != null ? ` · Weighted WR ${formatPercent(summary.averageWinRate, { decimals: 2, input: "ratio" })}` : ""}
-          </span>
-          {offMetaCount > 0 && offMetaHref ? (
-            <Link
-              href={offMetaHref}
-              prefetch={false}
-              scroll={false}
-              title="Champions with enough games but less than 0.3% pick share"
-              className={buttonClassName({ variant: includeOffMeta ? "outline" : "ghost", size: "sm", className: "h-8 px-3" })}
-            >
-              {includeOffMeta ? "Hide" : "Show"} off-meta ({offMetaCount})
-            </Link>
-          ) : null}
-          {lowSampleCount > 0 ? (
-            <Link
-              href={lowSampleHref}
-              prefetch={false}
-              scroll={false}
-              className={buttonClassName({ variant: includeLowSample ? "outline" : "ghost", size: "sm", className: "ml-1 h-8 px-3" })}
-            >
-              {includeLowSample ? "Hide" : "Show"} low-sample ({lowSampleCount})
-            </Link>
-          ) : null}
-          <Button
-            variant={sortCol === "contestedScore" ? "outline" : "ghost"}
-            size="sm"
-            onClick={() => applySort("contestedScore")}
-            className="ml-1 h-8 px-3"
-            aria-pressed={sortCol === "contestedScore"}
-            title="Sort by combined pick and ban rate"
-          >
-            Most picked or banned
+          <Button variant="ghost" size="sm" className="min-h-11 px-2 sm:hidden"
+            onClick={() => setMoreOpen(!moreOpen)} aria-expanded={moreOpen}>
+            {moreOpen ? "Less" : "More"}{includeLowSample || includeOffMeta || isFilteredView ? " •" : ""}
           </Button>
-          {isFilteredView ? (
-            <Button variant="ghost" size="sm" onClick={resetView} className="h-8 px-3">
-              Reset
-            </Button>
-          ) : null}
+          <div className={cn("flex-wrap items-center gap-1 text-xs tabular-nums text-muted sm:flex", moreOpen ? "flex" : "hidden")}>
+            {hasGrades ? (
+              <span className="w-full sm:hidden">
+                {formatGames(summary.totalGames)} picks shown
+                {summary.topWinRate != null && summary.averageWinRate != null ? ` · Weighted WR ${formatPercent(summary.averageWinRate, { decimals: 2, input: "ratio" })}` : ""}
+              </span>
+            ) : null}
+            {offMetaCount > 0 && offMetaHref ? (
+              <Link
+                href={offMetaHref}
+                prefetch={false}
+                scroll={false}
+                title="Champions with enough games but less than 0.3% pick share"
+                className={buttonClassName({ variant: includeOffMeta ? "outline" : "ghost", size: "sm", className: "h-8 px-3" })}
+              >
+                {includeOffMeta ? "Hide" : "Show"} off-meta ({offMetaCount})
+              </Link>
+            ) : null}
+            {lowSampleCount > 0 ? (
+              <Link
+                href={lowSampleHref}
+                prefetch={false}
+                scroll={false}
+                className={buttonClassName({ variant: includeLowSample ? "outline" : "ghost", size: "sm", className: "ml-1 h-8 px-3" })}
+              >
+                {includeLowSample ? "Hide" : "Show"} low-sample ({lowSampleCount})
+              </Link>
+            ) : null}
+            {hasGrades ? (
+              <Button
+                variant={sortCol === "contestedScore" ? "outline" : "ghost"}
+                size="sm"
+                onClick={() => applySort("contestedScore")}
+                className="ml-1 h-8 px-3"
+                aria-pressed={sortCol === "contestedScore"}
+                title="Sort by combined pick and ban rate"
+              >
+                Most picked or banned
+              </Button>
+            ) : null}
+            {isFilteredView ? (
+              <Button variant="ghost" size="sm" onClick={resetView} className="h-8 px-3">
+                Reset
+              </Button>
+            ) : null}
+          </div>
         </div>
-      </div>
-
+      )}
       {summary.visibleCount === 0 ? (
         <Card className="grid gap-3 p-6">
           {deferredQuery.trim() ? (
@@ -614,7 +613,7 @@ export function TierListTable({
             <>
               <p className="type-section text-fg">Too few games to grade these champions confidently</p>
               <p className="type-ui text-muted">
-                Show low-sample champions with grades capped at B, or widen your filters.
+                See their records or widen your filters.
               </p>
               <Link href={lowSampleHref} prefetch={false} scroll={false}
                 className={buttonClassName({ variant: "outline", size: "sm", className: "w-fit" })}>
@@ -631,7 +630,7 @@ export function TierListTable({
             </>
           )}
         </Card>
-      ) : (
+      ) : sortedEntries.length > 0 ? (
         <div className={cn("grid grid-cols-1 gap-4", showTierRail ? "xl:grid-cols-[180px_minmax(0,1fr)]" : "")}>
           {showTierRail ? (
             <div className="hidden xl:block">
@@ -688,7 +687,53 @@ export function TierListTable({
             )}
           </Card>
         </div>
-      )}
+      ) : null}
+      {early.length > 0 ? (
+        <section aria-labelledby="unrated-heading" className="border-t border-border pt-4">
+          <div className="px-1">
+            <h2 id="unrated-heading" className="type-title">Unrated picks ({early.length})</h2>
+            <p className="mt-1 max-w-prose text-sm text-muted">
+              These champions need more games for a tier. Most played first.
+            </p>
+          </div>
+          <table className="mt-3 w-full text-left text-sm tabular-nums" aria-labelledby="unrated-heading">
+            <thead className="text-xs font-medium text-muted">
+              <tr className="border-b border-border">
+                <th scope="col" className="px-1 py-2">Champion</th>
+                <th scope="col" className="px-1 text-right">Record</th>
+                <th scope="col" className="px-1 text-right">Picks</th>
+                <th scope="col" className="px-1 text-right">Share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {early.map(entry => {
+                const champion = champions[String(entry.championId)];
+                const wins = Math.round(entry.games * entry.winRate);
+                return (
+                  <tr key={entry.championId} className="tierlist-row border-b border-border/50">
+                    <th scope="row" className="px-1 font-semibold">
+                      <Link href={`/lol/champions/${entry.championId}?${championQuery(entry)}`} prefetch={false}
+                        className="flex min-h-12 items-center gap-2 py-1 hover:text-primary">
+                        <ChampionIcon version={version} championSlug={champion?.id ?? "Unknown"} alt="" size={30}
+                          className="shrink-0 rounded-full" />
+                        <span className="min-w-0 text-xs [overflow-wrap:anywhere] sm:text-sm">
+                          {championDisplayName(champion)}
+                          {showRoles ? <span className="block text-xs font-normal text-muted">{roleDisplayLabel(entry.role)}</span> : null}
+                        </span>
+                      </Link>
+                    </th>
+                    <td className="whitespace-nowrap px-1 text-right text-xs sm:text-sm">{wins}W {entry.games - wins}L</td>
+                    <td className="px-1 text-right font-semibold">{formatGames(entry.games)}</td>
+                    <td className="px-1 text-right text-muted">
+                      {entry.pickRate > 0 && entry.pickRate < 0.001 ? "<0.1%" : formatPercent(entry.pickRate, { input: "ratio", decimals: 1 })}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
     </TooltipZone>
   );
 }

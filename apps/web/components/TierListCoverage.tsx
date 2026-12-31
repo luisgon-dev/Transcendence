@@ -39,7 +39,7 @@ export function TierListCoverage({ sample, rankSamples, scope, primaryLanes, dir
         {sample.status !== "sufficient" || sample.isProvisional ? (
           <span className="ml-2 text-warning">{sample.isProvisional ? "Early patch" : "Low sample"}</span>
         ) : null}
-        <span className="ml-2 underline underline-offset-2">{showMix ? "Rank mix" : "About the data"}</span>
+        <span className="ml-2 whitespace-nowrap underline underline-offset-2">{showMix ? "Rank mix" : "About the data"}</span>
       </summary>
       <div className="grid gap-4 py-3 text-sm md:grid-cols-2 md:gap-8">
         {showMix ? (

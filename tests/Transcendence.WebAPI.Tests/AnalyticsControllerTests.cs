@@ -180,12 +180,12 @@ public class AnalyticsControllerTests
         payload.Confidence.Should().Be(TierScopeConfidence.RESOLVED);
         payload.Entries.Select(entry => (entry.Rank, entry.ChampionId, entry.Grade, entry.Games))
             .Should().Equal(includeLowSample
-                ? [(1, 2, "S", 200), (2, 1, "S", 200), (3, 4, "B", 8), (4, 3, "C", 120)]
+                ? [(1, 2, "S", 200), (2, 1, "S", 200), (3, 3, "C", 120), (4, 4, "B", 8)]
                 : [(1, 2, "S", 200), (2, 1, "S", 200), (3, 3, "C", 120)]);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(payload, JsonSerializerOptions.Web));
         json.RootElement.GetProperty("rankSamples")[0].GetProperty("picks").GetInt32().Should().Be(500);
         var lastRow = json.RootElement.GetProperty("entries").EnumerateArray().Last();
-        lastRow.GetProperty("grade").GetString().Should().Be("C");
+        lastRow.GetProperty("grade").GetString().Should().Be(includeLowSample ? "B" : "C");
         lastRow.GetProperty("rank").GetInt32().Should().Be(includeLowSample ? 4 : 3);
         scope.Entries.Select(entry => entry.ChampionId).Should().Equal(4, 2, 1, 3);
         service.Verify(x => x.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", "aram", publication, It.IsAny<CancellationToken>()), Times.Once);
@@ -219,6 +219,25 @@ public class AnalyticsControllerTests
         TierListBoardResponse.From(scope with { Comparison = null }, false).Entries
             .Should().OnlyContain(e => e.Previous == null && e.Movement == null && e.PreviousTier == null);
         scope.Entries[0].Movement.Should().Be(TierMovement.DOWN);
+    }
+
+    [Fact]
+    public void TierList_ExpandingEarlyObservationsPreservesCurrentAndPriorRanks()
+    {
+        static TierListEntry Row(int id, int games) =>
+            new(id, "TOP", games < 40 ? TierGrade.B : TierGrade.D, 0, 0.45, 0.03, 0, games, null, null,
+                IsLowSample: games < 40);
+        var scope = new TierListResponse("15.1", "TOP", null, "ALL",
+            [Row(10, 3), Row(44, 17), Row(32, 17), Row(90, 63)])
+        {
+            Comparison = new("15.0", [Row(44, 10), Row(90, 49)])
+        };
+
+        var rows = TierListBoardResponse.From(scope, true).Entries;
+        rows.Select(row => row.ChampionId).Should().Equal(90, 32, 44, 10);
+        rows[0].Rank.Should().Be(1);
+        rows[0].Previous!.Rank.Should().Be(1);
+        rows.Skip(1).Should().OnlyContain(row => row.Movement == null && row.Previous == null);
     }
 
     [Fact]

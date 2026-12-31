@@ -504,9 +504,11 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
     `strengthScore × sqrt(min(1, relative)) + games / (games + priorStrength) × clamp(0.01 × log2(relative), -0.012, 0.007)`.
     `Analytics:Tiering` defines the reference shares and absolute grade cutoffs. Bans have
     no lane attribution and contribute only to `contestedScore`.
-  - The API hides picks below the adaptive game minimum (grade B) and otherwise eligible
+  - The API hides picks below the adaptive game minimum (unrated) and otherwise eligible
     picks below 0.3% role share behind separate switches. Confidence uses the default
     board. Ordering within a grade follows meta score, games and champion ID.
+    Expanded low samples follow all graded rows in descending order of games, with
+    champion ID breaking ties. Clients suppress their placeholder grades and ranks.
   - `PrecomputedAnalyticsRefresher` writes `ChampionScopeGradeStat` with the underlying
     counts in one transaction for global ALL, EMERALD_PLUS and MASTER_PLUS. Reads apply
     the current formula to stored inputs on both sides of a patch comparison, including

@@ -49,13 +49,18 @@ export function TierComparison({
   }
 
   const facts: [string, (entry: PickRow) => React.ReactNode][] = [
-    ["Tier", entry => <span className={tierColorClass(entry.tier)}>{entry.tier} · #{entry.rank}</span>],
+    ["Tier", entry => entry.isLowSample ? "Unrated" : <span className={tierColorClass(entry.tier)}>{entry.tier} · #{entry.rank}</span>],
     ["Win rate", entry => percent(entry.winRate)],
     ["Pick rate", entry => percent(entry.pickRate)],
     ["Ban rate", entry => percent(entry.banRate)],
     ["Games", entry => formatGames(entry.games)]
   ];
-  if (showRoles) {
+  if (a?.isLowSample || b?.isLowSample) {
+    facts.splice(1, 1, ["Record", entry => {
+      const wins = Math.round(entry.winRate * entry.games);
+      return `${wins}W ${entry.games - wins}L`;
+    }]);
+  } else if (showRoles) {
     facts.splice(2, 0, ["vs. lane", entry => formatStrengthDelta(entry.strengthScore, 2).replace("%", " pp")]);
   }
 
@@ -130,8 +135,8 @@ export function TierComparison({
           </dl>
           <p className="mt-3 text-xs leading-relaxed text-muted">
             Both picks use the same patch, queue, rank and region.
-            {showRoles ? " “vs. lane” is the adjusted difference from each lane’s average in percentage points." : ""}
-            {" "}Win rates cover all opponents.
+            {a.isLowSample || b.isLowSample ? " There are too few games to compare strength." : showRoles ? " “vs. lane” is the adjusted difference from each lane’s average in percentage points." : ""}
+            {" "}Results cover all opponents.
           </p>
         </>
       ) : (

@@ -138,6 +138,16 @@ describe("filterTierListEntries", () => {
     expect(filterTierListEntries(entries, champions, { query: "103" })).toEqual([entries[1]]);
   });
 
+  it("counts early observations in totals but keeps them out of grades and best rates", () => {
+    const early = { ...entries[0], isLowSample: true, games: 1, winRate: 1 };
+    expect(filterTierListEntries([early], champions)).toEqual([early]);
+    expect(filterTierListEntries([early], champions, { focusTier: "S" })).toEqual([]);
+    expect(summarizeTierListEntries([early])).toMatchObject({
+      visibleCount: 1, totalGames: 1, topWinRate: null, tierCounts: { S: 0 }
+    });
+    expect(summarizeTierListEntries([early, entries[1]]).topWinRate).toBe(0.5);
+  });
+
   it("respects the focused tier when present", () => {
     expect(filterTierListEntries(entries, champions, { focusTier: "S" })).toEqual([entries[0]]);
     expect(filterTierListEntries(entries, champions, { focusTier: "D" })).toEqual([]);

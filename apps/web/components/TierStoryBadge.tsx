@@ -20,7 +20,8 @@ export function TierStoryBadge({
   story,
   delta,
   offMeta,
-  lowSample
+  lowSample,
+  baseline = "role"
 }: {
   tier: UITierGrade;
   /** Formatted EB story for the tooltip; omit to render the badge without one. */
@@ -29,12 +30,12 @@ export function TierStoryBadge({
   delta?: string | null;
   offMeta?: boolean;
   lowSample?: boolean;
+  baseline?: "mode" | "role";
 }) {
   if (lowSample) {
     return (
-      <span className="flex items-center gap-2">
-        <TierBadge tier={tier} size="md" />
-        <span className="text-xs text-muted">Low sample · B is the default grade until more games are recorded.</span>
+      <span className="text-sm text-muted">
+        <span className="font-semibold text-fg">Unrated</span> · Too few games for a tier
       </span>
     );
   }
@@ -43,7 +44,7 @@ export function TierStoryBadge({
       <TierBadge tier={tier} size="md" />
       {delta ? (
         <span className="type-tabular tabular-nums text-xs text-muted">
-          vs role avg {delta}
+          vs {baseline} avg {delta}
           {offMeta ? " · Off-meta" : ""}
         </span>
       ) : null}

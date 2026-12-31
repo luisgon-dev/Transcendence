@@ -57,7 +57,12 @@ public sealed record TierListBoardResponse(
         IEnumerable<TierListEntry> Visible(IEnumerable<TierListEntry> rows) => rows
             .Where(entry => includeLowSample || !entry.IsLowSample)
             .Where(entry => includeOffMeta || !entry.IsOffMeta)
-            .OrderBy(entry => entry.Tier);
+            // Preserve the scorer's order within each tier. Unrated observations must never
+            // change a qualified pick's rank or movement when a user expands a board.
+            .OrderBy(entry => entry.IsLowSample)
+            .ThenBy(entry => entry.IsLowSample ? TierGrade.B : entry.Tier)
+            .ThenByDescending(entry => entry.IsLowSample ? entry.Games : 0)
+            .ThenBy(entry => entry.IsLowSample ? entry.ChampionId : 0);
 
         var previous = Visible(scope.Comparison?.Entries ?? [])
             .Select((entry, index) => new TierListBoardEntry(entry, index + 1))

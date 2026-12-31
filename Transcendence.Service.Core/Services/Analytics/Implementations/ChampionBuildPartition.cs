@@ -87,7 +87,8 @@ public sealed class ChampionBuildPartition(TranscendenceContext db, ResearchClic
         if (!await ClickHousePublicationBudget.TryAcquireAsync(db, ct))
             return null;
         var limit = Math.Clamp(settings.Value.BuildPartitionMaxRows, 1, 20000);
-        var participants = await db.MatchParticipants.AsNoTracking().OnPatch(patch).FromSuccessfulMatches().InRankedSoloQueue()
+        var participants = await db.MatchParticipants.AsNoTracking().OnPatch(patch)
+            .ForChampionAnalytics(QueueCatalog.QueueFamilyRankedSoloDuo)
             .Where(p => p.ChampionId == championId && p.TeamPosition == role)
             .Select(p => new { p.Id, p.MatchId, p.SummonerId, p.ParticipantId, p.Win, p.SummonerSpell1Id, p.SummonerSpell2Id,
                 p.Match.PlatformRegion }).Take(limit + 1).ToListAsync(ct);

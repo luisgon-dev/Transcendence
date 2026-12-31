@@ -147,7 +147,8 @@ public sealed class ChampionScopedSectionTests
             var match = new Match
             {
                 MatchId = Guid.NewGuid().ToString("N"), Patch = scope.Patch, QueueId = 420,
-                QueueFamily = scope.QueueFamily, Status = FetchStatus.Success, PlatformRegion = scope.Region
+                QueueFamily = scope.QueueFamily, Status = FetchStatus.Success, PlatformRegion = scope.Region,
+                Duration = 1500, EndOfGameResult = "GameComplete"
             };
             AddParticipant(db, match, scope.ChampionId, 100, 1);
             AddParticipant(db, match, 99, 200, 2);

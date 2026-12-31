@@ -120,6 +120,47 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
     }
 
     [Fact]
+    public async Task Build_pages_skip_remakes_and_revalidate_eligibility_after_corrections()
+    {
+        var scope = new ChampionSectionScope("997.84", Solo, "NA1", "DIAMOND", "BOTTOM", 222).Normalize()!;
+        await using var host = fixture.Factory.Services.CreateAsyncScope();
+        var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        for (var i = 0; i < 5; i++) AddGame(db, scope, 101, 3031 + i);
+        var players = db.MatchParticipants.Local.Where(p => p.ChampionId == scope.ChampionId).ToList();
+        players[0].Match.Duration = 300;
+        players[0].Match.EndOfGameResult = "gamecomplete";
+        players[1].Match.Duration = 299;
+        players[2].Match.EndOfGameResult = null;
+        players[3].Match.EndOfGameResult = "Abort";
+        players[4].GameEndedInEarlySurrender = true;
+        await db.SaveChangesAsync();
+        try
+        {
+            var source = new ChampionBuildInputSource(db, scope.Patch, scope.ChampionId, scope.Role!);
+            var members = (await source.MembersAsync(Ct)).ToArray();
+            var (saved, inputs) = await source.CaptureAsync(members, Ct);
+            inputs.Select(p => p.Participant.Id).Should().Equal(players[0].Id);
+            (await source.SampleAsync("EMERALD_PLUS", Ct)).Should().BeEquivalentTo(inputs);
+            (await source.VerifyAsync(members, saved, Ct)).Should().BeTrue();
+
+            players[0].GameEndedInEarlySurrender = true;
+            players[1].Match.Duration = 301;
+            players[3].Match.EndOfGameResult = "GameComplete";
+            await db.SaveChangesAsync();
+            (await source.VerifyAsync(members, saved, Ct)).Should().BeFalse();
+            var corrected = await source.CaptureAsync(members, Ct);
+            corrected.Inputs.Select(p => p.Participant.Id).Should().BeEquivalentTo([players[1].Id, players[3].Id]);
+            (await source.VerifyAsync(members, corrected.Revision, Ct)).Should().BeTrue();
+        }
+        finally
+        {
+            var ids = db.MatchParticipants.Local.Select(p => p.SummonerId).ToArray();
+            await db.Matches.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Summoners.Where(s => ids.Contains(s.Id)).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task Default_build_fills_one_page_from_eligible_players_within_the_bounded_window()
     {
         var scope = new ChampionSectionScope("997.81", Solo, "NA1", "DIAMOND", "BOTTOM", 222).Normalize()!;
@@ -579,7 +620,7 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
         {
             MatchId = Guid.NewGuid().ToString("N"), Patch = scope.Patch, PlatformRegion = scope.Region,
             QueueId = scope.QueueFamily == Flex ? 440 : 420, QueueFamily = scope.QueueFamily,
-            Status = FetchStatus.Success, Duration = 1500, FetchedAt = DateTime.UtcNow
+            Status = FetchStatus.Success, EndOfGameResult = "GameComplete", Duration = 1500, FetchedAt = DateTime.UtcNow
         };
         if (id.HasValue) match.Id = id.Value;
         var player = Participant(match, scope, scope.ChampionId, 100, id: 1);

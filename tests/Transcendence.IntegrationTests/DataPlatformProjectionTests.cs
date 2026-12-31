@@ -90,7 +90,7 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
         var participants = live.Select((r, i) => new MatchParticipant
         {
             Id = Guid.NewGuid(), Match = new Match { Id = Guid.NewGuid(), MatchId = $"capture-{i}", Patch = patch.Version,
-                Status = FetchStatus.Success, EndOfGameResult = "GameComplete", QueueId = i % 2 == 1 ? 420 : 0, QueueType = "420", PlatformRegion = r.Region },
+                Status = FetchStatus.Success, Duration = 1800, EndOfGameResult = "GameComplete", QueueId = i % 2 == 1 ? 420 : 0, QueueType = "420", PlatformRegion = r.Region },
             Summoner = players[r.Player], Puuid = players[r.Player].Puuid, ParticipantId = 1, TeamPosition = r.Role,
             Win = r.Win, ChampionId = r.Champion, SummonerSpell1Id = r.Spell1, SummonerSpell2Id = r.Spell2,
             Items = r.Items.Select((item, slot) => new MatchParticipantItem { SlotIndex = slot, ItemId = item, PatchVersion = patch.Version }).ToList(),
@@ -140,8 +140,10 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
             {
                 var published = await partition.ReadAsync(98, "MIDDLE", patch.Version, QueueCatalog.QueueFamilyRankedSoloDuo, null, null, default);
                 published.Should().NotBeNull();
-                published!.Count.Should().Be(canary.Count);
-                foreach (var participant in canary)
+                var eligible = canary.Where(p => p.GameEndedInEarlySurrender != true &&
+                    (p.Match.QueueId is 0 or 420)).ToList();
+                published!.Count.Should().Be(eligible.Count);
+                foreach (var participant in eligible)
                 {
                     var stored = published.Single(x => x.Id == participant.Id);
                     stored.Win.Should().Be(participant.Win);

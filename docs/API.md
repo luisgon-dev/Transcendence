@@ -403,6 +403,10 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
 - Picks with enough games but less than 0.3% of role picks have `isOffMeta=true`. Use `includeOffMeta=true` to show them. Both flags default to false. Set both to true for the full board.
 - `totalEntryCount`, `lowSampleCount`, `offMetaCount` and `sample` describe the full scope. The two hidden counts are disjoint. `confidence` always describes the default board. It is `RESOLVED` for multiple grades, `FLAT` for a single grade and `INSUFFICIENT` when no pick qualifies.
 
+`role` query semantics across tier lists, duo rankings, champion profiles, builds, matchups, pro builds, and Build Lab:
+- Canonical tokens: `TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY`
+- Common aliases are normalized to the canonical token: `JG|JUNG` → `JUNGLE`, `MID` → `MIDDLE`, `ADC|BOT` → `BOTTOM`, and `SUPPORT|SUP` → `UTILITY`
+
 `rankTier` query semantics for tier lists, champion profiles, win rates, builds, matchups, and synergies:
 - `all` (or omitted): no rank filter
 - Exact tier token: `IRON|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|DIAMOND|MASTER|GRANDMASTER|CHALLENGER`

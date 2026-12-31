@@ -26,15 +26,6 @@ public class ChampionAnalyticsController(
 {
     private readonly TimeSpan _optionalSectionWaitBudget = optionalSectionWaitBudget ?? TimeSpan.FromSeconds(2);
 
-    private static readonly HashSet<string> ValidRoles = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "TOP",
-        "JUNGLE",
-        "MIDDLE",
-        "BOTTOM",
-        "UTILITY"
-    };
-
     /// <summary>
     /// Get the champion detail page payload in one request.
     /// Reuses the cached winrate/build/matchup aggregates and parallelizes the role-scoped reads.
@@ -267,7 +258,7 @@ public class ChampionAnalyticsController(
         var filter = new ChampionAnalyticsFilter(
             RankTier: rankTier,
             Region: region,
-            Role: role,
+            Role: NormalizeRole(role) ?? role,
             Patch: patch,
             QueueFamily: queue
         );
@@ -305,8 +296,11 @@ public class ChampionAnalyticsController(
         if (AnalyticsQueueCatalog.HasRoles(normalizedQueue) && string.IsNullOrEmpty(role))
             return BadRequest("Role parameter is required");
 
+        var normalizedRole = AnalyticsQueueCatalog.HasRoles(normalizedQueue)
+            ? NormalizeRole(role) ?? role
+            : role;
         var result = await analyticsService.GetBuildsAsync(
-            championId, role, rankTier, region, normalizedQueue, patch, ct);
+            championId, normalizedRole, rankTier, region, normalizedQueue, patch, ct);
         return Ok(result);
     }
 
@@ -381,8 +375,11 @@ public class ChampionAnalyticsController(
         if (AnalyticsQueueCatalog.HasRoles(normalizedQueue) && string.IsNullOrEmpty(role))
             return BadRequest("Role parameter is required");
 
+        var normalizedRole = AnalyticsQueueCatalog.HasRoles(normalizedQueue)
+            ? NormalizeRole(role) ?? role
+            : role;
         var result = await analyticsService.GetMatchupsAsync(
-            championId, role, rankTier, region, normalizedQueue, patch, ct);
+            championId, normalizedRole, rankTier, region, normalizedQueue, patch, ct);
         return Ok(result);
     }
 
@@ -430,13 +427,6 @@ public class ChampionAnalyticsController(
         return scopedBuildLabService == null ? default : await action(scopedBuildLabService);
     }
 
-    private static string? NormalizeRole(string? role)
-    {
-        if (string.IsNullOrWhiteSpace(role))
-            return null;
-
-        var normalized = role.Trim().ToUpperInvariant();
-        return ValidRoles.Contains(normalized) ? normalized : null;
-    }
+    private static string? NormalizeRole(string? role) => ChampionRoleResolver.NormalizeLane(role);
 
 }

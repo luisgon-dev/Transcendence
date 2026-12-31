@@ -411,4 +411,24 @@ public class ChampionAnalyticsControllerTests
         result.Result.Should().BeOfType<OkObjectResult>();
         service.Verify(x => x.GetMatchupsAsync(103, "MIDDLE", "EMERALD_PLUS", "KR", "RANKED_FLEX", "15.1", It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    [Theory]
+    [InlineData("support", "UTILITY")]
+    [InlineData("sup", "UTILITY")]
+    [InlineData("adc", "BOTTOM")]
+    [InlineData("mid", "MIDDLE")]
+    [InlineData("jg", "JUNGLE")]
+    public async Task GetBuilds_NormalizesCommonRoleAliases(string input, string expected)
+    {
+        var service = new Mock<IChampionAnalyticsService>();
+        service
+            .Setup(x => x.GetBuildsAsync(103, expected, "EMERALD_PLUS", null, "RANKED_SOLO_DUO", "15.1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChampionBuildsResponse(103, expected, "EMERALD_PLUS", "ALL", "15.1", [], []));
+        var controller = new ChampionAnalyticsController(service.Object, null, ReadyPublication());
+
+        var result = await controller.GetBuilds(103, input, "EMERALD_PLUS", null, null, "15.1", CancellationToken.None);
+
+        result.Result.Should().BeOfType<OkObjectResult>();
+        service.Verify(x => x.GetBuildsAsync(103, expected, "EMERALD_PLUS", null, "RANKED_SOLO_DUO", "15.1", It.IsAny<CancellationToken>()), Times.Once);
+    }
 }

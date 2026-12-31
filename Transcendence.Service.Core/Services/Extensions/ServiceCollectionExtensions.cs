@@ -103,6 +103,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<BuildLabJournalCompactor>();
         services.AddScoped<BuildLabFactPipeline>();
         services.AddScoped<BuildLabFactReader>();
+        services.AddScoped<ItemPurchaseSnapshots>();
         services.AddScoped<IChampionSynergyService, ChampionSynergyService>();
         services.AddScoped<IPrecomputedAnalyticsRefresher, PrecomputedAnalyticsRefresher>();
         // Read-side display metadata for the static-content endpoints. Registered

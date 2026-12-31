@@ -22,6 +22,14 @@ export function formatPercent(
   return `${asPercent.toFixed(decimals)}%`;
 }
 
+/** A share of observations, expressed as a ratio. Only exact endpoints show 0% or 100%. */
+export function formatShare(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value) || value < 0 || value > 1) return "-";
+  if (value > 0 && value < 0.001) return "<0.1%";
+  if (value < 1 && value > 0.999) return ">99.9%";
+  return formatPercent(value, { input: "ratio" });
+}
+
 export function formatDurationSeconds(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value) || value < 0) return "-";
 

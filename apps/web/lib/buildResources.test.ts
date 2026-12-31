@@ -21,6 +21,12 @@ describe("build resource helpers", () => {
     expect(filterAndSortBuildResources(entries, undefined, "name").map((entry) => entry.resourceId)).toEqual([1, 2]);
   });
 
+  it("keeps one-off wins visible behind established samples", () => {
+    const tiny = { ...entries[0], resourceId: 3, games: 1, wins: 1, winRate: 1 };
+    expect(filterAndSortBuildResources([tiny, ...entries], undefined, "winrate").map((x) => x.resourceId))
+      .toEqual([1, 2, 3]);
+  });
+
   it("normalizes unsupported sorts and preserves regional detail links", () => {
     expect(normalizeBuildResourceSort("unexpected")).toBe("popular");
     expect(buildResourceHref("runes", 8005, "KR")).toBe("/lol/runes/8005?region=KR");

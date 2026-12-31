@@ -82,7 +82,20 @@ public sealed partial class BuildLabRealPostgresTests
                 }
             }
             var purchases = await BuildResourceAnalyticsService.PurchaseCountsQuery(db, patch, "ALL", null).ToListAsync();
-            (await reader.PurchasesAsync(patch, "ALL", null, token)).Should().BeEquivalentTo(purchases);
+            var projection = new ItemPurchaseSnapshots(db, reader, store);
+            (await projection.RefreshAsync(patch, token)).Should().BePositive();
+            (await projection.RefreshAsync(patch, token)).Should().Be(0);
+            var projected = db.AnalyticsResponseSnapshots.AsNoTracking()
+                .Where(s => s.Feature == ItemPurchaseSnapshots.Feature && s.Patch == patch);
+            var snapshots = await projected.ToDictionaryAsync(s => int.Parse(s.ScopeKey),
+                s => JsonSerializer.Deserialize<Dictionary<string, ItemPurchaseTimingDto>>(s.Payload)!);
+            snapshots.Values.Sum(dict => dict["ALL"].Games).Should().Be(purchases.Sum(p => p.Games));
+            var itemId = snapshots.OrderByDescending(pair => pair.Value["ALL"].Games).First().Key;
+            var own = await BuildResourceAnalyticsService.PurchaseCountsQuery(db, patch, "ALL", itemId.ToString()).ToListAsync();
+            snapshots[itemId]["ALL"].Should().BeEquivalentTo(ItemPurchaseTiming.Estimate(itemId, patch, "ALL", own, purchases));
+            var old = DateTime.UtcNow.AddHours(-2);
+            await projected.ExecuteUpdateAsync(u => u.SetProperty(s => s.ComputedAtUtc, old));
+            var itemPayload = await projected.Where(s => s.ScopeKey == itemId.ToString()).Select(s => s.Payload).SingleAsync();
             var participant = await db.MatchParticipants.IgnoreQueryFilters().FirstAsync(p => p.MatchId == matches[0]);
             var before = participant.ChampionId;
             var untouched = new ChampionBuildRefreshScope { Patch = patch, ChampionId = 998, Role = "TOP",
@@ -112,10 +125,17 @@ public sealed partial class BuildLabRealPostgresTests
             corrected.Single(c => c.ChampionId == 98765).Size.Should().BePositive();
             var dropped = await server.ExecAsync(["clickhouse-client", "--query", "TRUNCATE TABLE research.match_decisions_v1"]);
             dropped.ExitCode.Should().Be(0);
+            var missing = async () => await projection.RefreshAsync(patch, token);
+            await missing.Should().ThrowAsync<Exception>();
+            (await projected.Where(s => s.ScopeKey == itemId.ToString()).Select(s => s.Payload).SingleAsync())
+                .Should().Be(itemPayload);
             await pipeline.ReconcilePublicationAsync(token);
             await pipeline.PublishAsync(false, token);
             await pipeline.PublishAsync(true, token);
             (await reader.CoverageAsync([patch], token)).Single(r => r.Region == "ALL").Matches.Should().Be(matches.Count);
+            (await projection.RefreshAsync(patch, token)).Should().BePositive();
+            (await projected.AllAsync(s => s.ComputedAtUtc > old.AddMinutes(5))).Should().BeTrue();
+            await projected.ExecuteDeleteAsync();
             output.WriteLine($"Compared {reference.Count} legacy scope cells from {matches.Count} captured matches.");
         }
         finally

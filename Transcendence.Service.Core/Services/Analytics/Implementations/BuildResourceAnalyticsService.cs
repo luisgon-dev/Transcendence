@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
@@ -25,10 +26,6 @@ public sealed class BuildResourceAnalyticsService(
     private const string RuneType = "rune";
     private const int IndexChampionLimit = 3;
     private const int DetailChampionLimit = 100;
-
-    // Build Lab's region rows are sparse (about a fifth of the all-region rows on 16.20), so a region
-    // with fewer of an item's purchases than this reads the all-region counts instead.
-    private const int MinimumRegionalPurchaseGames = 300;
 
     // Keys carry the generation's version (its id and counted-match total), which changes whenever the
     // refresher adds matches in place or promotes a rebuild, so entries never go stale and need no
@@ -133,9 +130,20 @@ public sealed class BuildResourceAnalyticsService(
         CancellationToken ct)
     {
         var actionKey = itemId.ToString(CultureInfo.InvariantCulture);
+        if (facts != null && await facts.UsesPublishedDecisionsAsync(patch, ct))
+        {
+            var snapshot = await context.AnalyticsResponseSnapshots.AsNoTracking()
+                .Where(s => s.Feature == ItemPurchaseSnapshots.Feature && s.Patch == patch && s.ScopeKey == actionKey)
+                .Select(s => new { s.Payload, s.ComputedAtUtc }).SingleOrDefaultAsync(ct);
+            if (snapshot == null) return null;
+            var byRegion = JsonSerializer.Deserialize<Dictionary<string, ItemPurchaseTimingDto>>(snapshot.Payload);
+            var timing = byRegion?.GetValueOrDefault(region) ?? byRegion?.GetValueOrDefault(AnalyticsRegionCatalog.GlobalRegionCode);
+            return timing is null ? null : timing with { ComputedAtUtc = snapshot.ComputedAtUtc };
+        }
+
         var item = await LoadPurchaseCountsAsync(patch, region, actionKey, ct);
         if (region != AnalyticsRegionCatalog.GlobalRegionCode &&
-            item.Sum(count => count.Games) < MinimumRegionalPurchaseGames)
+            item.Sum(count => count.Games) < ItemPurchaseSnapshots.RegionalMinimum)
         {
             region = AnalyticsRegionCatalog.GlobalRegionCode;
             item = await LoadPurchaseCountsAsync(patch, region, actionKey, ct);
@@ -154,19 +162,7 @@ public sealed class BuildResourceAnalyticsService(
         CancellationToken ct) =>
         await cache.GetOrCreateAsync(
             $"analytics:item-purchases:v2:{patch}:{region}:{actionKey ?? "*"}",
-            async cancel =>
-            {
-                try
-                {
-                    if (facts != null && (await facts.ServingAsync([patch], cancel)).Length > 0)
-                        return await facts.PurchasesAsync(patch, region, actionKey, cancel);
-                }
-                catch (Exception error) when (BuildLabFactReader.IsUnavailable(error, cancel))
-                {
-                    return await PurchaseCountsQuery(context, patch, region, actionKey).ToListAsync(cancel);
-                }
-                return await PurchaseCountsQuery(context, patch, region, actionKey).ToListAsync(cancel);
-            },
+            cancel => new ValueTask<List<ItemPurchaseCount>>(PurchaseCountsQuery(context, patch, region, actionKey).ToListAsync(cancel)),
             PurchaseCacheOptions,
             tags: ["analytics", $"item-purchases:{patch}"],
             cancellationToken: ct);
@@ -298,19 +294,29 @@ public sealed class BuildResourceAnalyticsService(
             snapshot.ChampionTotals,
             snapshot.TotalParticipantGames,
             DetailChampionLimit);
-        var championStats = BuildChampionStats(
-            snapshot.Aggregates,
-            snapshot.ChampionTotals,
-            entry.Games,
-            DetailChampionLimit);
+        var roleStats = snapshot.Aggregates
+            .GroupBy(row => row.Role)
+            .Select(group =>
+            {
+                var games = group.Sum(row => row.Games);
+                return new BuildResourceRoleStatDto(group.Key, games, group.Sum(row => row.Wins),
+                    entry.Games == 0 ? 0 : (double)games / entry.Games);
+            })
+            .OrderByDescending(row => row.Games)
+            .ThenBy(row => row.Role, StringComparer.Ordinal)
+            .ToArray();
 
         return new BuildResourceAnalyticsDetailResponse(
             resourceType,
             patch,
             region,
             snapshot.TotalParticipantGames,
-            entry,
-            championStats);
+            entry with { TopChampions = entry.TopChampions.Take(IndexChampionLimit).ToArray() },
+            entry.TopChampions)
+        {
+            ChampionRoleCount = snapshot.Aggregates.Count,
+            RoleStats = roleStats
+        };
     }
 
     /// <summary>
@@ -376,7 +382,7 @@ public sealed class BuildResourceAnalyticsService(
         $"analytics:build-resources:v3:{resourceType}:{version}:{region}";
 
     private static string DetailKey(string resourceType, int resourceId, string version, string region) =>
-        $"analytics:build-resource:v4:{resourceType}:{resourceId}:{version}:{region}";
+        $"analytics:build-resource:v5:{resourceType}:{resourceId}:{version}:{region}";
 
     private async Task<SnapshotData> LoadSnapshotDataAsync(
         Guid snapshotId,
@@ -541,6 +547,8 @@ public sealed class BuildResourceAnalyticsService(
         rows
             .OrderByDescending(row => row.Games)
             .ThenByDescending(row => row.Wins)
+            .ThenBy(row => row.ChampionId)
+            .ThenBy(row => row.Role, StringComparer.Ordinal)
             .Take(limit)
             .Select(row =>
             {

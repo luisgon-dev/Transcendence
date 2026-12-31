@@ -33,6 +33,8 @@ public record BuildResourceAnalyticsIndexResponse(
     int TotalParticipantGames,
     IReadOnlyList<BuildResourceAnalyticsEntryDto> Entries);
 
+public record BuildResourceRoleStatDto(string Role, int Games, int Wins, double ShareOfResourceUses);
+
 public record BuildResourceAnalyticsDetailResponse(
     string ResourceType,
     string Patch,
@@ -41,7 +43,11 @@ public record BuildResourceAnalyticsDetailResponse(
     BuildResourceAnalyticsEntryDto Resource,
     IReadOnlyList<BuildResourceChampionStatDto> ChampionStats,
     // Items only, and null until Build Lab has counted purchases of it on this patch.
-    ItemPurchaseTimingDto? Purchases = null);
+    ItemPurchaseTimingDto? Purchases = null)
+{
+    public int ChampionRoleCount { get; init; }
+    public IReadOnlyList<BuildResourceRoleStatDto> RoleStats { get; init; } = [];
+}
 
 /// <summary>
 /// When an item is completed, from the match timelines Build Lab counts: as which legendary in the
@@ -55,7 +61,10 @@ public record ItemPurchaseTimingDto(
     string Region,
     int Games,
     double? AverageMinutes,
-    IReadOnlyList<ItemPurchaseStageDto> Stages);
+    IReadOnlyList<ItemPurchaseStageDto> Stages)
+{
+    public DateTime? ComputedAtUtc { get; init; }
+}
 
 /// <param name="Stage">1 for the first completed legendary, 2 for the second, and so on; 1 for boots.</param>
 /// <param name="ShareOfStage">This item's share of every item completed at this stage.</param>

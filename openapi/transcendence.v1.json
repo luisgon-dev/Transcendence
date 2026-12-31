@@ -9361,11 +9361,13 @@
       },
       "BuildResourceAnalyticsDetailResponse": {
         "required": [
+          "championRoleCount",
           "championStats",
           "patch",
           "region",
           "resource",
           "resourceType",
+          "roleStats",
           "totalParticipantGames"
         ],
         "type": "object",
@@ -9403,6 +9405,16 @@
               }
             ],
             "nullable": true
+          },
+          "championRoleCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "roleStats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuildResourceRoleStatDto"
+            }
           }
         },
         "additionalProperties": false
@@ -9521,6 +9533,33 @@
           "pickRate": {
             "type": "number",
             "format": "double"
+          },
+          "shareOfResourceUses": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BuildResourceRoleStatDto": {
+        "required": [
+          "games",
+          "role",
+          "shareOfResourceUses",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int32"
           },
           "shareOfResourceUses": {
             "type": "number",
@@ -13491,6 +13530,11 @@
             "items": {
               "$ref": "#/components/schemas/ItemPurchaseStageDto"
             }
+          },
+          "computedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           }
         },
         "additionalProperties": false

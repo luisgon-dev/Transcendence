@@ -80,19 +80,10 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
         }).ToList();
     }
 
-    internal async Task<List<ItemPurchaseCount>> PurchasesAsync(string patch, string region, string? action, CancellationToken ct)
-    {
-        var result = await store.ExecuteAsync("""
-            SELECT d.Family AS Family, d.Stage AS Stage, d.GoldBucket AS GoldBucket,
-                count() AS Games, sum(d.Win) AS Wins, sum(d.TimingSeconds) AS TimingSeconds
-            FROM (SELECT Region, arrayJoin(arrayFilter(x -> x.Family IN (1,2) AND
-                  ({action:String}='' OR x.ActionKey={action:String}), Decisions)) AS d
-                  FROM research.match_decisions_v1 FINAL WHERE Patch={patch:String} AND ChampionId>0)
-            WHERE {region:String}='ALL' OR (Region={region:String} AND d.Narrow)
-            GROUP BY d.Family,d.Stage,d.GoldBucket FORMAT JSONEachRow
-            """, ct, new Dictionary<string, string> { ["patch"] = patch, ["region"] = region, ["action"] = action ?? "" });
-        return ResearchClickHouse.ReadRows<ItemPurchaseCount>(result);
-    }
+    internal Task<bool> UsesPublishedDecisionsAsync(string patch, CancellationToken ct) =>
+        options.Value.ServeMatchFacts
+            ? db.Set<BuildLabScanCursor>().AsNoTracking().AnyAsync(c => c.Mode == "FactServing" && c.Patch == patch, ct)
+            : Task.FromResult(false);
 
     private static string Strings(IEnumerable<string> values) =>
         "[" + string.Join(',', values.Select(s => "'" + s.Replace("\\", "\\\\").Replace("'", "\\'") + "'")) + "]";

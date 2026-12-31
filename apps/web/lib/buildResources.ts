@@ -1,6 +1,8 @@
 import type { components } from "@transcendence/api-client/schema";
 
 export type BuildResourceKind = "items" | "runes";
+export const RESOURCE_SAMPLE_MINIMUM = 100;
+
 export type BuildResourceSort = "popular" | "winrate" | "name";
 
 export type BuildResourceChampionStat = components["schemas"]["BuildResourceChampionStatDto"];
@@ -26,7 +28,12 @@ export function filterAndSortBuildResources(
 
   return filtered.sort((a, b) => {
     if (sort === "name") return a.name.localeCompare(b.name);
-    if (sort === "winrate") return b.winRate - a.winRate || b.games - a.games;
+    if (sort === "winrate") {
+      const thinA = a.games < RESOURCE_SAMPLE_MINIMUM;
+      const thinB = b.games < RESOURCE_SAMPLE_MINIMUM;
+      if (thinA !== thinB) return thinA ? 1 : -1;
+      return b.winRate - a.winRate || b.games - a.games;
+    }
     return b.games - a.games || b.winRate - a.winRate;
   });
 }
@@ -42,8 +49,7 @@ export function buildResourceHref(
 
 export type BuildResourceRoleShare = { role: string; games: number; wins: number; share: number };
 
-// The detail payload lists at most the top 100 champion-role pairs, so the long tail is missing;
-// its share of uses is a rounding error next to the listed pairs.
+// Older cached responses only contain the displayed pairs. Never renormalize those shares.
 export function roleShares(rows: BuildResourceChampionStat[]): BuildResourceRoleShare[] {
   const byRole = new Map<string, BuildResourceRoleShare>();
   for (const row of rows) {

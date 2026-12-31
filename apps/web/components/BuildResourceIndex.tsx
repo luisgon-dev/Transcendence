@@ -12,12 +12,13 @@ import { analyticsFeatureFlags } from "@/lib/analyticsFeatureFlags";
 import {
   buildResourceHref,
   filterAndSortBuildResources,
+  RESOURCE_SAMPLE_MINIMUM,
   type BuildResourceIndexResponse,
   type BuildResourceKind,
   type BuildResourceSort
 } from "@/lib/buildResources";
 import { cn } from "@/lib/cn";
-import { formatGames, formatPercent } from "@/lib/format";
+import { formatGames, formatShare } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
 import { roleDisplayLabel } from "@/lib/roles";
 import {
@@ -148,17 +149,24 @@ export async function BuildResourceIndex({
         </Card>
       ) : entries.length === 0 ? (
         <Card className="p-6">
-          <h2 className="type-section">No {noun} matches &ldquo;{query}&rdquo;</h2>
+          <h2 className="type-section">
+            {query?.trim() ? <>No {noun} matches &ldquo;{query}&rdquo;</> : <>No {noun} stats for {activeRegionLabel} yet</>}
+          </h2>
           <p className="type-ui mt-2 text-muted">Try a shorter name or another region.</p>
         </Card>
       ) : (
         <section aria-label={`${isItems ? "Item" : "Rune"} usage`} className="page-panel overflow-hidden">
+          {sort === "winrate" && entries.some((entry) => entry.games < RESOURCE_SAMPLE_MINIMUM) ? (
+            <p className="type-caption border-b border-border px-4 py-3 text-muted">
+              Results with fewer than {RESOURCE_SAMPLE_MINIMUM} games appear last.
+            </p>
+          ) : null}
           <TableScroll>
             <Table className="text-sm">
               <thead className="border-b border-border">
                 <tr>
-                  <Th className="w-12 pl-4 sm:pl-5">#</Th>
-                  <Th className="w-full">{isItems ? "Item" : "Rune"}</Th>
+                  <Th className="hidden w-12 pl-4 sm:table-cell sm:pl-5">#</Th>
+                  <Th className="w-full pl-4 sm:pl-0">{isItems ? "Item" : "Rune"}</Th>
                   <Th align="right" className="hidden sm:table-cell">
                     Pick rate
                   </Th>
@@ -186,13 +194,13 @@ export async function BuildResourceIndex({
                       key={entry.resourceId}
                       className="tierlist-row tierlist-cv border-b border-border/50 last:border-b-0"
                     >
-                      <td className="type-tabular py-2 pl-4 pr-3 tabular-nums text-muted sm:pl-5">
+                      <td className="type-tabular hidden py-2 pl-4 pr-3 tabular-nums text-muted sm:table-cell sm:pl-5">
                         {index + 1}
                       </td>
-                      <td className="max-w-0 py-2 pr-3">
+                      <td className="max-w-0 py-2 pl-4 pr-1 sm:pl-0 sm:pr-3">
                         <Link
                           href={buildResourceHref(kind, entry.resourceId, activeRegion)}
-                          className="group flex min-w-0 items-center gap-3 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                          className="group flex min-h-11 min-w-0 items-center gap-2 sm:gap-3 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                         >
                           {icon ? (
                             <Image
@@ -213,6 +221,9 @@ export async function BuildResourceIndex({
                             <span className="font-semibold text-fg transition-colors group-hover:text-primary [overflow-wrap:anywhere]">
                               {entry.name}
                             </span>
+                            <span className="type-caption type-tabular text-muted sm:hidden">
+                              {formatShare(entry.pickRate)} pick rate
+                            </span>
                             {description ? (
                               <span className="type-caption hidden truncate text-muted sm:block">{description}</span>
                             ) : null}
@@ -220,10 +231,16 @@ export async function BuildResourceIndex({
                         </Link>
                       </td>
                       <td className="type-tabular hidden px-3 py-2 text-right tabular-nums text-fg/80 sm:table-cell">
-                        {formatPercent(entry.pickRate, { input: "ratio" })}
+                        {formatShare(entry.pickRate)}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <DataBar value={entry.winRate} games={entry.games} className="justify-end" />
+                        <DataBar value={entry.winRate} games={entry.games} className="justify-end max-[360px]:[&>span:first-child]:hidden" />
+                        <span className="type-caption type-tabular block whitespace-nowrap text-muted md:hidden">
+                          {formatGames(entry.games)} games
+                        </span>
+                        {entry.games < RESOURCE_SAMPLE_MINIMUM ? (
+                          <span className="type-caption block whitespace-nowrap text-muted">Small sample</span>
+                        ) : null}
                       </td>
                       <td className="type-tabular hidden px-3 py-2 text-right tabular-nums text-fg/70 md:table-cell">
                         {formatGames(entry.games)}

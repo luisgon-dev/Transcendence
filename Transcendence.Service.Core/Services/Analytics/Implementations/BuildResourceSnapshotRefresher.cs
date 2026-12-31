@@ -219,10 +219,8 @@ public sealed class BuildResourceSnapshotRefresher(
         var touched = new TouchedKeys();
         // Every scanned game gets a receipt. Only eligible participants enter either denominator.
         var participants = await context.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
-            .FromCompletedRankedSoloGames()
-            .Where(participant =>
-                matchIds.Contains(participant.MatchId) && participant.Match.Duration >= 300 &&
-                participant.ChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(participant.TeamPosition!))
+            .ForChampionAnalytics(QueueCatalog.QueueFamilyRankedSoloDuo)
+            .Where(participant => matchIds.Contains(participant.MatchId))
             .Select(participant => new ParticipantRow
             {
                 Id = participant.Id,

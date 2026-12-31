@@ -28,7 +28,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     private const string ProRosterCacheKeyPrefix = "analytics:proroster:";
     private const string MatchupsCacheKeyPrefix = "analytics:matchups:v3:";
     private const string AnalyticsCacheTag = "analytics";
-    private const string PublishedCacheKeyPrefix = "analytics:published:";
+    private const string PublishedCacheKeyPrefix = "analytics:published:v2:";
 
     // Active-patch metadata changes ~biweekly; a short cache removes the per-request Patches lookup
     // that every analytics endpoint runs (cutting DB round-trips so reads degrade less under load).

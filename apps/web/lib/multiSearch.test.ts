@@ -18,7 +18,14 @@ describe("parseLobbyText", () => {
     const result = parseLobbyText("Kronic#NA1\nkronic#na1\nTeam 1\nMissingTag");
 
     expect(result.summoners).toEqual([{ gameName: "Kronic", tagLine: "NA1" }]);
+    expect(result.duplicates).toBe(1);
     expect(result.rejected).toEqual(["Team 1", "MissingTag"]);
+  });
+
+  it("trims pasted join messages and rejects ambiguous or incomplete IDs", () => {
+    const result = parseLobbyText("Hide on bush # KR1 has joined the lobby!;A#1 B#2;Oops#x y;#EUW");
+    expect(result.summoners).toEqual([{ gameName: "Hide on bush", tagLine: "KR1" }]);
+    expect(result.rejected).toEqual(["A#1 B#2", "Oops#x y", "#EUW"]);
   });
 
   it("caps the request at five players", () => {

@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Transcendence.Data.Repositories.Implementations;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
@@ -18,6 +20,82 @@ namespace Transcendence.Service.Core.Tests;
 
 public class SummonerStatsServiceTests
 {
+    [Fact]
+    public async Task Lobby_UsesOneRecentSoloSampleAcrossArchivesImportsAndRoles()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var player = harness.CreateSummoner();
+        player.GameNameNormalized = "TESTPLAYER";
+        player.TagLineNormalized = "NA1";
+        player.Ranks.Add(new Rank { QueueType = "RANKED_SOLO_5x5", Tier = "MASTER", LeaguePoints = 84 });
+
+        MatchParticipant Add(int date, int queue = 420) =>
+            harness.AddParticipant(player, queue, "ranked", queue.ToString(), date, 1800, 4, 2, 6, "bot");
+        Add(0).ChampionId = 101;
+        for (var i = 1; i <= 18; i++) Add(i);
+        var overlap = Add(19);
+        var excluded = Add(21);
+        Add(22, 440);
+        Add(23).Match.EndOfGameResult = "Abort";
+        Add(24).GameEndedInEarlySurrender = true;
+
+        SummonerMatchFact Summary(string id, long date, bool counts = true) => new()
+        {
+            SummonerId = player.Id, SeasonKey = "prior", QueueId = 420, MatchId = id,
+            MatchDate = date, CountsTowardRankedTotal = counts, TeamPosition = "TOP",
+            ChampionId = 222, Win = false, Kills = 0, Deaths = 2, Assists = 0
+        };
+        harness.Db.SummonerMatchFacts.AddRange(
+            Summary(overlap.Match.MatchId, 19), Summary("NA1_archived", 20),
+            Summary(excluded.Match.MatchId, 21, false));
+        await harness.Db.SaveChangesAsync();
+
+        var result = await harness.Lobby.SearchAsync("NA1",
+            [("TestPlayer", "na1"), (" testplayer ", "NA1"), ("Missing", "NA1")]);
+
+        result.Summoners.Should().HaveCount(2);
+        result.Summoners[1].Found.Should().BeFalse();
+        result.TeamAnalysis.RankedPlayers.Should().Be(1);
+        result.TeamAnalysis.AverageRankLabel.Should().Be("MASTER");
+        result.TeamAnalysis.RoleCoverage.Should().Equal("BOTTOM");
+        var found = result.Summoners[0];
+        found.StatsUnavailable.Should().BeFalse();
+        found.SoloRank!.LeaguePoints.Should().Be(84);
+        found.Overview!.TotalMatches.Should().Be(20);
+        found.Overview.LastMatchDate.Should().Be(20);
+        found.Overview.RecentWins.Take(3).Should().Equal(false, false, true);
+        found.Overview.WinRate.Should().Be(90);
+        found.Overview.KdaRatio.Should().Be(4.5);
+        found.TopChampions!.Select(c => c.Games).Should().Equal(18, 2);
+        found.TopChampions![1].ChampionId.Should().Be(222);
+        found.Roles!.Select(r => r.Games).Should().Equal(18, 2);
+        found.PrimaryRole.Should().Be("BOTTOM");
+    }
+
+    [Fact]
+    public async Task Lobby_DoesNotInventRanksOrAssignmentsFromTiesAndEmptyHistories()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var player = harness.CreateSummoner();
+        player.GameNameNormalized = "TESTPLAYER";
+        player.TagLineNormalized = "NA1";
+        player.Ranks.Add(new Rank { QueueType = "RANKED_SOLO_5x5", Tier = "UNRANKED" });
+        var other = harness.CreateSummoner();
+        other.GameName = other.GameNameNormalized = "SECOND";
+        other.TagLineNormalized = "NA1";
+        foreach (var role in new[] { "SUPPORT", "JUNGLE" })
+            harness.AddParticipant(player, 420, "ranked", "420", 3000, 1000, 1, 0, 2, role);
+        await harness.Db.SaveChangesAsync();
+
+        var result = await harness.Lobby.SearchAsync("NA1", [("TestPlayer", "NA1"), ("SECOND", "NA1")]);
+
+        result.Summoners.Should().OnlyContain(s => s.Found && !s.StatsUnavailable && s.PrimaryRole == null);
+        result.Summoners[0].Roles!.Select(r => r.Role).Should().Equal("JUNGLE", "UTILITY");
+        result.Summoners[1].Overview.Should().BeNull();
+        result.TeamAnalysis.RankedPlayers.Should().Be(0);
+        result.TeamAnalysis.RoleCoverage.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task ResolveActiveSeasonAsync_ReusesSeasonResolutionWithinTimeBucket()
     {
@@ -870,6 +948,8 @@ public class SummonerStatsServiceTests
 
         public SqliteCompatibleTranscendenceContext Db { get; }
         public SummonerStatsService Service { get; }
+        public MultiSearchService Lobby => new(
+            new SummonerRepository(Db, new RankRepository(Db)), Db, NullLogger<MultiSearchService>.Instance);
         public SummonerMatchHistoryService MatchHistory { get; }
 
         public static async Task<SummonerStatsHarness> CreateAsync()

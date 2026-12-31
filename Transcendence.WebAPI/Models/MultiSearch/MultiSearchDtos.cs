@@ -45,7 +45,8 @@ public record MultiSearchSummonerResult(
     MultiSearchOverviewStats? OverviewStats = null,
     List<MultiSearchChampionStat>? TopChampions = null,
     List<MultiSearchRoleStat>? RoleDistribution = null,
-    string? PrimaryRole = null
+    string? PrimaryRole = null,
+    bool StatsUnavailable = false
 );
 
 public record MultiSearchRankInfo(
@@ -53,7 +54,8 @@ public record MultiSearchRankInfo(
     string Division,
     int LeaguePoints,
     int Wins,
-    int Losses
+    int Losses,
+    DateTime ObservedAtUtc
 );
 
 public record MultiSearchOverviewStats(
@@ -64,7 +66,9 @@ public record MultiSearchOverviewStats(
     double AvgKills,
     double AvgDeaths,
     double AvgAssists,
-    double KdaRatio
+    double KdaRatio,
+    long? LastMatchDate,
+    List<bool> RecentWins
 );
 
 public record MultiSearchChampionStat(
@@ -86,7 +90,8 @@ public record MultiSearchTeamInsights(
     string AverageRankLabel,
     List<string> RoleCoverage,
     List<string> MissingRoles,
-    List<MultiSearchAutofillRisk> PotentialAutofills
+    List<MultiSearchAutofillRisk> PotentialAutofills,
+    int RankedPlayers
 );
 
 public record MultiSearchAutofillRisk(

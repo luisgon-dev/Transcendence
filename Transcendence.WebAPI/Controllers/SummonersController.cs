@@ -241,11 +241,11 @@ public class SummonersController(
                 SummonerLevel: s.SummonerLevel,
                 SoloRank: s.SoloRank != null
                     ? new MultiSearchRankInfo(s.SoloRank.Tier, s.SoloRank.Division, s.SoloRank.LeaguePoints,
-                        s.SoloRank.Wins, s.SoloRank.Losses)
+                        s.SoloRank.Wins, s.SoloRank.Losses, s.SoloRank.ObservedAtUtc)
                     : null,
                 FlexRank: s.FlexRank != null
                     ? new MultiSearchRankInfo(s.FlexRank.Tier, s.FlexRank.Division, s.FlexRank.LeaguePoints,
-                        s.FlexRank.Wins, s.FlexRank.Losses)
+                        s.FlexRank.Wins, s.FlexRank.Losses, s.FlexRank.ObservedAtUtc)
                     : null,
                 OverviewStats: s.Overview != null
                     ? new MultiSearchOverviewStats(
@@ -256,7 +256,9 @@ public class SummonersController(
                         s.Overview.AvgKills,
                         s.Overview.AvgDeaths,
                         s.Overview.AvgAssists,
-                        s.Overview.KdaRatio)
+                        s.Overview.KdaRatio,
+                        s.Overview.LastMatchDate,
+                        s.Overview.RecentWins.ToList())
                     : null,
                 TopChampions: s.TopChampions?.Select(c => new MultiSearchChampionStat(
                     c.ChampionId, c.Games, c.Wins, c.WinRate, c.KdaRatio)).ToList(),
@@ -265,16 +267,17 @@ public class SummonersController(
                         r.Role, r.Games,
                         Math.Round((double)r.Games / s.Overview.TotalMatches * 100.0, 1))).ToList()
                     : null,
-                PrimaryRole: s.PrimaryRole
+                PrimaryRole: s.PrimaryRole,
+                StatsUnavailable: s.StatsUnavailable
             )).ToList(),
             TeamInsights: new MultiSearchTeamInsights(
                 AverageRankScore: result.TeamAnalysis.AverageRankScore,
                 AverageRankLabel: result.TeamAnalysis.AverageRankLabel,
                 RoleCoverage: result.TeamAnalysis.RoleCoverage.ToList(),
                 MissingRoles: result.TeamAnalysis.MissingRoles.ToList(),
-                PotentialAutofills: result.TeamAnalysis.PotentialAutofills
-                    .Select(a => new MultiSearchAutofillRisk(a.GameName, a.TagLine, a.PrimaryRole, a.Note))
-                    .ToList()
+                // Kept for existing clients. Lobby IDs do not reveal a player's assigned role.
+                PotentialAutofills: [],
+                RankedPlayers: result.TeamAnalysis.RankedPlayers
             )
         );
 

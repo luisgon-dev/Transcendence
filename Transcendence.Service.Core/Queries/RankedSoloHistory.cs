@@ -18,4 +18,35 @@ internal static class RankedSoloHistory
             .Where(p => p.SummonerId == summonerId && !facts.Any(f => f.MatchId == p.Match.MatchId));
         return (facts.Where(f => f.QueueId == QueueCatalog.RankedSoloDuoQueueId && f.CountsTowardRankedTotal), imports);
     }
+
+    // Apply the limit after resolving duplicate IDs and exclusions across the two stores.
+    public static async Task<List<RecentSoloGame>> RecentAsync(
+        TranscendenceContext db, Guid summonerId, CancellationToken ct)
+    {
+        var (facts, imports) = For(db, summonerId);
+        return await facts.Select(f => new RecentSoloGame
+            {
+                MatchId = f.MatchId, MatchDate = f.MatchDate, ChampionId = f.ChampionId, Win = f.Win,
+                Kills = f.Kills, Deaths = f.Deaths, Assists = f.Assists, Role = f.TeamPosition
+            })
+            .Concat(imports.Select(p => new RecentSoloGame
+            {
+                MatchId = p.Match.MatchId, MatchDate = p.Match.MatchDate, ChampionId = p.ChampionId, Win = p.Win,
+                Kills = p.Kills, Deaths = p.Deaths, Assists = p.Assists, Role = p.TeamPosition
+            }))
+            .OrderByDescending(g => g.MatchDate).ThenByDescending(g => g.MatchId)
+            .Take(20).ToListAsync(ct);
+    }
+}
+
+internal sealed class RecentSoloGame
+{
+    public required string MatchId { get; init; }
+    public long MatchDate { get; init; }
+    public int ChampionId { get; init; }
+    public bool Win { get; init; }
+    public int Kills { get; init; }
+    public int Deaths { get; init; }
+    public int Assists { get; init; }
+    public string? Role { get; init; }
 }

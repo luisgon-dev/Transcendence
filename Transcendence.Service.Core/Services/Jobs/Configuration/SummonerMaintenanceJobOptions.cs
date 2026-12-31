@@ -18,6 +18,8 @@ public class SummonerMaintenanceJobOptions
     // the discovery lane. Non-ranked profile backfill is handled on-demand by the high-priority
     // RefreshByRiotId path instead. Re-enable only when the key budget genuinely supports it.
     public bool EnableAllModesWidening { get; set; }
+    // One queue-filtered page after a successful ranked head. No unfiltered history or backfill.
+    public bool EnableRecentQueueSample { get; set; }
     public int NewPatchRampHours { get; set; } = 48;
 
     // Self-pacing intervals for the single self-paced recurring registration (see

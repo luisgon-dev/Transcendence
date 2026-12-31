@@ -7,6 +7,7 @@ using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.Service;
 using Transcendence.Data.Repositories.Interfaces;
 using Transcendence.Service.Core.Services.Analytics;
+using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Diagnostics;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
@@ -337,10 +338,19 @@ public class SummonerMaintenanceJob(
             return;
         }
 
-        // Low-priority analytics ingestion stays ranked-head-only unless widening is explicitly enabled:
-        // all-modes/non-ranked backfill on uncovered summoners is the budget bomb that saturated discovery
-        // (see EnableAllModesWidening). ChampionAnalyticsIngestionJob is already hardcoded ranked-head-only.
         var includeAllModes = jobOptions.EnableAllModesWidening && budget.IncludeAllModes;
+        // The adaptive budget includes every successful queue. Check published Solo/Duo coverage
+        // separately so collecting other modes can never qualify the region for another sample.
+        var sampleRegion = region ?? AnalyticsRegionCatalog.GlobalRegionCode;
+        var minimumPublishedAt = evaluationUtc.AddHours(-2);
+        var sampleOneQueue = jobOptions.EnableRecentQueueSample && !includeAllModes &&
+            budget.IncludeAllModes && budget.Mode == AdaptiveThroughputBudgetMode.Balanced &&
+            !isRampActive && !requiresColdStartProgress && !forcedCatchUpActive && !apiPriorityDemandActive &&
+            discoveryQueueDepth < analyticsOptions.Value.DiscoveryQueueBackpressureSoftCap &&
+            await db.ScopeMatchCountStats.AsNoTracking().AnyAsync(row =>
+                row.Patch == activePatch.Version && row.PlatformRegion == sampleRegion &&
+                row.QueueFamily == QueueCatalog.QueueFamilyRankedSoloDuo && row.RankScope == RankTierCatalog.AllScope &&
+                row.ComputedAtUtc >= minimumPublishedAt && row.TotalMatches >= targetMatchesForPatch, ct);
         var lockTtl = TimeSpan.FromMinutes(Math.Max(2, jobOptions.RefreshLockMinutes));
 
         var sample = jobOptions.PrioritizeRankedHighEloSummoners
@@ -406,18 +416,21 @@ public class SummonerMaintenanceJob(
 
             try
             {
-                backgroundJobClient.Enqueue<ISummonerRefreshJob>(job =>
-                    job.RefreshForAnalytics(
-                        candidate.GameName,
-                        candidate.TagLine,
-                        platform,
-                        RefreshLockKeys.BuildOwnedHandle(
-                            SummonerRefreshJob.BuildAnalyticsExecutionLockKey(lockKey, forcedCatchUpActive),
-                            lockToken.Value),
-                        patchStartEpoch,
-                        activePatch.Version,
-                        includeAllModes,
-                        CancellationToken.None));
+                var handle = RefreshLockKeys.BuildOwnedHandle(
+                    SummonerRefreshJob.BuildAnalyticsExecutionLockKey(lockKey, forcedCatchUpActive), lockToken.Value);
+                if (sampleOneQueue && queued == 0)
+                {
+                    var queueId = RecentQueueSample.PickQueueId();
+                    backgroundJobClient.Enqueue<ISummonerRefreshJob>(job => job.RefreshWithQueueSample(
+                        candidate.GameName, candidate.TagLine, platform, handle, patchStartEpoch, activePatch.Version,
+                        queueId, CancellationToken.None));
+                }
+                else
+                {
+                    backgroundJobClient.Enqueue<ISummonerRefreshJob>(job => job.RefreshForAnalytics(
+                        candidate.GameName, candidate.TagLine, platform, handle, patchStartEpoch, activePatch.Version,
+                        includeAllModes, CancellationToken.None));
+                }
                 queued++;
                 if (candidate.RankTier == "EMERALD") emeraldQueued++;
                 if (candidate.RankTier == "DIAMOND") diamondQueued++;

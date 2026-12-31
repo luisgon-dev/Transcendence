@@ -96,6 +96,51 @@ public class SummonerMaintenanceJobTests
         queuedJobs[0].Args[6].Should().Be(false);
     }
 
+    [Theory]
+    [InlineData("covered", true)]
+    [InlineData("not-enough-solo", false)]
+    [InlineData("stale", false)]
+    [InlineData("other-region", false)]
+    [InlineData("other-queue", false)]
+    [InlineData("disabled", false)]
+    [InlineData("ramp", false)]
+    [InlineData("catch-up", false)]
+    [InlineData("no-budget", false)]
+    [InlineData("busy", false)]
+    public async Task QueueSamplingRequiresFreshRankedCoverageAndSpareCapacity(string scenario, bool expected)
+    {
+        var adaptivePolicy = new FixedAdaptiveBudgetPolicy(new AdaptiveThroughputBudgetDecision(
+            scenario == "catch-up" ? AdaptiveThroughputBudgetMode.CatchUp : AdaptiveThroughputBudgetMode.Balanced,
+            MaxCandidates: 10, QueueTarget: 2, IncludeAllModes: scenario != "no-budget", CoverageRatio: 1,
+            BacklogAgeMinutes: 5, RecentVelocityPerHour: 50, CandidatePressureRatio: 1));
+        await using var harness = await Harness.CreateAsync(adaptivePolicy, sampleQueues: scenario != "disabled",
+            depth: scenario == "busy" ? 5000 : 0);
+        harness.SeedActivePatch("15.2", DateTime.UtcNow.AddHours(scenario == "ramp" ? -2 : -100));
+        harness.SeedSuccessfulMatch("15.2");
+        harness.SeedSummoner("First", "NA1", DateTime.UtcNow.AddHours(-5));
+        harness.SeedSummoner("Second", "NA1", DateTime.UtcNow.AddHours(-4));
+        harness.Db.ScopeMatchCountStats.Add(new ScopeMatchCountStat
+        {
+            Patch = "15.2", PlatformRegion = scenario == "other-region" ? "EUW1" : "NA1",
+            QueueFamily = scenario == "other-queue" ? "ARAM" : "RANKED_SOLO_DUO", RankScope = "ALL",
+            ComputedAtUtc = DateTime.UtcNow.AddMinutes(scenario == "stale" ? -130 : -10),
+            TotalMatches = scenario == "not-enough-solo" ? 1 : 1000
+        });
+        await harness.Db.SaveChangesAsync();
+        var queued = new List<Job>();
+        harness.BackgroundJobClient.Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>()))
+            .Callback<Job, IState>((job, _) => queued.Add(job)).Returns("job-1");
+
+        await harness.Job.ExecuteForRegionAsync("NA1", CancellationToken.None);
+
+        queued.Should().HaveCount(2);
+        var samples = queued.Where(job => job.Method.Name == nameof(ISummonerRefreshJob.RefreshWithQueueSample)).ToList();
+        samples.Should().HaveCount(expected ? 1 : 0);
+        if (expected) ((int)samples.Single().Args[6]).Should().BeOneOf(440, 450, 1700, 1710);
+        queued.Except(samples).Should().OnlyContain(job =>
+            job.Method.Name == nameof(ISummonerRefreshJob.RefreshForAnalytics) && (bool)job.Args[6] == false);
+    }
+
     [Fact]
     public async Task ExecuteForRegionAsync_StaysRankedHeadOnly_WhenBudgetWantsAllModesButWideningDisabled()
     {
@@ -392,7 +437,9 @@ public class SummonerMaintenanceJobTests
 
         public static async Task<Harness> CreateAsync(
             IAdaptiveThroughputBudgetPolicy adaptiveBudgetPolicy,
-            MultiRegionIngestionOptions? multiRegionOptions = null)
+            MultiRegionIngestionOptions? multiRegionOptions = null,
+            bool sampleQueues = false,
+            int depth = 0)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -434,9 +481,10 @@ public class SummonerMaintenanceJobTests
                 adaptiveBudgetPolicy,
                 starvationGuardrailPolicy,
                 Mock.Of<IIngestionThroughputTelemetry>(),
-                Mock.Of<IQueueDepthProbe>(),
+                Mock.Of<IQueueDepthProbe>(probe => probe.GetEnqueuedCount(HangfireQueues.Discovery) == depth),
                 Options.Create(new SummonerMaintenanceJobOptions
                 {
+                    EnableRecentQueueSample = sampleQueues,
                     MaxCandidateSummonersPerRun = 10,
                     MaxRefreshJobsToQueuePerRun = 4,
                     DataStaleAfterMinutes = 90,

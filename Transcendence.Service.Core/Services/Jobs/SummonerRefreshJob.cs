@@ -248,8 +248,20 @@ public class SummonerRefreshJob(
     }
 
     [Queue(HangfireQueues.Discovery)]
-    public async Task RefreshForAnalytics(string gameName, string tagLine, PlatformRoute platformRoute, string lockKey,
-        long startTimeEpochSeconds, string currentPatch, bool includeAllModes, CancellationToken ct = default)
+    public Task RefreshForAnalytics(string gameName, string tagLine, PlatformRoute platformRoute, string lockKey,
+        long startTimeEpochSeconds, string currentPatch, bool includeAllModes, CancellationToken ct = default) =>
+        RefreshAnalyticsCoreAsync(gameName, tagLine, platformRoute, lockKey, startTimeEpochSeconds,
+            currentPatch, includeAllModes, null, ct);
+
+    [Queue(HangfireQueues.Discovery)]
+    public Task RefreshWithQueueSample(string gameName, string tagLine, PlatformRoute platformRoute, string lockKey,
+        long startTimeEpochSeconds, string currentPatch, int queueId, CancellationToken ct = default) =>
+        RefreshAnalyticsCoreAsync(gameName, tagLine, platformRoute, lockKey, startTimeEpochSeconds,
+            currentPatch, false, queueId, ct);
+
+    private async Task RefreshAnalyticsCoreAsync(string gameName, string tagLine, PlatformRoute platformRoute,
+        string lockKey, long startTimeEpochSeconds, string currentPatch, bool includeAllModes, int? sampleQueueId,
+        CancellationToken ct)
     {
         // Split the owned handle (fencing token) BEFORE the analytics-context parse, so the forced-
         // catch-up suffix detection still sees the real key end.
@@ -376,6 +388,33 @@ public class SummonerRefreshJob(
                 rankedHeadPersisted.PersistedCount,
                 allModesHeadPersisted,
                 nonRankedBackfillPersisted);
+
+            // Only after the primary refresh has committed. A queued job can outlive its patch,
+            // lose its rate allowance, or encounter a user refresh while waiting for a worker.
+            if (sampleQueueId is int queueId && RecentQueueSample.IsSupported(queueId) &&
+                !executionContext.AllowForcedCatchUpExecution && rankedHeadPersisted is { FailedCount: 0, DeferredCount: 0 } &&
+                ingestiblePatches.Count == 1 && ingestiblePatches.Contains(currentPatch))
+            {
+                try
+                {
+                    var result = await SyncMatchWindowAsync(
+                        gameName, tagLine, summoner.Puuid, regional, platformRoute,
+                        Math.Min(pageSize, RecentQueueSample.MaxMatches), maxPages: 1,
+                        queue: (Queue)queueId, type: null,
+                        startTimeEpochSeconds: effectiveStartTime, endTimeEpochSeconds: null,
+                        acceptablePatches: ingestiblePatches, lightweight: true,
+                        matchFilter: match => match.QueueId == queueId, shouldStop: ShouldStopAsync, ct);
+                    logger.LogInformation(
+                        "[QueueSample] {Region} queue {QueueId} patch {Patch} persisted={Count} failed={Failed} deferred={Deferred}.",
+                        platformRoute, queueId, currentPatch, result.PersistedCount, result.FailedCount, result.DeferredCount);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    // Optional work must not retry a completed ranked refresh.
+                    logger.LogWarning(error, "[QueueSample] Skipped {Region} queue {QueueId} patch {Patch}.",
+                        platformRoute, queueId, currentPatch);
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -434,7 +473,7 @@ public class SummonerRefreshJob(
         Exception? firstFetchException = null;
         var fetchFailureSamples = new List<string>(5);
         // Early-stop guard for analytics ingestion on a personal-tier Riot key: when a patch filter is in
-        // effect, the NEWEST ranked match reveals the region's current game build. If it is not on an
+        // effect, the NEWEST eligible match reveals the region's current game build. If it is not on an
         // acceptable patch, the region has not rolled out yet — every recent game is old-patch and would
         // be discarded, so we skip the rest of this summoner rather than burn the scarce Riot rate budget
         // fetching matches we will throw away.
@@ -479,6 +518,7 @@ public class SummonerRefreshJob(
             }
 
             var pageIds = matchIdPage
+                .Take(pageSize)
                 .Where(id => !string.IsNullOrWhiteSpace(id))
                 .Where(id => seenIds.Add(id))
                 .ToList();
@@ -535,7 +575,7 @@ public class SummonerRefreshJob(
                         continue;
                     }
 
-                    // Newest-first: the first ranked match decides whether this region has rolled out to
+                    // Newest-first: the first qualifying match decides whether this region has rolled out to
                     // an acceptable patch. If not, skip the whole summoner instead of fetching the rest.
                     if (!rolledOutPatchChecked && acceptablePatches is { Count: > 0 } && matchFilter(match))
                     {
@@ -544,7 +584,7 @@ public class SummonerRefreshJob(
                         {
                             regionNotOnAcceptablePatch = true;
                             logger.LogDebug(
-                                "[Refresh] Skipping {GameName}#{Tag}: region not on an acceptable patch (newest ranked match is {Patch}).",
+                                "[Refresh] Skipping {GameName}#{Tag}: region not on an acceptable patch (newest qualifying match is {Patch}).",
                                 gameName, tagLine, match.Patch);
                             break;
                         }

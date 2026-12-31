@@ -45,6 +45,7 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         foreach (var date in new[] { firstDay.AddMilliseconds(-1), firstDay, firstDay.AddYears(1), now, now })
             AddGame(db, player, region, date, "MIDDLE", true, 1, 2, 3);
         var games = db.MatchParticipants.Local.ToList();
+        games[1].Match.EndOfGameResult = "gamecomplete";
         games[^1].GameEndedInEarlySurrender = true;
         games[^2].Match.EndOfGameResult = "Abort";
         await db.SaveChangesAsync();
@@ -52,6 +53,8 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         var board = await new LeaderboardRepository(db).GetChampionAsync(region, 420, 157, null, 1, 10);
 
         board.Should().ContainSingle().Which.ChampionGames.Should().Be(1);
+        var excluded = await new LeaderboardRepository(db).GetChampionAsync(region, 420, 157, null, 2, 10);
+        excluded.Should().BeEmpty("early surrenders cannot satisfy the final minimum");
     }
 
     [Fact]

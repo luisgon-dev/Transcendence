@@ -90,43 +90,48 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? null : role.Trim().ToUpperInvariant();
         var candidateLimit = Math.Clamp(limit, 1, 100) * 4;
 
-        // Check eligibility before ranking candidates. Carry the exact match keys through
-        // the limit so the combat totals count the same games in the same database snapshot.
-        // A participant is unique on (MatchId, SummonerId).
+        // Count possible games using the covering champion index. An early surrender can
+        // only reduce that count. Read the unique match/player row for potential qualifiers
+        // and recheck the minimum after exclusions, before ranking or limiting anyone.
+        // The exact GameComplete predicate also lets PostgreSQL use column statistics
+        // while the case-insensitive fallback retains older spellings.
         var lane = normalizedRole ?? "";
         var aggregates = await db.Database.SqlQuery<ChampionCandidate>($"""
-            WITH candidates AS (
-                SELECT totals.*, s."GameName", s."TagLine", s."ProfileIconId"
-                FROM (
-                    SELECT p."SummonerId", array_agg(p."MatchId") AS match_ids,
-                           count(*)::int AS "Games", (count(*) FILTER (WHERE p."Win"))::int AS "Wins",
-                           max(m."FetchedAt") AS "UpdatedAtUtc"
+            WITH picks AS (
+                SELECT p."SummonerId", p."MatchId", m."FetchedAt",
+                       count(*) OVER (PARTITION BY p."SummonerId") AS potential_games
+                FROM "MatchParticipants" p
+                JOIN "Matches" m ON m."Id" = p."MatchId"
+                WHERE p."ChampionId" = {championId}
+                  AND ({lane} = '' OR p."TeamPosition" = {lane})
+                  AND m."Status" = {(int)FetchStatus.Success}
+                  AND m."MatchDate" >= {startMs} AND m."MatchDate" < {endMs}
+                  AND (m."EndOfGameResult" = 'GameComplete' OR upper(m."EndOfGameResult") = 'GAMECOMPLETE')
+                  AND (m."QueueId" = {queueId} OR (m."QueueId" = 0 AND m."QueueType" = {queueId.ToString()}))
+                  AND m."PlatformRegion" = {platformRegion}
+            ), totals AS (
+                SELECT e."SummonerId", count(*)::int AS "Games", (count(*) FILTER (WHERE a."Win"))::int AS "Wins",
+                       sum(a."Kills") AS "Kills", sum(a."Deaths") AS "Deaths", sum(a."Assists") AS "Assists",
+                       max(e."FetchedAt") AS "UpdatedAtUtc"
+                FROM picks e
+                CROSS JOIN LATERAL (
+                    SELECT p."Kills", p."Deaths", p."Assists", p."Win"
                     FROM "MatchParticipants" p
-                    JOIN "Matches" m ON m."Id" = p."MatchId"
-                    WHERE p."ChampionId" = {championId}
-                      AND ({lane} = '' OR p."TeamPosition" = {lane})
-                      AND m."Status" = {(int)FetchStatus.Success}
-                      AND m."MatchDate" >= {startMs} AND m."MatchDate" < {endMs}
-                      AND upper(m."EndOfGameResult") = 'GAMECOMPLETE'
+                    WHERE p."MatchId" = e."MatchId" AND p."SummonerId" = e."SummonerId"
                       AND p."GameEndedInEarlySurrender" IS NOT TRUE
-                      AND (m."QueueId" = {queueId} OR (m."QueueId" = 0 AND m."QueueType" = {queueId.ToString()}))
-                      AND m."PlatformRegion" = {platformRegion}
-                    GROUP BY p."SummonerId"
-                    HAVING count(*) >= {minimumGames}
-                ) totals
-                JOIN "Summoners" s ON s."Id" = totals."SummonerId"
-                WHERE s."GameName" IS NOT NULL AND s."TagLine" IS NOT NULL
-                ORDER BY totals."Games" DESC, totals."Wins" DESC, totals."SummonerId"
-                LIMIT {candidateLimit}
+                    LIMIT 1
+                ) a
+                WHERE e.potential_games >= {minimumGames}
+                GROUP BY e."SummonerId"
+                HAVING count(*) >= {minimumGames}
             )
-            SELECT c."SummonerId", c."GameName", c."TagLine", c."ProfileIconId",
-                   c."Games", c."Wins", c."UpdatedAtUtc", combat.*
-            FROM candidates c
-            CROSS JOIN LATERAL (
-                SELECT sum(p."Kills") AS "Kills", sum(p."Deaths") AS "Deaths", sum(p."Assists") AS "Assists"
-                FROM unnest(c.match_ids) AS game(id)
-                JOIN "MatchParticipants" p ON p."MatchId" = game.id AND p."SummonerId" = c."SummonerId"
-            ) combat
+            SELECT t."SummonerId", s."GameName", s."TagLine", s."ProfileIconId",
+                   t."Games", t."Wins", t."Kills", t."Deaths", t."Assists", t."UpdatedAtUtc"
+            FROM totals t
+            JOIN "Summoners" s ON s."Id" = t."SummonerId"
+            WHERE s."GameName" IS NOT NULL AND s."TagLine" IS NOT NULL
+            ORDER BY t."Games" DESC, t."Wins" DESC, t."SummonerId"
+            LIMIT {candidateLimit}
             """).ToListAsync(ct);
 
         if (aggregates.Count == 0)

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 
 import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
 import { BackendErrorCard } from "@/components/BackendErrorCard";
+import { TierListCoverage } from "@/components/TierListCoverage";
 import { TierListFilterBar } from "@/components/TierListFilterBar";
 import { TierListTable } from "@/components/TierListTable";
 import { Badge } from "@/components/ui/Badge";
@@ -230,7 +231,7 @@ export default async function TierListPage({
             {ready ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="type-tabular tabular-nums">{entries.length} champions</span>
+                <span className="type-tabular tabular-nums">{entries.length} {entries.length === 1 ? "champion" : "champions"}</span>
               </>
             ) : null}
             {tierlist.computedAtUtc ? (
@@ -266,21 +267,12 @@ export default async function TierListPage({
       />
 
       {ready && normalizedSample ? (
-        <details className="mx-1 text-xs leading-relaxed text-muted">
-          <summary className="cursor-pointer py-1 hover:text-fg">
-            {normalizedSample.sampleSize.toLocaleString("en-US")} recorded picks
-            {normalizedSample.status !== "sufficient" || normalizedSample.isProvisional ? (
-              <span className="ml-2 text-warning">{normalizedSample.isProvisional ? "Early patch" : "Low sample"}</span>
-            ) : null}
-            <span className="ml-2 underline underline-offset-2">About the data</span>
-          </summary>
-          <p className="max-w-prose pt-1 text-sm">
-            Each pick counts one player’s game on a champion. The total includes hidden picks.
-            {queueOption.hasRoles && (!roleParam || roleParam === "ALL")
-              ? " The all-lanes view counts only each champion’s most played lane." : ""}
-            {" "}Ranks use the latest observation for each player. The win rate for the rows shown is weighted by games.
-          </p>
-        </details>
+        <TierListCoverage
+          scope={scope}
+          sample={normalizedSample}
+          rankSamples={tierlist.rankSamples}
+          primaryLanes={queueOption.hasRoles && (!roleParam || roleParam === "ALL")}
+        />
       ) : null}
 
       {ready && tierScopeConfidence && tierScopeConfidence !== "RESOLVED" ? (

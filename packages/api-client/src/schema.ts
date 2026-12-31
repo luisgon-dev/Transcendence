@@ -8119,6 +8119,12 @@ export interface components {
             totalEntryCount: number;
             /** Format: int32 */
             offMetaCount: number;
+            rankSamples?: components["schemas"]["TierListRankSample"][] | null;
+        };
+        TierListRankSample: {
+            rankTier: string;
+            /** Format: int32 */
+            picks: number;
         };
         /**
          * Format: int32

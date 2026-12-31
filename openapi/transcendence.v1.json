@@ -16801,6 +16801,30 @@
           "offMetaCount": {
             "type": "integer",
             "format": "int32"
+          },
+          "rankSamples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TierListRankSample"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "TierListRankSample": {
+        "required": [
+          "picks",
+          "rankTier"
+        ],
+        "type": "object",
+        "properties": {
+          "rankTier": {
+            "type": "string"
+          },
+          "picks": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false

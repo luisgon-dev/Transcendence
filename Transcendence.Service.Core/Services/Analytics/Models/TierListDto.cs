@@ -66,6 +66,9 @@ public record TierListEntry(
     public bool IsOffMeta => !IsLowSample && PickRate < TieringOptions.MinimumPickShare;
 }
 
+/// <summary>Champion picks at one recorded rank, before hiding off-meta or small samples.</summary>
+public sealed record TierListRankSample(string RankTier, int Picks);
+
 /// <summary>
 /// Complete tier list response grouped by tier grade.
 /// </summary>
@@ -80,5 +83,6 @@ public record TierListResponse(
     DateTime? ComputedAtUtc = null,
     string QueueFamily = "RANKED_SOLO_DUO",
     TierScopeConfidence Confidence = TierScopeConfidence.INSUFFICIENT,
-    AnalyticsPatchSelection? PatchSelection = null
+    AnalyticsPatchSelection? PatchSelection = null,
+    IReadOnlyList<TierListRankSample>? RankSamples = null
 );

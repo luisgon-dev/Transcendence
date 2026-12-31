@@ -354,6 +354,8 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
 
 `GET /api/lol/analytics/tierlist` compares champions within their role and selected scope. When `role` is omitted the overview uses each champion's most-played role. Queues without lanes use one population.
 
+- Optional `rankSamples` lists recorded picks by `rankTier`, largest first. Each row has an integer `picks` count. The sum is `sample.sampleSize`, including hidden low-sample and off-meta picks. It counts one participant per champion appearance. Multiple participants can come from the same match. `UNRANKED` means no rank was recorded. Empty boards and inconsistent publications omit the breakdown or return null.
+- Rank shares describe observed picks. They do not estimate the rank distribution of the entire ladder. Raw rates weight each observation equally.
 - `strengthScore` is the signed win-rate difference from `roleBaseline`, shrunk toward zero with an empirical-Bayes prior. `metaScore` weights that difference by pick share and adds a bounded popularity adjustment scaled by sample confidence. Bans contribute only to the separate `contestedScore` because they have no assigned lane.
 - Absolute cutoffs on `metaScore` determine the numeric `tier` and string `grade` (S/A/B/C/D). A tier can be empty. The API orders by grade, then descending meta score, descending `games` and ascending champion ID. One-based `rank` follows the selected filters.
 - Picks below the adaptive game minimum have `isLowSample=true` and grade B. Use `includeLowSample=true` to show them.

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CoachingDashboardShell } from "./CoachingShell";
 import { CoachingDashboardWorkspace } from "./CoachingDashboardWorkspace";
 import { CoachingGoalsPanel } from "./CoachingGoalsPanel";
 import { CoachingMatchReviewWorkspace } from "./CoachingMatchReviewWorkspace";
@@ -61,7 +62,7 @@ describe("coaching dashboard", () => {
   it("shows the observed coverage, paired benchmark details, review links, and a sign-in state", async () => {
     const user = userEvent.setup({ delay: null });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 401 })));
-    render(<CoachingDashboardWorkspace dashboard={dashboard} profileHref={PROFILE} displayName="Kronic#NA1" region="NA" champions={champions} />);
+    render(<CoachingDashboardShell><CoachingDashboardWorkspace dashboard={dashboard} profileHref={PROFILE} displayName="Kronic#NA1" region="NA" champions={champions} /></CoachingDashboardShell>);
     expect(screen.getByRole("heading", { name: "Performance review" })).toBeTruthy();
     expect(screen.getByText("18/20")).toBeTruthy();
     expect(screen.getByText(/archived games have only summary history/)).toBeTruthy();

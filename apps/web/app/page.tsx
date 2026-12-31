@@ -16,8 +16,7 @@ import { cn } from "@/lib/cn";
 import {
   crawledPlatformCount,
   formatCompactCount,
-  formatCount,
-  type DatasetStats
+  formatCount
 } from "@/lib/datasetStats";
 import { fetchDatasetStats } from "@/lib/datasetStatsServer";
 import { getBackendBaseUrl } from "@/lib/env";
@@ -98,7 +97,7 @@ type HomeLiveData = {
 // degrades the hero and lane board to their fallbacks instead of crashing the
 // root page. Rank is pinned to the tier list's default (Emerald+) so the
 // preview matches where its links lead.
-async function loadHomeLiveData(): Promise<HomeLiveData> {
+const loadHomeLiveData = cache(async (): Promise<HomeLiveData> => {
   await connection();
   try {
     const [{ version, champions }, tierListRes] = await Promise.all([
@@ -120,7 +119,7 @@ async function loadHomeLiveData(): Promise<HomeLiveData> {
   } catch {
     return { version: "", champions: {}, patch: null, patchSelection: null, tierEntries: [] };
   }
-}
+});
 
 const loadVerifiedMain = cache(async (): Promise<RiotAccountLink | null> => {
   try {
@@ -153,8 +152,8 @@ async function MainAccountLink() {
 // backend could not determine are left out rather than shown as zero.
 const DATASET_LINE_LAYOUT = "relative mt-8 flex min-h-[124px] flex-wrap content-start items-center justify-between gap-x-6 gap-y-3 border-t border-border/60 pt-5 sm:min-h-[84px] lg:min-h-[60px]";
 
-async function DatasetLine({ statsPromise }: { statsPromise: Promise<DatasetStats | null> }) {
-  const stats = await statsPromise;
+async function DatasetLine() {
+  const stats = await fetchDatasetStats();
   const figure = "type-tabular font-semibold text-fg tabular-nums";
   return (
     <div className={DATASET_LINE_LAYOUT}>
@@ -196,69 +195,64 @@ async function DatasetLine({ statsPromise }: { statsPromise: Promise<DatasetStat
   );
 }
 
-export default async function LandingPage() {
-  const datasetStatsPromise = fetchDatasetStats();
-  const { version, champions, patch, patchSelection, tierEntries } = await loadHomeLiveData();
+function SearchHeading() {
+  return <h1 id="home-heading" className="type-display mt-4">Find your League profile</h1>;
+}
 
-  // Preserve the published board order for the headline and the lane previews.
-  const strongest = tierEntries.filter((entry) => !entry.isLowSample && !entry.isOffMeta);
-  const starters = new Map(selectStarterPicks(tierEntries, champions).map((p) => [p.role, p]));
-  const lanes = LANE_ROLES.map((role) => ({
-    role,
-    picks: strongest.filter((entry) => entry.role === role).slice(0, 3),
-    starter: starters.get(role)
-  })).filter((lane) => lane.picks.length > 0);
+async function FeaturedPick() {
+  const { champions, patch, tierEntries } = await loadHomeLiveData();
+  const lead = tierEntries.find((entry) => !entry.isLowSample && !entry.isOffMeta);
+  const leadChamp = lead && champions[String(lead.championId)];
+  if (!lead || !leadChamp) return <SearchHeading />;
 
-  const lead = strongest[0];
-  const leadChamp = lead ? champions[String(lead.championId)] : undefined;
+  return (
+    <>
+      <div aria-hidden className="landing-hero-art">
+        <Image
+          src={`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${leadChamp.id}_0.jpg`}
+          alt=""
+          fill
+          preload
+          quality={55}
+          sizes="(min-width: 1440px) 936px, (min-width: 1024px) calc(68vw - 44px), (min-width: 768px) calc(100vw - 48px), calc(100vw - 32px)"
+          className="object-cover object-[50%_22%]"
+        />
+      </div>
+      <div className="pt-32 sm:pt-40 lg:pt-0">
+        <p className="type-kicker text-muted">
+          {patch ? `Patch ${patch} · ` : null}Emerald+
+        </p>
+        <h1 id="home-heading" className="type-display mt-4">
+          {championDisplayName(leadChamp)} tops the {roleDisplayLabel(lead.role).toLowerCase()} tier list.
+        </h1>
+        <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <TierBadge tier={lead.tier} size="md" />
+          <DataBar value={lead.winRate} games={lead.games} />
+          <span className="type-note type-tabular text-muted tabular-nums">
+            {formatGames(lead.games)} games · {formatPercent(lead.pickRate)} pick ·{" "}
+            {formatPercent(lead.banRate)} ban
+          </span>
+          <Link
+            href={`/lol/champions/${lead.championId}?role=${lead.role}`}
+            className={INLINE_LINK}
+          >
+            Builds and matchups
+            <ArrowCornerIcon className="h-3 w-3" />
+          </Link>
+        </div>
+      </div>
+    </>
+  );
+}
 
+export default function LandingPage() {
   return (
     <div className="grid gap-8 md:gap-10">
       <section aria-labelledby="home-heading" className="landing-hero">
-        {leadChamp ? (
-          // The art is data too: it is always the strongest pick on the current patch.
-          <div aria-hidden className="landing-hero-art">
-            <Image
-              src={`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${leadChamp.id}_0.jpg`}
-              alt=""
-              fill
-              preload
-              quality={55}
-              sizes="(min-width: 1440px) 936px, (min-width: 1024px) calc(68vw - 44px), (min-width: 768px) calc(100vw - 48px), calc(100vw - 32px)"
-              className="object-cover object-[50%_22%]"
-            />
-          </div>
-        ) : null}
-
-        <div className={cn("relative max-w-xl lg:my-auto", leadChamp && "pt-32 sm:pt-40 lg:pt-0")}>
-          {lead ? (
-            <p className="type-kicker text-muted">
-              {patch ? `Patch ${patch} · ` : null}Emerald+
-            </p>
-          ) : null}
-          <h1 id="home-heading" className="type-display mt-4">
-            {lead
-              ? `${championDisplayName(leadChamp)} tops the ${roleDisplayLabel(lead.role).toLowerCase()} tier list.`
-              : "Find your League profile"}
-          </h1>
-
-          {lead ? (
-            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <TierBadge tier={lead.tier} size="md" />
-              <DataBar value={lead.winRate} games={lead.games} />
-              <span className="type-note type-tabular text-muted tabular-nums">
-                {formatGames(lead.games)} games · {formatPercent(lead.pickRate)} pick ·{" "}
-                {formatPercent(lead.banRate)} ban
-              </span>
-              <Link
-                href={`/lol/champions/${lead.championId}?role=${lead.role}`}
-                className={INLINE_LINK}
-              >
-                Builds and matchups
-                <ArrowCornerIcon className="h-3 w-3" />
-              </Link>
-            </div>
-          ) : null}
+        <div className="max-w-xl lg:my-auto">
+          <Suspense fallback={<SearchHeading />}>
+            <FeaturedPick />
+          </Suspense>
 
           <div className="mt-8 grid gap-3">
             <GlobalSearchLauncher className="h-14 w-full ring-offset-surface" />
@@ -271,10 +265,55 @@ export default async function LandingPage() {
         </div>
 
         <Suspense fallback={<div aria-hidden className={DATASET_LINE_LAYOUT} />}>
-          <DatasetLine statsPromise={datasetStatsPromise} />
+          <DatasetLine />
         </Suspense>
       </section>
 
+      <Suspense fallback={null}>
+        <LanePreviews />
+      </Suspense>
+
+      <section aria-labelledby="phases-heading" className="grid gap-4">
+        <h2 id="phases-heading" className="type-title text-fg">
+          From champ select to post-game
+        </h2>
+        <ol className="grid gap-px overflow-hidden rounded-panel border border-border bg-border md:grid-cols-3">
+          {GAME_PHASES.map((step) => (
+            <li key={step.href} className="max-w-none bg-surface">
+              <Link
+                href={step.href}
+                className={cn(
+                  "group flex h-full flex-col gap-1.5 p-5 transition-colors hover:bg-surface-2/55 sm:p-6",
+                  FOCUS_RING_INSET
+                )}
+              >
+                <span className="type-note text-muted">{step.phase}</span>
+                <span className="type-title flex items-start justify-between gap-3 text-fg transition-colors group-hover:text-primary">
+                  {step.title}
+                  <ArrowCornerIcon className="mt-1.5 h-4 w-4 shrink-0 text-muted transition-[color,transform] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary motion-reduce:transform-none" />
+                </span>
+                <span className="type-note text-muted">{step.description}</span>
+              </Link>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </div>
+  );
+}
+
+async function LanePreviews() {
+  const { version, champions, patchSelection, tierEntries } = await loadHomeLiveData();
+  const strongest = tierEntries.filter((entry) => !entry.isLowSample && !entry.isOffMeta);
+  const starters = new Map(selectStarterPicks(tierEntries, champions).map((p) => [p.role, p]));
+  const lanes = LANE_ROLES.map((role) => ({
+    role,
+    picks: strongest.filter((entry) => entry.role === role).slice(0, 3),
+    starter: starters.get(role)
+  })).filter((lane) => lane.picks.length > 0);
+
+  return (
+    <>
       <AnalyticsPatchNotice selection={patchSelection} />
 
       {lanes.length > 0 ? (
@@ -391,32 +430,6 @@ export default async function LandingPage() {
           </div>
         </section>
       ) : null}
-
-      <section aria-labelledby="phases-heading" className="grid gap-4">
-        <h2 id="phases-heading" className="type-title text-fg">
-          From champ select to post-game
-        </h2>
-        <ol className="grid gap-px overflow-hidden rounded-panel border border-border bg-border md:grid-cols-3">
-          {GAME_PHASES.map((step) => (
-            <li key={step.href} className="max-w-none bg-surface">
-              <Link
-                href={step.href}
-                className={cn(
-                  "group flex h-full flex-col gap-1.5 p-5 transition-colors hover:bg-surface-2/55 sm:p-6",
-                  FOCUS_RING_INSET
-                )}
-              >
-                <span className="type-note text-muted">{step.phase}</span>
-                <span className="type-title flex items-start justify-between gap-3 text-fg transition-colors group-hover:text-primary">
-                  {step.title}
-                  <ArrowCornerIcon className="mt-1.5 h-4 w-4 shrink-0 text-muted transition-[color,transform] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary motion-reduce:transform-none" />
-                </span>
-                <span className="type-note text-muted">{step.description}</span>
-              </Link>
-            </li>
-          ))}
-        </ol>
-      </section>
-    </div>
+    </>
   );
 }

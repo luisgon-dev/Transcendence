@@ -51,8 +51,8 @@ function MetricRow({ metric }: { metric: CoachingMetric }) {
   </tr>;
 }
 
-export function CoachingDashboardWorkspace({ dashboard, profileHref, displayName, region, champions }: {
-  dashboard: CoachingDashboard; profileHref: string; displayName: string; region: string; champions: ChampionMap | null;
+export function CoachingDashboardWorkspace({ hasSession = true, dashboard, profileHref, displayName, region, champions }: {
+  hasSession?: boolean; dashboard: CoachingDashboard; profileHref: string; displayName: string; region: string; champions: ChampionMap | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -143,7 +143,7 @@ export function CoachingDashboardWorkspace({ dashboard, profileHref, displayName
     </>}
 
     <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(20rem,1fr)]">
-      <div className="min-w-0 xl:col-start-2 xl:row-start-1"><CoachingGoalsPanel key={dashboard.summonerId} dashboard={dashboard} champions={champions} /></div>
+      <div className="min-w-0 xl:col-start-2 xl:row-start-1"><CoachingGoalsPanel key={`${dashboard.summonerId}:${hasSession}`} hasSession={hasSession} dashboard={dashboard} champions={champions} /></div>
       <Card className="min-w-0 p-4 sm:p-5 xl:col-start-1 xl:row-start-1">
         <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="type-section">Recent games</h2><p className="mt-1 text-sm text-muted">Choose a game for a timestamped post-game review.</p></div><span className="text-sm tabular-nums text-muted">{dashboard.recentGames.length} games</span></div>
         {dashboard.recentGames.length ? <ul className="mt-4 divide-y divide-border border-y border-border">

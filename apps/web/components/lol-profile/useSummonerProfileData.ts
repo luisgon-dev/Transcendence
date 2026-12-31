@@ -159,7 +159,9 @@ export function useSummonerRefreshPolling({
       controller.signal.throwIfAborted();
       if (!res.ok) {
         setAccepted(null);
-        setError(pickApiError(res.status, json));
+        setError(res.status === 401
+          ? { code: "REFRESH_SIGN_IN", message: "Sign in to refresh this profile." }
+          : pickApiError(res.status, json));
         return;
       }
       const operation = acceptedOperation(json);

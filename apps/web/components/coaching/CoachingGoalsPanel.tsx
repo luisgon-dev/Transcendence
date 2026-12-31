@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { SignInLink } from "@/components/SignInLink";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/Button";
@@ -25,9 +25,9 @@ async function goalRequest<T>(path: string, options: RequestInit = {}) {
   }, { timeoutMs: 12_000 });
 }
 
-export function CoachingGoalsPanel({ dashboard, champions }: { dashboard: CoachingDashboard; champions: ChampionMap | null }) {
+export function CoachingGoalsPanel({ dashboard, champions, hasSession = true }: { hasSession?: boolean; dashboard: CoachingDashboard; champions: ChampionMap | null }) {
   const [goals, setGoals] = useState<CoachingGoal[]>([]);
-  const [status, setStatus] = useState<GoalsStatus>("loading");
+  const [status, setStatus] = useState<GoalsStatus>(hasSession ? "loading" : "signedOut");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -54,10 +54,11 @@ export function CoachingGoalsPanel({ dashboard, champions }: { dashboard: Coachi
   }, [path]);
 
   useEffect(() => {
+    if (!hasSession) return;
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [hasSession, load]);
 
   function resetForm() { setEditing(null); setTarget(""); setError(null); }
 
@@ -100,7 +101,7 @@ export function CoachingGoalsPanel({ dashboard, champions }: { dashboard: Coachi
     {status === "loading" ? <div className="mt-4 grid gap-2" aria-busy="true"><Skeleton className="h-10" /><Skeleton className="h-20" /></div> : null}
     {status === "signedOut" ? <div className="mt-4 space-y-3 rounded-control border border-border bg-surface-2/50 p-4">
       <p className="text-sm text-fg">Sign in to set a target and track your next analyzed games against it.</p>
-      <Link href="/account/login" className={buttonClassName({ size: "sm" })}>Sign in</Link>
+      <SignInLink className={buttonClassName()} />
     </div> : null}
     {status === "error" ? <Button className="mt-4" variant="outline" size="sm" onClick={() => { setStatus("loading"); void load(); }}>Try again</Button> : null}
     {status === "ready" ? <>

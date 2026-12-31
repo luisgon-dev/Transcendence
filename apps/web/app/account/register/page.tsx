@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useActionState, useState } from "react";
 
+import { accountEntry, safeReturnPath } from "@/lib/authReturn";
 import { registerAction } from "@/app/account/actions";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -10,6 +12,15 @@ import { Input } from "@/components/ui/Input";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 
 export default function RegisterPage() {
+  return (
+    <Suspense fallback={<p className="type-ui text-muted" role="status">Loading account options…</p>}>
+      <RegisterForm />
+    </Suspense>
+  );
+}
+
+function RegisterForm() {
+  const returnTo = safeReturnPath(useSearchParams().get("returnTo"));
   const [state, formAction, pending] = useActionState(
     registerAction,
     { error: null as string | null }
@@ -28,6 +39,7 @@ export default function RegisterPage() {
             </h1>
 
             <form action={formAction} className="mt-6 grid gap-4">
+              <input type="hidden" name="returnTo" value={returnTo} />
               <label className="grid gap-1.5">
                 <span className="field-label">Email</span>
                 <Input
@@ -89,7 +101,7 @@ export default function RegisterPage() {
               Already have an account?{" "}
               <Link
                 className="font-semibold text-primary transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/24 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-                href="/account/login"
+                href={accountEntry("login", returnTo)}
               >
                 Sign in
               </Link>

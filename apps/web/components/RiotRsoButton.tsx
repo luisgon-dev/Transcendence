@@ -28,6 +28,7 @@ export function RiotRsoButton({
         className="h-11 w-full"
       />
       <Link
+        prefetch={false}
         href={href}
         className="type-ui flex min-h-11 items-center justify-center rounded-control border border-border bg-surface px-4 font-semibold text-fg transition hover:border-primary/45 hover:bg-surface-2"
       >

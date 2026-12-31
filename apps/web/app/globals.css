@@ -530,7 +530,7 @@ body::before {
     font-size: 0.75rem; letter-spacing: 0.06em; font-weight: 600; text-transform: uppercase;
     color: color-mix(in oklch, var(--t-fg), transparent 20%);
   }
-  .field-note { font-size: 0.8125rem; line-height: 1.6; color: color-mix(in oklch, var(--t-fg), transparent 40%); }
+  .field-note { font-size: 0.8125rem; line-height: 1.6; color: var(--t-muted); }
   .field-error {
     border-radius: var(--radius-control);
     border: 1px solid color-mix(in oklch, var(--t-danger), transparent 70%);

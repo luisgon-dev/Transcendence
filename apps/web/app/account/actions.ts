@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { safeReturnPath } from "@/lib/authReturn";
 import { clearAuthCookies, getAuthCookies, setAuthCookies, type AuthTokenResponse } from "@/lib/authCookies";
 import { logEvent } from "@/lib/serverLog";
 import { getTrnClient } from "@/lib/trnClient";
@@ -70,7 +71,7 @@ async function authenticate(
   const token = data as AuthTokenResponse;
   await setAuthCookies(token);
   revalidateAuthShell();
-  redirect("/account/favorites");
+  redirect(safeReturnPath(formData.get("returnTo")));
 }
 
 export async function loginAction(

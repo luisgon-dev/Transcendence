@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { setAuthCookies, type AuthTokenResponse } from "@/lib/authCookies";
 import { normalizeLolRegionSlug } from "@/lib/lolRegions";
+import { accountEntry } from "@/lib/authReturn";
 import {
   appendRsoResult,
   normalizeRsoMode,
@@ -44,7 +45,7 @@ export async function GET(request: NextRequest) {
     await clearRsoCookies();
     const reason = providerError === "access_denied" ? "cancelled" : "invalid-state";
     return NextResponse.redirect(
-      new URL(appendRsoResult(mode === "link" ? returnTo : "/account/login", "riotError", reason), request.url)
+      new URL(appendRsoResult(mode === "link" ? returnTo : accountEntry("login", returnTo), "riotError", reason), request.url)
     );
   }
 
@@ -77,7 +78,7 @@ export async function GET(request: NextRequest) {
     if (!data?.tokens) {
       await clearRsoCookies();
       return NextResponse.redirect(
-        new URL(appendRsoResult("/account/login", "riotError", `login-${response.status}`), request.url)
+        new URL(appendRsoResult(accountEntry("login", returnTo), "riotError", `login-${response.status}`), request.url)
       );
     }
 
@@ -87,7 +88,7 @@ export async function GET(request: NextRequest) {
   } catch {
     await clearRsoCookies();
     return NextResponse.redirect(
-      new URL(appendRsoResult(mode === "link" ? returnTo : "/account/login", "riotError", "unavailable"), request.url)
+      new URL(appendRsoResult(mode === "link" ? returnTo : accountEntry("login", returnTo), "riotError", "unavailable"), request.url)
     );
   }
 }

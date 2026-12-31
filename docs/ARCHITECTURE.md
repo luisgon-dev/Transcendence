@@ -821,6 +821,11 @@ The web app never exposes backend tokens to browser JS:
   its latest indexed `LiveGameSnapshot`; fresh `in_game` rows sort first and link directly into a
   pre-populated live scout. The stable worker profile keeps `poll-live-games` enabled and restricts
   polling to opted-in favorites under the configured request budget.
+- Email login, registration and Riot sign-in share a validated return destination.
+  The server accepts public League paths and Favorites, preserving known game
+  filters. Invalid destinations fall back to Favorites. Signing in never repeats
+  a pending mutation automatically. Visitors can review the profile and request
+  a refresh after returning.
 - Logout flow revokes refresh tokens server-side via `POST /api/auth/logout` before cookie clear.
 - Password recovery stores only a SHA-256 hash of each random one-time token in `UserPasswordResetTokens`; SMTP delivers the raw token in a short-lived `/account/reset-password` link. Issuing a newer token invalidates older links, and completing a reset atomically updates the PBKDF2 password hash, clears account lockout, consumes outstanding reset tokens, and revokes all refresh sessions. Initiation responses do not reveal whether an email is registered.
 - **Client-IP forwarding for rate limiting.** The BFF resolves the real client IP (`lib/clientIp.ts`: `cf-connecting-ip` → `x-real-ip` → the rightmost, edge-appended `X-Forwarded-For` entry) and forwards it so the backend's per-IP limiters partition on the true client. The `/api/trn/*` proxy **strips** any client-supplied `X-Forwarded-For` and re-sets that single trusted value, so a forged chain can't spoof the per-IP read caps or masquerade as internal. The auth routes (`login`/`register`/`refresh`) reach the backend via the generated client rather than the proxy, so they forward the same header explicitly — without it, every auth request collapsed onto the BFF's own address (one global window = a trivial site-wide login/refresh DoS and defeated per-attacker brute-force isolation).

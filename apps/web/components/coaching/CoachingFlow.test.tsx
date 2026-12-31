@@ -12,7 +12,11 @@ import { CoachingReviewTimeline, closestFrame } from "./CoachingReviewTimeline";
 import type { CoachingDashboard, CoachingGame, CoachingGoal, CoachingReview } from "@/lib/coachingTypes";
 
 const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+  usePathname: () => "/lol/summoners/na/Kronic-NA1/coaching",
+  useSearchParams: () => new URLSearchParams("window=20")
+}));
 const PROFILE = "/lol/summoners/na/Kronic-NA1";
 const game: CoachingGame = {
   matchId: "NA1_1", matchDate: Date.UTC(2026, 10, 21), patch: "16.22", region: "NA1", championId: 103,
@@ -80,12 +84,21 @@ describe("coaching dashboard", () => {
     const comparison = screen.getByRole("region", { name: "Performance comparison table" });
     expect(within(comparison).getByText("No comparison")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Review game/ }).getAttribute("href")).toBe(`${PROFILE}/matches/NA1_1/review`);
-    expect(await screen.findByRole("link", { name: "Sign in" }, { timeout: 5000 })).toBeTruthy();
+    const signIn = await screen.findByRole("link", { name: "Sign in" }, { timeout: 5000 });
+    expect(new URL(signIn.getAttribute("href")!, "https://example.org").searchParams.get("returnTo"))
+      .toBe("/lol/summoners/na/Kronic-NA1/coaching?window=20");
     await user.click(screen.getByRole("combobox", { name: "Benchmark rank" }));
     await user.click(await screen.findByRole("option", { name: "Diamond" }));
     await user.click(screen.getByRole("button", { name: "Apply filters" }));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith(`${PROFILE}/coaching?window=20&rankTier=DIAMOND`, { scroll: false }));
   }, 15_000);
+
+  it("skips the account request when the visitor has no session", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    render(<CoachingGoalsPanel dashboard={dashboard} champions={champions} hasSession={false} />);
+    expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it("saves and removes an account goal using the authenticated endpoint and transparent target units", async () => {
     const goal: CoachingGoal = { id: "goal-id", summonerId: dashboard.summonerId, metric: "csAt15", label: "CS at 15 minutes",

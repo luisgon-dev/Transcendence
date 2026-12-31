@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useActionState } from "react";
 
+import { accountEntry, safeReturnPath } from "@/lib/authReturn";
 import { loginAction } from "@/app/account/actions";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -12,6 +14,15 @@ import { RiotAuthNotice } from "@/components/RiotAuthNotice";
 import { RiotRsoButton } from "@/components/RiotRsoButton";
 
 export default function LoginPage() {
+  return (
+    <Suspense fallback={<p className="type-ui text-muted" role="status">Loading account options…</p>}>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
+  const returnTo = safeReturnPath(useSearchParams().get("returnTo"));
   const [state, formAction, pending] = useActionState(
     loginAction,
     { error: null as string | null }
@@ -28,7 +39,7 @@ export default function LoginPage() {
 
             <RiotAuthNotice />
             <div className="mt-6">
-              <RiotRsoButton mode="login" returnTo="/account/favorites" label="Continue with Riot" />
+              <RiotRsoButton mode="login" returnTo={returnTo} label="Continue with Riot" />
             </div>
             <p className="mt-2 text-xs leading-5 text-muted">
               Riot shares your verified Riot ID and account identifier. Transcendence uses the
@@ -41,6 +52,7 @@ export default function LoginPage() {
             </div>
 
             <form action={formAction} className="grid gap-4">
+              <input type="hidden" name="returnTo" value={returnTo} />
               <label className="grid gap-1.5">
                 <span className="field-label">Email</span>
                 <Input
@@ -87,7 +99,7 @@ export default function LoginPage() {
               New here?{" "}
               <Link
                 className="font-semibold text-primary transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/24 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-                href="/account/register"
+                href={accountEntry("register", returnTo)}
               >
                 Create an account
               </Link>

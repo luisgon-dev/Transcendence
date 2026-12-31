@@ -439,9 +439,12 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   and between tier and champion fills. Both warmers select champions from published ranked solo
   role totals. Before publication, the adaptive warmer checks only for the existence of raw games
   to decide whether to enqueue ingestion. Default-profile warming checks pressure before every
-  batch. It uses the incremental
-  budget on patches with complete synergy facts. The raw fallback requires the backfill budget.
-  Only completed champions advance their coverage timestamps.
+  batch. Discovery and each batch acquire separate maintenance slices within one run deadline.
+  The first champion commits independently. A successful group under 15 seconds allows up to
+  four profiles in the next rank join on patches with complete synergy facts. A slow or failed
+  group shrinks the next read to one. The raw fallback always needs backfill budget and one
+  champion at a time. Only completed profiles advance their coverage timestamps. Populated
+  legacy top-ten results are eligible for replacement on their next turn even within six hours.
 - Worker cache factories pass the job deadline to database queries. Both hosts wait for the
   factory to finish using its scoped database context before releasing it. Web requests that
   disconnect still allow their fills to complete. On worker expiry, unfilled keys populate on demand.

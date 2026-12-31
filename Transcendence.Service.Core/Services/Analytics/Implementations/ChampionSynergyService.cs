@@ -137,7 +137,7 @@ public sealed partial class ChampionSynergyService(
             .ToDictionaryAsync(row => row.ScopeKey, ct);
         var cutoff = DateTime.UtcNow.AddHours(-6);
         var due = keys.Where(kv => !existing.TryGetValue(SnapshotKey(kv.Key), out var row) ||
-                                   row.ComputedAtUtc <= cutoff).ToArray();
+                                   row.ComputedAtUtc <= cutoff || NeedsPartnerUpgrade(row.Payload)).ToArray();
         if (due.Length == 0) return;
         var targets = due.Select(kv => kv.Value).ToArray();
         var results = compact
@@ -163,6 +163,19 @@ public sealed partial class ChampionSynergyService(
         await context.SaveChangesAsync(ct);
         for (var i = 0; i < due.Length; i++)
             await cache.SetAsync(due[i].Key, results[i], CacheOptions, tags: ["analytics"], cancellationToken: ct);
+    }
+
+    private static bool NeedsPartnerUpgrade(string payload)
+    {
+        // A top-ten snapshot can still be inside the normal refresh window.
+        // Replace it on its next scheduled turn, without touching the page read.
+        try
+        {
+            var saved = JsonSerializer.Deserialize<ChampionSynergiesResponse>(payload);
+            return saved is null ||
+                   (saved.TotalGames > 0 && (saved.OtherPartners is null || saved.MinimumPairGames is null));
+        }
+        catch (JsonException) { return true; }
     }
 
     private async ValueTask<ChampionSynergiesResponse> ComputeAsync(

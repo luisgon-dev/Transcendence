@@ -178,9 +178,14 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
             BuildSampleMetadata(rates.Sum(x => Math.Max(0, x.Games)), patchContext), publication.ComputedAtUtc, queue);
     }
 
-    public async Task<TierListResponse> GetPublishedTierListAsync(
+    public Task<TierListResponse> GetPublishedTierListAsync(
         string? role, string? rankTier, string? region, string? queueFamily,
-        AnalyticsPublication publication, CancellationToken ct)
+        AnalyticsPublication publication, CancellationToken ct) =>
+        ReadPublishedTierListAsync(role, rankTier, region, queueFamily, publication, includeRankSamples: true, ct);
+
+    private async Task<TierListResponse> ReadPublishedTierListAsync(
+        string? role, string? rankTier, string? region, string? queueFamily,
+        AnalyticsPublication publication, bool includeRankSamples, CancellationToken ct)
     {
         var selection = publication.Selection;
         var patch = selection.EffectivePatch ?? selection.RequestedPatch ?? selection.ActivePatch ?? "Unknown";
@@ -189,6 +194,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         var normalizedRegion = AnalyticsRegionCatalog.NormalizeOrDefault(region);
         var rank = NormalizeRankTier(rankTier);
         List<TierListEntry> entries = [];
+        IReadOnlyList<TierListRankSample>? rankSamples = null;
 
         if (selection.EffectivePatch != null && IsPublishedScope(normalizedRole, rank, normalizedRegion))
         {
@@ -201,17 +207,66 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
                 AnalyticsCacheOptions,
                 tags: [AnalyticsCacheTag, CacheTags.ForPatch(patch), "tierlist"],
                 cancellationToken: ct);
+
+            if (includeRankSamples && entries.Count > 0)
+            {
+                // Use the publication stamp that keyed these grades. A champion detail lookup
+                // needs just one grade and can skip this board-level breakdown entirely.
+                var samples = await _cache.GetOrCreateAsync(
+                    $"{cacheKey}:ranks:v1",
+                    async cancel => await ReadRankSamplesAsync(
+                        patch, queue, normalizedRole, rank, normalizedRegion, entries, cancel),
+                    AnalyticsCacheOptions,
+                    tags: [AnalyticsCacheTag, CacheTags.ForPatch(patch), "tierlist"],
+                    cancellationToken: ct);
+                if (samples.Count > 0) rankSamples = samples;
+            }
         }
 
         return new TierListResponse(patch, normalizedRole, rank, normalizedRegion, entries,
             BuildSampleMetadata(entries.Sum(x => Math.Max(0, x.Games)), BuildPublicationPatchContext(publication)),
-            publication.ComputedAtUtc, queue, DeriveTierScopeConfidence(entries), selection);
+            publication.ComputedAtUtc, queue, DeriveTierScopeConfidence(entries), selection, rankSamples);
+    }
+
+    private async Task<List<TierListRankSample>> ReadRankSamplesAsync(
+        string patch, string queue, string role, string rank, string region,
+        List<TierListEntry> entries, CancellationToken ct)
+    {
+        var tiers = AnalyticsScopeMath.ParseRankTierScope(rank).Tiers;
+        if (tiers is [var singleTier])
+            return [new TierListRankSample(singleTier, entries.Sum(x => x.Games))];
+
+        var query = _context.ChampionRoleTierStats.AsNoTracking()
+            .Where(x => x.Patch == patch && x.QueueFamily == queue);
+        if (tiers != null) query = query.Where(x => tiers.Contains(x.RankTier));
+        if (AnalyticsRegionCatalog.NormalizeToFilter(region) is { } platform)
+            query = query.Where(x => x.PlatformRegion == platform);
+        if (role != AnalyticsQueueCatalog.AllRoles) query = query.Where(x => x.Role == role);
+
+        // The all-lanes board counts each champion at its primary role only. Match
+        // those precise rows and suppress the breakdown across a rollup change.
+        var totals = await query.GroupBy(x => new { x.ChampionId, x.Role, x.RankTier })
+            .Select(g => new { g.Key.ChampionId, g.Key.Role, g.Key.RankTier, Picks = g.Sum(x => x.Games) })
+            .ToListAsync(ct);
+        var byPick = totals.ToLookup(x => (x.ChampionId, x.Role));
+        var counts = new Dictionary<string, int>();
+        foreach (var entry in entries)
+        {
+            var rows = byPick[(entry.ChampionId, entry.Role)];
+            if (rows.Sum(x => x.Picks) != entry.Games) return [];
+            foreach (var row in rows)
+                counts[row.RankTier] = counts.GetValueOrDefault(row.RankTier) + row.Picks;
+        }
+
+        return counts.Where(x => x.Value > 0).OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal)
+            .Select(x => new TierListRankSample(x.Key, x.Value)).ToList();
     }
 
     public async Task<ChampionGradeDto?> GetPublishedGradeAsync(
         int championId, string role, string? rankTier, string? region, string? queueFamily,
         AnalyticsPublication publication, CancellationToken ct) =>
-        ProjectGrade(championId, await GetPublishedTierListAsync(role, rankTier, region, queueFamily, publication, ct));
+        ProjectGrade(championId, await ReadPublishedTierListAsync(
+            role, rankTier, region, queueFamily, publication, includeRankSamples: false, ct));
 
     private ActivePatchContext BuildPublicationPatchContext(AnalyticsPublication publication) =>
         publication.Selection.EffectivePatch is { } patch && publication.EffectivePatchReleasedAtUtc is { } releaseDate

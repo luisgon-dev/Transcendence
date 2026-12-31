@@ -136,7 +136,8 @@ public class AnalyticsControllerTests
                 new(1, "ALL", TierGrade.S, 0.01, 0.56, 0.1, 0.05, 200, null, null),
                 new(3, "ALL", TierGrade.C, -0.01, 0.49, 0.05, 0.02, 120, null, null)
             ],
-            sample, QueueFamily: "ARAM", Confidence: TierScopeConfidence.RESOLVED, PatchSelection: publication.Selection);
+            sample, QueueFamily: "ARAM", Confidence: TierScopeConfidence.RESOLVED, PatchSelection: publication.Selection,
+            RankSamples: [new("MASTER", 500), new("EMERALD", 28)]);
         publicationService.Setup(x => x.ResolveAsync("aram", "15.1", It.IsAny<CancellationToken>(), "EMERALD_PLUS"))
             .ReturnsAsync(publication);
         service
@@ -156,6 +157,7 @@ public class AnalyticsControllerTests
             .Should().BeOfType<TierListBoardResponse>().Subject;
         payload.PatchSelection.Should().Be(publication.Selection);
         payload.Sample.Should().Be(sample);
+        payload.RankSamples.Should().Equal(scope.RankSamples!);
         payload.LowSampleCount.Should().Be(1);
         payload.TotalEntryCount.Should().Be(4);
         payload.Confidence.Should().Be(TierScopeConfidence.RESOLVED);
@@ -164,6 +166,7 @@ public class AnalyticsControllerTests
                 ? [(1, 2, "S", 200), (2, 1, "S", 200), (3, 4, "B", 8), (4, 3, "C", 120)]
                 : [(1, 2, "S", 200), (2, 1, "S", 200), (3, 3, "C", 120)]);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(payload, JsonSerializerOptions.Web));
+        json.RootElement.GetProperty("rankSamples")[0].GetProperty("picks").GetInt32().Should().Be(500);
         var lastRow = json.RootElement.GetProperty("entries").EnumerateArray().Last();
         lastRow.GetProperty("grade").GetString().Should().Be("C");
         lastRow.GetProperty("rank").GetInt32().Should().Be(includeLowSample ? 4 : 3);

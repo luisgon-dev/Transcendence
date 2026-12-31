@@ -27,6 +27,54 @@ public class AnalyticsPublicationTests
     private const string Aram = QueueCatalog.QueueFamilyAram;
 
     [Fact]
+    public async Task BoardCoverage_UsesThePublishedPrimaryLanesAndScopedRanksBeforeVisibilityFiltering()
+    {
+        await using var harness = await Harness.CreateAsync();
+        AddPatch(harness.Db, Current, -2, true);
+        AddPublication(harness.Db, Current, Solo, 120);
+        harness.Db.ChampionRoleTierStats.AddRange(
+            Atom(Current, Solo, 80, rank: "MASTER"),
+            Atom(Current, Solo, 35, region: "NA1", rank: "EMERALD"),
+            Atom(Current, Solo, 15, rank: "UNRANKED"),
+            Atom(Current, Solo, 77, role: "JUNGLE"),
+            Atom(Previous, Solo, 230),
+            Atom(Current, Aram, 70, role: "ALL"));
+        foreach (var grade in harness.Db.ChampionScopeGradeStats.Local) grade.Games = 250;
+        await harness.Db.SaveChangesAsync();
+        var release = await harness.Publication.ResolveAsync(Solo, Current, default);
+
+        var board = await harness.Analytics.GetPublishedTierListAsync("ALL", null, null, Solo, release, default);
+        board.RankSamples.Should().Equal(new TierListRankSample("DIAMOND", 120),
+            new TierListRankSample("MASTER", 80), new TierListRankSample("EMERALD", 35),
+            new TierListRankSample("UNRANKED", 15));
+        board.Sample!.SampleSize.Should().Be(board.RankSamples!.Sum(x => x.Picks));
+        var count = harness.Guard.ReadCount;
+        (await harness.Analytics.GetPublishedTierListAsync("ALL", null, null, Solo, release, default))
+            .RankSamples.Should().Equal(board.RankSamples);
+        harness.Guard.ReadCount.Should().Be(count);
+
+        var filtered = await harness.Analytics.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", Solo, release, default);
+        filtered.RankSamples.Should().Equal(new TierListRankSample("DIAMOND", 120), new TierListRankSample("MASTER", 80));
+        var exact = await harness.Analytics.GetPublishedTierListAsync("TOP", "MASTER", "KR", Solo, release, default);
+        exact.RankSamples.Should().Equal(new TierListRankSample("MASTER", 80));
+    }
+
+    [Fact]
+    public async Task BoardCoverage_SuppressesBreakdownWhenRankCountsAndPublishedGradesDisagree()
+    {
+        await using var harness = await Harness.CreateAsync();
+        AddPatch(harness.Db, Current, -2, true);
+        AddPublication(harness.Db, Current, Solo, 120);
+        harness.Db.ChampionRoleTierStats.Add(Atom(Current, Solo, 80, rank: "MASTER"));
+        await harness.Db.SaveChangesAsync();
+        var release = await harness.Publication.ResolveAsync(Solo, Current, default);
+        var board = await harness.Analytics.GetPublishedTierListAsync("TOP", null, null, Solo, release, default);
+
+        board.Sample!.SampleSize.Should().Be(120);
+        board.RankSamples.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Rollover_UsesQueueLocalPublicationUntilTheNewScopedRollupCommits()
     {
         await using var harness = await Harness.CreateAsync();

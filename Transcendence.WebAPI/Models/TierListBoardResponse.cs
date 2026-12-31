@@ -31,7 +31,8 @@ public sealed record TierListBoardResponse(
     AnalyticsPatchSelection? PatchSelection,
     [property: JsonRequired] int LowSampleCount,
     [property: JsonRequired] int TotalEntryCount,
-    [property: JsonRequired] int OffMetaCount)
+    [property: JsonRequired] int OffMetaCount,
+    IReadOnlyList<TierListRankSample>? RankSamples = null)
 {
     public static TierListBoardResponse From(TierListResponse scope, bool includeLowSample, bool includeOffMeta = false)
     {
@@ -45,6 +46,6 @@ public sealed record TierListBoardResponse(
         return new TierListBoardResponse(scope.Patch, scope.Role, scope.RankTier, scope.Region,
             entries, scope.Sample, scope.ComputedAtUtc, scope.QueueFamily, scope.Confidence, scope.PatchSelection,
             scope.Entries.Count(entry => entry.IsLowSample), scope.Entries.Count,
-            scope.Entries.Count(entry => entry.IsOffMeta));
+            scope.Entries.Count(entry => entry.IsOffMeta), scope.RankSamples);
     }
 }

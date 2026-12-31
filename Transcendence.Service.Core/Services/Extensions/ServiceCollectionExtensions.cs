@@ -98,7 +98,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IDatasetStatsService, DatasetStatsService>();
         services.AddScoped<IBuildResourceAnalyticsService, BuildResourceAnalyticsService>();
         services.AddScoped<IBuildResourceSnapshotRefresher, BuildResourceSnapshotRefresher>();
-        services.AddScoped<IBuildLabService, BuildLabService>();
+        services.AddScoped<BuildLabService>();
+        services.AddScoped<IBuildLabService>(sp => sp.GetRequiredService<BuildLabService>());
+        services.AddScoped<BuildLabGlobalSnapshots>();
         services.AddScoped<IBuildLabStatsRefresher, BuildLabStatsRefresher>();
         services.AddScoped<BuildLabJournalCompactor>();
         services.AddScoped<BuildLabFactPipeline>();

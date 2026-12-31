@@ -265,7 +265,9 @@ patch) says when the item is completed: one stage per legendary slot (`stage` 1 
 legendary) or a single first-boots stage (`kind: "BOOTS"`), each with games, share of the slot,
 raw win rate, average completion minute, and `adjustedWinRate` standardized to the slot's gold
 difference mix against `stageWinRate`. A region with fewer than 300 of the item's purchases reads
-the all-region counts and reports `region: "ALL"`. When served from published match decisions,
+the all-region counts and reports `region: "ALL"`. Regional timing uses every recorded purchase
+slot. When only first-slot regional data is available in an older publication, legendary items
+use the complete global estimate and report `region: "ALL"`. When served from published match decisions,
 `purchases.computedAtUtc` identifies the last complete timing refresh. It may differ from the
 inventory snapshot time. A missing timing snapshot leaves the inventory and role counts available.
 

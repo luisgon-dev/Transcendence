@@ -73,6 +73,34 @@ const defaultBoard = {
 };
 
 describe("TierListTable", () => {
+  it("compares picks, preserves the board scope on copy and weights the visible win rate", async () => {
+    const user = userEvent.setup();
+    const shareScope = "rankTier=EMERALD_PLUS&patch=16.14&region=NA1&queue=flex&includeLowSample=true";
+    render(<TierListTable {...defaultBoard} entries={entries} activeQueue="flex" activeRegion="NA1"
+      activePatch="16.14" includeLowSample shareScope={shareScope} />);
+    expect(screen.getAllByText(/Weighted WR 52.00%/).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Compare" }));
+    const panel = within(screen.getByRole("region", { name: "Compare champions" }));
+    expect(panel.getByRole("link", { name: "Open Ahri Mid builds" }).getAttribute("href"))
+      .toBe("/lol/champions/103?role=MIDDLE&queue=flex&rankTier=EMERALD_PLUS&region=NA1&patch=16.14");
+    await user.selectOptions(panel.getByRole("combobox", { name: "Second champion" }), "17");
+    expect(panel.getByText("Low sample")).toBeTruthy();
+    expect(panel.getByRole("link", { name: "Open Teemo Top builds" })).toBeTruthy();
+    await user.click(panel.getByRole("button", { name: "Copy link" }));
+    expect(await navigator.clipboard.readText()).toBe(`${window.location.origin}/lol/tierlist?${shareScope}&compare=103%2C17`);
+    await user.click(screen.getByRole("button", { name: "Close comparison" }));
+    expect(screen.queryByRole("region", { name: "Compare champions" })).toBeNull();
+  });
+
+  it("restores a shared comparison and never substitutes another pick for an unavailable one", () => {
+    const { rerender } = render(<TierListTable {...defaultBoard} comparison="86,103" />);
+    expect((screen.getByRole("combobox", { name: "First champion" }) as HTMLSelectElement).value).toBe("86");
+    rerender(<TierListTable {...defaultBoard} entries={entries.slice(0, 1)} comparison="86,103" />);
+    expect(screen.getByText(/unavailable with these filters/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    expect((screen.getByRole("combobox", { name: "First champion" }) as HTMLSelectElement).value).toBe("");
+  });
+
   it("keeps off-meta and low-sample picks independent", () => {
     const offMetaHref = "/lol/tierlist?role=BOTTOM&includeLowSample=true&includeOffMeta=true";
     const props = { ...defaultBoard, offMetaCount: 1, offMetaHref, includeLowSample: true };

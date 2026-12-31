@@ -1,5 +1,7 @@
 "use client";
 
+import { useId, useState } from "react";
+
 import { cn } from "@/lib/cn";
 import { ANALYTICS_QUEUE_OPTIONS, type AnalyticsQueue } from "@/lib/analyticsQueues";
 import { type AnalyticsRegionOption } from "@/lib/analyticsRegionShared";
@@ -56,6 +58,8 @@ export function TierListFilterBar({
   baseHref: string;
   className?: string;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const filtersId = useId();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -74,9 +78,10 @@ export function TierListFilterBar({
   }
 
   return (
-    <div className={cn("grid gap-4", className)}>
-      {/* Rank · Region · Patch — quiet refinement controls. */}
-      <div className="flex flex-wrap items-end gap-x-7 gap-y-4">
+    <div className={cn("grid gap-2 sm:gap-4", className)}>
+      <div id={filtersId} className={cn(
+        "flex-wrap items-end gap-x-4 gap-y-3 sm:flex lg:gap-x-7", expanded ? "flex" : "hidden"
+      )}>
         <label className="grid gap-1.5">
           <span className="type-kicker text-muted">Queue</span>
           <Select
@@ -128,17 +133,33 @@ export function TierListFilterBar({
         ) : null}
       </div>
 
-      {/* Lane — the prominent primary choice, pinned to the table edge. */}
-      {showRoles ? <div className="-mx-1 flex items-end gap-x-3 border-b border-border/40 px-1">
-        <span className="type-kicker hidden shrink-0 pb-3 text-muted sm:block">Lane</span>
-        <LaneTabs
-          roles={roles}
-          activeRole={activeRole}
-          baseHref={baseHref}
-          extraParams={roleExtraParams}
-          className="-mb-px"
-        />
-      </div> : null}
+      <div className={cn("-mx-1 flex items-end gap-x-1 border-b border-border/40 px-1 sm:gap-x-3", !showRoles && "sm:hidden")}>
+        <button
+          type="button"
+          aria-controls={filtersId}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-h-12 min-w-11 shrink-0 flex-col items-center justify-center gap-1 rounded-control text-xs font-medium text-fg/85 aria-expanded:bg-surface-2 aria-expanded:text-primary sm:hidden"
+        >
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="M2 6h3m4 0h9M2 14h9m4 0h3" />
+            <circle cx="7" cy="6" r="2" /><circle cx="13" cy="14" r="2" />
+          </svg>
+          Filters
+        </button>
+        {showRoles ? (
+          <>
+            <span className="type-kicker hidden shrink-0 pb-3 text-muted sm:block">Lane</span>
+            <LaneTabs
+              roles={roles}
+              activeRole={activeRole}
+              baseHref={baseHref}
+              extraParams={roleExtraParams}
+              className="-mb-px min-w-0 flex-1"
+            />
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }

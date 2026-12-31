@@ -15,7 +15,7 @@ using Transcendence.Service.Core.Services.RiotApi;
 
 namespace Transcendence.Service.Core.Services.Jobs;
 
-public sealed class FullHistoryBackfillJob(
+public sealed partial class FullHistoryBackfillJob(
     TranscendenceContext db,
     LeagueRiotApiContext riotApiContext,
     IRiotRateGate rateGate,
@@ -431,7 +431,8 @@ public sealed class FullHistoryBackfillJob(
         PlatformRoute platformRoute,
         IReadOnlyList<RankedSeasonWindow> configuredSeasons,
         DateTime now,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool requireLocalPlatform = false)
     {
         if (!await rateGate.AcquireAsync(regionalRoute.ToString(), ct))
             return new FactBuildResult(null, null, null, DeferredByRateLimit: true);
@@ -456,6 +457,9 @@ public sealed class FullHistoryBackfillJob(
             return new FactBuildResult(null, null, "Riot API returned null match detail.");
 
         var info = matchDto.Info;
+        if (matchDto.Metadata?.MatchId != matchId ||
+            (requireLocalPlatform && !string.Equals(info.PlatformId, platformRoute.ToString(), StringComparison.OrdinalIgnoreCase)))
+            return new FactBuildResult(null, null, "Match identity or platform did not match the requested detail.");
         var participant = info.Participants
             .FirstOrDefault(p => string.Equals(p.Puuid, summoner.Puuid, StringComparison.Ordinal));
 

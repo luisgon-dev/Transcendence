@@ -147,7 +147,11 @@ matching stored history row, fenced by operation ID. The worker expires complete
 operations after seven days by default. Each delete takes at most 100 leaves and stops at the configured
 batch total or the storage deadline. Status clients treat missing or expired
 records as errors. Live checks that have waited 15 minutes expire before a fresh Riot call.
-The all-region apex crawl, maintenance, lock cleanup and cache warming ticks coalesce by method. When a newer tick of
+The all-region apex crawl, maintenance, lock cleanup and cache warming ticks coalesce by method.
+If job creation stops before Hangfire assigns an initial state, the next tick can replace the
+stateless pointer after ten minutes under the existing creation lock. The old job is left to
+expire. Queued, scheduled and running work never loses its reservation based on age.
+When a newer tick of
 the same recurring schedule is pending, running or successful, the worker skips a superseded
 tick only on its first attempt. A previously started tick can resume after a worker restart. Manual jobs and regional fan-out retain their individual arguments.
 

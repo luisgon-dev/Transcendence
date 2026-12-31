@@ -12,6 +12,7 @@ public sealed class CoalesceAnalyticsRunAttribute : JobFilterAttribute, IClientF
     public bool SkipSuperseded { get; set; }
     private const string LeaseItem = "analytics-recurring-creation-lease";
     private const string JobIdField = "JobId";
+    private static readonly TimeSpan InitialStateGrace = TimeSpan.FromMinutes(10);
 
     private static string Key(Job job) => $"analytics:pending:{job.Type.FullName}:{job.Method.Name}";
 
@@ -56,7 +57,11 @@ public sealed class CoalesceAnalyticsRunAttribute : JobFilterAttribute, IClientF
         {
             var previousId = context.Connection.GetAllEntriesFromHash(key)?.GetValueOrDefault(JobIdField);
             var previous = previousId is null ? null : context.Connection.GetJobData(previousId);
-            if (previous is not null && previous.State != SucceededState.StateName &&
+            // An interrupted Hangfire creation may leave a job with no initial state or queue
+            // entry until its 30-day expiry. Let a later tick replace only that stale pointer.
+            // Do not age out scheduled retries, enqueued work or a running job.
+            var abandoned = previous is { State: null } && previous.CreatedAt < DateTime.UtcNow - InitialStateGrace;
+            if (previous is not null && !abandoned && previous.State != SucceededState.StateName &&
                 previous.State != DeletedState.StateName && previous.State != FailedState.StateName)
             {
                 context.Canceled = true;

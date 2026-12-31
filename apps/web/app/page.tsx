@@ -15,6 +15,7 @@ import { fetchBackendJson } from "@/lib/backendCall";
 import { cn } from "@/lib/cn";
 import {
   crawledPlatformCount,
+  datasetWindowEnd,
   formatCompactCount,
   formatCount
 } from "@/lib/datasetStats";
@@ -154,17 +155,21 @@ const DATASET_LINE_LAYOUT = "relative mt-8 flex min-h-[124px] flex-wrap content-
 
 async function DatasetLine() {
   const stats = await fetchDatasetStats();
+  const windowEnd = stats && datasetWindowEnd(stats.computedAtUtc);
   const figure = "type-tabular font-semibold text-fg tabular-nums";
   return (
     <div className={DATASET_LINE_LAYOUT}>
       {stats ? (
         <ul aria-label="Dataset" className="type-note flex flex-wrap gap-x-5 gap-y-1 text-muted">
           <li>
-            <span className={figure}>{formatCount(stats.matchesStored)}</span> ranked matches
+            <span className={figure}>{formatCount(stats.matchesStored)}</span> matches tracked
           </li>
-          <li>
-            <span className={figure}>{formatCount(stats.matchesLast24Hours)}</span> in the last day
-          </li>
+          {windowEnd ? (
+            <li>
+              <span className={figure}>{formatCount(stats.matchesLast24Hours)}</span> in the 24h to{" "}
+              <time dateTime={stats.computedAtUtc}>{windowEnd}</time>
+            </li>
+          ) : null}
           {stats.playersIndexedEstimate != null ? (
             <li>
               <span className={figure}>
@@ -180,7 +185,7 @@ async function DatasetLine() {
           </li>
           {stats.lastMatchIngestedAtUtc ? (
             <li>
-              <UpdatedAgo timestamp={stats.lastMatchIngestedAtUtc} prefix="Last match collected" />
+              <UpdatedAgo timestamp={stats.lastMatchIngestedAtUtc} prefix="Latest match in snapshot" />
             </li>
           ) : null}
         </ul>

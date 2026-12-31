@@ -9,6 +9,7 @@ import { Toolbar } from "@/components/ui/Toolbar";
 import { UpdatedAgo } from "@/components/UpdatedAgo";
 import {
   crawledPlatformCount,
+  datasetWindowEnd,
   formatBytes,
   formatCount,
   type DatasetStats
@@ -18,7 +19,7 @@ import { socialImageUrl } from "@/lib/seo";
 
 const title = "About the data";
 const description =
-  "How many ranked matches back Transcendence, where they come from, and how they become tier lists and builds.";
+  "How many matches Transcendence tracks, where they come from, and how they become tier lists and builds.";
 const image = socialImageUrl(title, "Transcendence", "Matches, platforms, and how they are collected");
 
 export const metadata: Metadata = {
@@ -51,9 +52,17 @@ function SectionHeading({ id, children }: { id: string; children: ReactNode }) {
 }
 
 function Coverage({ stats }: { stats: DatasetStats }) {
+  const windowEnd = datasetWindowEnd(stats.computedAtUtc);
   return (
     <section aria-labelledby="coverage-heading" className="page-panel grid gap-5 p-5 sm:p-6">
-      <SectionHeading id="coverage-heading">Coverage</SectionHeading>
+      <div className="grid gap-1">
+        <SectionHeading id="coverage-heading">Coverage</SectionHeading>
+        {windowEnd ? (
+          <p className="type-note text-muted">
+            Counts as of <time dateTime={stats.computedAtUtc}>{windowEnd}</time>. The 24-hour window ends at this snapshot.
+          </p>
+        ) : null}
+      </div>
       <DatasetFigures stats={stats} />
       <div className="border-t border-border/45 pt-4">
         <p className="type-note text-muted">
@@ -62,7 +71,7 @@ function Coverage({ stats }: { stats: DatasetStats }) {
               <span className="type-tabular font-semibold text-fg">
                 {formatCount(stats.activePatchMatches)}
               </span>{" "}
-              matches on the current patch, {stats.activePatch}.{" "}
+              matches on patch {stats.activePatch}.{" "}
             </>
           ) : null}
           {stats.databaseSizeBytes != null ? (
@@ -101,7 +110,7 @@ function PlatformTable({ stats }: { stats: DatasetStats }) {
                 Share
               </Th>
               <Th align="right" className="pr-5 sm:pr-6">
-                Last 24 hours
+                24h to snapshot
               </Th>
             </tr>
           </thead>
@@ -184,7 +193,7 @@ function Method() {
         </li>
         <li>
           Matches stored counts every successfully fetched match, across all queues. The 24-hour
-          and daily figures use the time each match was fetched; the daily average covers the
+          and daily figures use the time each match was fetched. The daily average covers the
           last seven complete UTC days.
         </li>
         <li>

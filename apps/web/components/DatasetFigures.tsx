@@ -18,7 +18,7 @@ type Figure = { label: string; value: React.ReactNode };
 export function DatasetFigures({ stats, className }: { stats: DatasetStats; className?: string }) {
   const figures: Figure[] = [
     { label: "Matches stored", value: formatCount(stats.matchesStored) },
-    { label: "Last 24 hours", value: formatCount(stats.matchesLast24Hours) },
+    { label: "24h to snapshot", value: formatCount(stats.matchesLast24Hours) },
     { label: "7-day daily avg", value: formatCount(stats.matchesPerDayLast7Days) },
     { label: "Platforms", value: formatCount(crawledPlatformCount(stats)) }
   ];
@@ -38,7 +38,7 @@ export function DatasetFigures({ stats, className }: { stats: DatasetStats; clas
 
   if (stats.lastMatchIngestedAtUtc) {
     figures.push({
-      label: "Last match collected",
+      label: "Latest in snapshot",
       value: (
         <UpdatedAgo timestamp={stats.lastMatchIngestedAtUtc} prefix="" className="text-fg" />
       )

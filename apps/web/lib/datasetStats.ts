@@ -3,6 +3,17 @@ import type { components } from "@transcendence/api-client/schema";
 export type DatasetStats = components["schemas"]["DatasetStatsDto"];
 export type DatasetPlatformStats = components["schemas"]["DatasetPlatformStatsDto"];
 
+const snapshotDate = new Intl.DateTimeFormat("en-US", {
+  month: "short", day: "numeric", year: "numeric", timeZone: "UTC"
+});
+
+// The worker counts the 24 hours up to publication, even if a refresh is delayed.
+export function datasetWindowEnd(timestamp: string): string | null {
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return null;
+  return `${snapshotDate.format(date)} at ${date.toISOString().slice(11, 16)} UTC`;
+}
+
 const wholeNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const compactNumber = new Intl.NumberFormat("en-US", {
   notation: "compact",

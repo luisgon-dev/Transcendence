@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   crawledPlatformCount,
+  datasetWindowEnd,
   formatBytes,
   formatCompactCount,
   formatCount,
@@ -61,5 +62,12 @@ describe("dataset stats formatting", () => {
         })
       )
     ).toBe(2);
+  });
+});
+
+describe("datasetWindowEnd", () => {
+  it("anchors the rolling period to the published UTC instant", () => {
+    expect(datasetWindowEnd("2026-12-31T22:15:02-08:00")).toBe("Jan 1, 2027 at 06:15 UTC");
+    expect(datasetWindowEnd("invalid")).toBeNull();
   });
 });

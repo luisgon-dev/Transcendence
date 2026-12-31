@@ -43,8 +43,10 @@ describe("About the data page", () => {
 
     expect(screen.getByRole("heading", { level: 1, name: "The data behind Transcendence" })).toBeTruthy();
     expect(screen.getByText("Patch 16.19")).toBeTruthy();
+    expect(screen.getByText("Oct 6, 2026 at 06:50 UTC")).toBeTruthy();
+    expect(screen.getAllByText("24h to snapshot")).toHaveLength(2);
     expect(screen.getByText("412").parentElement?.textContent).toContain(
-      "412 matches on the current patch, 16.19."
+      "412 matches on patch 16.19."
     );
     expect(screen.getByText("302 GB")).toBeTruthy();
 

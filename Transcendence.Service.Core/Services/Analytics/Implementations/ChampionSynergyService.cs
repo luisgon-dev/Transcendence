@@ -16,7 +16,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 /// and jungle/lane. Pair win rate is compared with the focal champion's scoped baseline and ranked
 /// by a Wilson lower-bound delta so tiny, lucky samples do not become the first recommendation.
 /// </summary>
-public sealed class ChampionSynergyService(
+public sealed partial class ChampionSynergyService(
     TranscendenceContext context,
     HybridCache cache,
     IAnalyticsPatchQueryService patchQueryService) : IChampionSynergyService

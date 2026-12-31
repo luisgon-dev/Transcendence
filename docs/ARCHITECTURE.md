@@ -727,6 +727,12 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   The ten highest-confidence partners stay in the existing list. Newly computed responses also
   carry other qualifying pairs, so profiles and Draft Lab can use the full published result
   without another match scan. Older payloads remain readable with the original snapshot time.
+- Duo rankings use the selected global Emerald+ Solo/Duo publication. After resolution,
+  one read selects the two eligible lanes at that publication stamp. A second reads
+  the matching lane-side synergy snapshots. Partner-side counts can use a different
+  player's rank, so the board never adds or mirrors them. Missing, mismatched or
+  malformed scopes stay absent. The board reports limited lists and the two observation
+  times separately. Sorting and searching the published pairs run locally in the browser.
 - Direct matchup reads and newly captured facts require one eligible player on each side
   in the same lane. Both need a valid champion, a consistent outcome and distinct player
   and champion IDs. Remakes, early surrenders and ambiguous lanes do not contribute.

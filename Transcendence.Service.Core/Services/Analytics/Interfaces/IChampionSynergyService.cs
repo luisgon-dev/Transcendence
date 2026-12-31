@@ -4,6 +4,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Interfaces;
 
 public interface IChampionSynergyService
 {
+    Task<ChampionDuoBoard> ReadDuoBoardAsync(string role, AnalyticsPublication publication, CancellationToken ct);
     Task RefreshSnapshotsAsync(IReadOnlyList<(int ChampionId, string Role)> defaults,
         string rankTier, string patch, CancellationToken ct = default);
     Task<ChampionSynergiesResponse?> ReadPublishedSynergiesAsync(

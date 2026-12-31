@@ -1125,6 +1125,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/lol/analytics/duos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    role?: string;
+                    patch?: string;
+                    rankTier?: string;
+                    queue?: string;
+                    region?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ChampionDuoBoard"];
+                        "application/json": components["schemas"]["ChampionDuoBoard"];
+                        "text/json": components["schemas"]["ChampionDuoBoard"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/lol/analytics/published-patches": {
         parameters: {
             query?: never;
@@ -6244,6 +6305,48 @@ export interface components {
             /** Format: date-time */
             computedAtUtc?: string | null;
             data?: components["schemas"]["ChampionBuildsResponse"] | null;
+        };
+        ChampionDuoBoard: {
+            patchSelection: components["schemas"]["AnalyticsPatchSelection"];
+            /** Format: date-time */
+            gradesComputedAtUtc?: string | null;
+            role: string;
+            partnerRole: string;
+            rankTier: string;
+            region: string;
+            queueFamily: string;
+            /** Format: int32 */
+            minimumGames: number;
+            /** Format: int32 */
+            eligibleChampions: number;
+            /** Format: int32 */
+            coveredChampions: number;
+            /** Format: int32 */
+            shortlistChampions: number;
+            rows: components["schemas"]["ChampionDuoRow"][];
+        };
+        ChampionDuoRow: {
+            /** Format: int32 */
+            championId: number;
+            /** Format: int32 */
+            partnerChampionId: number;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            wins: number;
+            /** Format: double */
+            winRate: number;
+            /** Format: double */
+            championWinRate: number;
+            /** Format: double */
+            partnerWinRate: number;
+            /** Format: double */
+            winRateDelta: number;
+            /** Format: double */
+            partnerShare: number;
+            fromShortlist: boolean;
+            /** Format: date-time */
+            computedAtUtc: string;
         };
         ChampionGradeDto: {
             tier: components["schemas"]["TierGrade"];

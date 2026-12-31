@@ -1251,6 +1251,93 @@
         }
       }
     },
+    "/api/lol/analytics/duos": {
+      "get": {
+        "tags": [
+          "Analytics"
+        ],
+        "parameters": [
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "BOTTOM"
+            }
+          },
+          {
+            "name": "patch",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rankTier",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "queue",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChampionDuoBoard"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChampionDuoBoard"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChampionDuoBoard"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/lol/analytics/published-patches": {
       "get": {
         "tags": [
@@ -9914,6 +10001,136 @@
               }
             ],
             "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChampionDuoBoard": {
+        "required": [
+          "coveredChampions",
+          "eligibleChampions",
+          "minimumGames",
+          "partnerRole",
+          "patchSelection",
+          "queueFamily",
+          "rankTier",
+          "region",
+          "role",
+          "rows",
+          "shortlistChampions"
+        ],
+        "type": "object",
+        "properties": {
+          "patchSelection": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AnalyticsPatchSelection"
+              }
+            ]
+          },
+          "gradesComputedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "role": {
+            "type": "string"
+          },
+          "partnerRole": {
+            "type": "string"
+          },
+          "rankTier": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "queueFamily": {
+            "type": "string"
+          },
+          "minimumGames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "eligibleChampions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "coveredChampions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "shortlistChampions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChampionDuoRow"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChampionDuoRow": {
+        "required": [
+          "championId",
+          "championWinRate",
+          "computedAtUtc",
+          "fromShortlist",
+          "games",
+          "partnerChampionId",
+          "partnerShare",
+          "partnerWinRate",
+          "winRate",
+          "winRateDelta",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "partnerChampionId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "winRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "championWinRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "partnerWinRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "winRateDelta": {
+            "type": "number",
+            "format": "double"
+          },
+          "partnerShare": {
+            "type": "number",
+            "format": "double"
+          },
+          "fromShortlist": {
+            "type": "boolean"
+          },
+          "computedAtUtc": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "additionalProperties": false

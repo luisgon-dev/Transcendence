@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
 import { BackendErrorCard } from "@/components/BackendErrorCard";
@@ -15,6 +16,7 @@ import {
   resolveAnalyticsRegionPresentation
 } from "@/lib/analyticsRegionFallback";
 import { fetchBackendJson } from "@/lib/backendCall";
+import { duoHref, duoLane } from "@/lib/championDuos";
 import { resolveAnalyticsRegion } from "@/lib/analyticsRegions";
 import { normalizeAnalyticsSample, type AnalyticsSampleLike } from "@/lib/analyticsSample";
 import { analyticsQueueOption, analyticsRank, normalizeAnalyticsQueue } from "@/lib/analyticsQueues";
@@ -237,6 +239,10 @@ export default async function TierListPage({
                 <span className="type-tabular tabular-nums">{entries.length} {entries.length === 1 ? "champion" : "champions"}</span>
               </>
             ) : null}
+            {activeQueue === "solo" && effectiveRegion === "ALL" && effectiveRankParam === "EMERALD_PLUS" && (
+              <Link href={duoHref(duoLane(roleParam), selectedPatch)} prefetch={false}
+                className="inline-flex min-h-8 items-center font-semibold text-primary hover:underline">Duo rankings ↗</Link>
+            )}
             {tierlist.computedAtUtc ? (
               <>
                 <span aria-hidden="true">·</span>

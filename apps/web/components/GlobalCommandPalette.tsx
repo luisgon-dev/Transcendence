@@ -51,6 +51,12 @@ const NAVIGATION_ITEMS: readonly NavigationItem[] = [
     keywords: "tiers rankings"
   },
   {
+    label: "Duo rankings",
+    detail: "Compare Bot + Support and lane + Jungle pairs",
+    href: "/lol/duos",
+    keywords: "duos synergy partners lane pairs"
+  },
+  {
     label: "Favorites",
     detail: "Saved players on this device or account",
     href: "/account/favorites",

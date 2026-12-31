@@ -35,6 +35,7 @@ public sealed class EndpointAuthorizationPolicyTests
         "POST api/desktop-telemetry",
         // Static analytics reference data.
         "GET api/lol/analytics/tierlist",
+        "GET api/lol/analytics/duos",
         "GET api/lol/analytics/regions",
         "GET api/lol/analytics/patches",
         "GET api/lol/analytics/published-patches",

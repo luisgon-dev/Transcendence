@@ -13,6 +13,17 @@ namespace Transcendence.WebAPI.Tests;
 public class SummonerStatsControllerTests
 {
     [Fact]
+    public async Task GetSeasonRecap_ReturnsTheRequestedPlayersSavedActivity()
+    {
+        var id = Guid.NewGuid();
+        var recap = new SummonerSeasonRecap("26", "Season 26", false, 0, 0, null, null, null, [], []);
+        var service = new Mock<ISummonerStatsService>();
+        service.Setup(s => s.GetSeasonRecapAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(recap);
+        var result = await BuildController(service.Object).GetSeasonRecap(id);
+        result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().Be(recap);
+    }
+
+    [Fact]
     public async Task GetChampionPool_ReturnsThePlayersSeasonAndGroupedRecords()
     {
         var id = Guid.NewGuid();

@@ -8,6 +8,7 @@ import { usePathname } from "next/navigation";
 
 import { PerformanceCard } from "@/components/lol-profile/PerformanceCard";
 import { ProfileHeroCard } from "@/components/lol-profile/ProfileHeroCard";
+import { ProfileStatsLoading } from "@/components/lol-profile/ProfileStatsLoading";
 import { ProfileSidebar } from "@/components/lol-profile/ProfileSidebar";
 import { StaticDataProvider } from "@/components/lol-profile/StaticDataContext";
 import {
@@ -46,9 +47,17 @@ const SORT_OPTIONS: Array<{ value: MatchSortOption; label: string }> = [
   { value: "DMG_DESC", label: "Highest damage" }
 ];
 
+const SeasonRecapPanel = dynamic(
+  () => import("@/components/lol-profile/SeasonRecapPanel").then(module => module.SeasonRecapPanel),
+  { loading: ProfileStatsLoading }
+);
+
+const profileViews = { overview: "Overview", champions: "Champions", recap: "Recap" } as const;
+type ProfileView = keyof typeof profileViews;
+
 const ChampionPoolPanel = dynamic(
   () => import("@/components/lol-profile/ChampionPoolPanel").then(module => module.ChampionPoolPanel),
-  { loading: () => <Skeleton className="h-60 rounded-panel" /> }
+  { loading: ProfileStatsLoading }
 );
 
 const MatchHistorySection = dynamic(
@@ -81,7 +90,7 @@ export function SummonerProfileClient({
   initialLookup,
   splitProfileReads = true,
   initialError,
-  initialPool = false,
+  initialView = "overview",
   initialPage = 1,
   initialQueue = "ALL",
   initialRole = "ALL",
@@ -102,7 +111,7 @@ export function SummonerProfileClient({
   initialLookup: SummonerLookupResponse | null;
   splitProfileReads?: boolean;
   initialError: ApiErrorResponse | null;
-  initialPool?: boolean;
+  initialView?: ProfileView;
   initialPage?: number;
   initialQueue?: string;
   initialRole?: string;
@@ -117,7 +126,7 @@ export function SummonerProfileClient({
   initialRuneStatic?: RuneStatic | null;
 }) {
   const pathname = usePathname();
-  const [showPool, setShowPool] = useState(initialPool);
+  const [view, setView] = useState<ProfileView>(initialView);
   const title = `${gameName}#${tagLine}`;
   const staticData = useProfileStaticData({
     championStatic: initialChampionStatic,
@@ -152,7 +161,7 @@ export function SummonerProfileClient({
 
   useEffect(() => {
     const params = new URLSearchParams();
-    if (showPool) params.set("view", "champions");
+    if (view !== "overview") params.set("view", view);
     if (matches.page > 1) params.set("page", String(matches.page));
     if (matches.queue !== "ALL") params.set("queue", matches.queue);
     if (matches.role !== "ALL") params.set("role", matches.role);
@@ -162,7 +171,7 @@ export function SummonerProfileClient({
     const next = params.toString();
     window.history.replaceState(window.history.state, "", `${pathname}${next ? `?${next}` : ""}${window.location.hash}`);
   }, [
-    showPool,
+    view,
     matches.championFilter,
     matches.expandedMatchId,
     matches.page,
@@ -279,21 +288,32 @@ export function SummonerProfileClient({
             </div>
             <div className="order-1 grid min-w-0 gap-6 [&>*]:min-w-0 [&>*]:max-w-full xl:order-2">
               {lookup.profile.summonerId ? (
-                <div role="group" aria-label="Profile view" className="-mb-2 flex gap-5 border-b border-border">
-                  {[false, true].map(pool => (
-                    <button key={String(pool)} type="button" aria-pressed={showPool === pool}
+                <div id="profile-views" role="group" aria-label="Profile view"
+                  className="-mb-2 flex scroll-mt-20 gap-3 border-b border-border sm:gap-5">
+                  {(Object.keys(profileViews) as ProfileView[]).map(tab => (
+                    <button key={tab} type="button" aria-pressed={view === tab}
                       onClick={event => {
-                        setShowPool(pool);
+                        setView(tab);
                         if (event.currentTarget.getBoundingClientRect().top > 180)
-                          event.currentTarget.scrollIntoView({ block: "start" });
+                          event.currentTarget.parentElement?.scrollIntoView({ block: "start" });
                       }}
                       className="min-h-11 border-b-2 border-transparent px-1 text-sm font-semibold text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-primary aria-pressed:border-primary aria-pressed:text-fg">
-                      {pool ? "Champions" : "Overview"}
+                      {profileViews[tab]}
                     </button>
                   ))}
                 </div>
               ) : null}
-              {showPool && lookup.profile.summonerId ? (
+              {view === "recap" && lookup.profile.summonerId ? (
+                <SeasonRecapPanel
+                  key={`${lookup.profile.summonerId}:${lookup.refreshRevision}`}
+                  summonerId={lookup.profile.summonerId}
+                  title={title}
+                  championStatic={staticData.championStatic}
+                  soloRank={lookup.profile.activeSeason?.soloRecordInSeason === false ? null : lookup.profile.soloRank}
+                  profileSeason={lookup.profile.activeSeason?.seasonKey}
+                  onMatch={matches.openMatch}
+                />
+              ) : view === "champions" && lookup.profile.summonerId ? (
                 <ChampionPoolPanel
                   key={`${lookup.profile.summonerId}:${lookup.refreshRevision}`}
                   summonerId={lookup.profile.summonerId}

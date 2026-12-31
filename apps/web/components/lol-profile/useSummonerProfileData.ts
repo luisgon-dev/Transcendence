@@ -428,8 +428,12 @@ export function useMatchHistory({
   }, [details, summonerId]);
 
   useEffect(() => {
-    if (expandedMatchId) void loadDetail(expandedMatchId);
-  }, [expandedMatchId, loadDetail]);
+    // A profile record can jump to a different page or an archived summary.
+    // Wait for that page before asking for a scoreboard that may not exist.
+    if (expandedMatchId && visibleMatches.some(match => match.matchId === expandedMatchId && !match.summaryOnly)) {
+      void loadDetail(expandedMatchId);
+    }
+  }, [expandedMatchId, visibleMatches, loadDetail]);
 
   useEffect(() => {
     if (!jump || !history) return;

@@ -17,7 +17,9 @@ export const POOL_SORTS = [
   { value: "vision", label: "Vision/game" }
 ];
 
-export function poolTotals(records: PoolRecord[]) {
+type RankedTotals = Omit<PoolRecord, "role" | "currentSeason" | "championId" | "lastMatchDate"> & { lastMatchDate?: number };
+
+export function poolTotals(records: RankedTotals[]) {
   const totals = { games: 0, wins: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
     visionScore: 0, damageToChampions: 0, durationSeconds: 0, latest: 0 };
   for (const record of records) {
@@ -30,13 +32,14 @@ export function poolTotals(records: PoolRecord[]) {
     totals.visionScore += record.visionScore;
     totals.damageToChampions += record.damageToChampions;
     totals.durationSeconds += record.durationSeconds;
-    totals.latest = Math.max(totals.latest, record.lastMatchDate);
+    totals.latest = Math.max(totals.latest, record.lastMatchDate ?? 0);
   }
   const games = Math.max(totals.games, 1);
   return {
     games: totals.games,
     wins: totals.wins,
     losses: totals.games - totals.wins,
+    durationSeconds: totals.durationSeconds,
     rate: totals.wins / games,
     kda: (totals.kills + totals.assists) / Math.max(1, totals.deaths),
     averages: [totals.kills, totals.deaths, totals.assists].map(n => (n / games).toFixed(1)).join(" / "),

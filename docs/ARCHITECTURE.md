@@ -1114,11 +1114,17 @@ retained Riot match ID for that player. Overlap is resolved before filters. The 
 pages the combined set. Only retained rows on the requested page load teammates, items and runes.
 The `stats:recent:v4` and `stats:latest-match-date:v2` keys share the summoner invalidation tag.
 The WebAPI controller and profile facade inject only the surfaces they consume. The overview,
-role, champion, champion pool and active-season aggregates use the same ranked history projection.
+role, champion, champion pool, season recap and active-season aggregates use the same ranked history projection.
 Compact facts own the eligibility decision on overlap. Uncovered imports use match time to
 determine their season. The Champions tab loads one server-side grouping by champion, role
 and period when opened. The browser combines these totals for each filter. The five-minute
 cache shares the profile invalidation tag. No additional history pages are needed.
+
+The Recap view requests daily totals and personal records on demand. One ordered, player-scoped
+query reads up to 5,001 eligible Solo/Duo games in the active platform season. The extra row
+signals truncation. Only the newest 5,000 contribute to streaks, records and UTC activity dates.
+The recap uses the same five-minute profile tag and bounded match-position lookup as shared games.
+The client sums games, wins, deaths and time before calculating rates for the selected day or month.
 
 The profile and lobby share a player-pair query. A bounded window of retained games for the
 first player is selected before joining other participants. A pair needs valid teams, champions

@@ -240,6 +240,78 @@ public class SummonerStatsServiceTests
     }
 
     [Fact]
+    public async Task SeasonRecap_UsesOneEligibleResultPerGame_AndLinksToTheMixedHistory()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var player = harness.CreateSummoner();
+        var start = DateTime.UtcNow.Date.AddDays(-5);
+        var first = new DateTimeOffset(start).ToUnixTimeMilliseconds();
+        var next = first + 86_400_000;
+        harness.Db.RankedSeasons.Add(new RankedSeason
+        {
+            SeasonKey = "split", DisplayName = "Split", StartUtc = start, EndUtc = start.AddDays(10), IsActive = true
+        });
+        MatchParticipant Game(long date, bool win, int kills) => harness.AddParticipant(
+            player, 420, "ranked", "420", date, 600, kills, 2, 3, "mid", win);
+        Game(first - 1, true, 100);
+        var overlap = Game(first, true, 99);
+        var excluded = Game(first + 1, true, 98);
+        Game(first + 2, true, 4);
+        Game(next, true, 8);
+        var record = Game(next + 1, true, 8);
+        Game(next + 2, true, 97).GameEndedInEarlySurrender = true;
+        harness.AddParticipant(player, 450, "aram", "450", next + 3, 1200, 120, 2, 15);
+        harness.Db.SummonerMatchFacts.AddRange(
+            new SummonerMatchFact
+            {
+                SummonerId = player.Id, SeasonKey = "split", QueueId = 420, MatchId = overlap.Match.MatchId,
+                MatchDate = first, CountsTowardRankedTotal = true, ChampionId = 222, TeamPosition = "BOT",
+                Win = false, Kills = 1, Deaths = 2, Assists = 22, DurationSeconds = 1800
+            },
+            new SummonerMatchFact
+            {
+                SummonerId = player.Id, SeasonKey = "split", QueueId = 420, MatchId = excluded.Match.MatchId,
+                MatchDate = first + 1, CountsTowardRankedTotal = false
+            });
+        await harness.Db.SaveChangesAsync();
+
+        var recap = await harness.Service.GetSeasonRecapAsync(player.Id, default);
+        recap.SeasonKey.Should().Be("split");
+        recap.IsTruncated.Should().BeFalse();
+        recap.ChampionsPlayed.Should().Be(2);
+        recap.MostPlayed.Should().Be(new RecapChampion(266, 3, 3));
+        recap.LongestWinStreak.Should().Be(3);
+        recap.StreakStartedAt.Should().Be(first + 2);
+        recap.StreakEndedAt.Should().Be(next + 1);
+        recap.Days.Select(d => d.DateUtc).Should().Equal(DateOnly.FromDateTime(start), DateOnly.FromDateTime(start.AddDays(1)));
+        recap.Days.Select(d => d.Games).Should().Equal(2, 2);
+        recap.Days.Select(d => d.Wins).Should().Equal(1, 2);
+        recap.Days.Sum(d => d.DurationSeconds).Should().Be(3600);
+        recap.Days.Sum(d => d.Kills).Should().Be(21);
+        recap.Highlights.Should().HaveCount(2);
+        var kills = recap.Highlights.Single(h => h.Records.Contains("kills"));
+        kills.MatchId.Should().Be(record.Match.MatchId);
+        kills.Role.Should().Be("MIDDLE");
+        kills.HistoryPosition.Should().Be(3);
+        recap.Highlights.Single(h => h.ChampionId == 222).Records.Should().BeEquivalentTo("duration", "assists");
+    }
+
+    [Fact]
+    public async Task SeasonRecap_EmptyProfileHasNoInventedRecordOrStreak()
+    {
+        await using var harness = await SummonerStatsHarness.CreateAsync();
+        var player = harness.CreateSummoner();
+        await harness.Db.SaveChangesAsync();
+        var recap = await harness.Service.GetSeasonRecapAsync(player.Id, default);
+        recap.MostPlayed.Should().BeNull();
+        recap.Days.Should().BeEmpty();
+        recap.Highlights.Should().BeEmpty();
+        recap.LongestWinStreak.Should().Be(0);
+        recap.StreakEndedAt.Should().BeNull();
+        recap.StreakStartedAt.Should().BeNull();
+    }
+
+    [Fact]
     public async Task ChampionPool_CombinesLaneAliasesAndRetainsOnlyOneResultPerGameAcrossScopes()
     {
         await using var harness = await SummonerStatsHarness.CreateAsync();

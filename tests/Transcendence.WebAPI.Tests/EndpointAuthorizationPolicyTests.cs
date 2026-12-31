@@ -80,6 +80,7 @@ public sealed class EndpointAuthorizationPolicyTests
         "GET api/lol/summoners/{summonerId:guid}/stats/overview",
         "GET api/lol/summoners/{summonerId:guid}/stats/champions",
         "GET api/lol/summoners/{summonerId:guid}/stats/champion-pool",
+        "GET api/lol/summoners/{summonerId:guid}/stats/season-recap", // Same public season games and match IDs as profile history.
         "GET api/lol/summoners/{summonerId:guid}/stats/roles",
         "GET api/lol/summoners/{summonerId:guid}/stats/rank-history",
         "GET api/lol/summoners/{summonerId:guid}/stats/played-with",

@@ -151,7 +151,8 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
       } rounded-card border`}
     >
       <Summary
-        className="match-card-summary relative z-10 block w-full min-w-0 max-w-full px-4 py-3 text-left focus-visible:outline-none md:px-5 md:py-3.5"
+        className="match-card-summary relative z-10 block w-full min-w-0 max-w-full px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-primary md:px-5 md:py-3.5"
+        tabIndex={match.summaryOnly ? -1 : undefined}
         onClick={match.summaryOnly ? undefined : () => void onToggleExpanded(match.matchId)}
         aria-expanded={match.summaryOnly ? undefined : expanded}
         id={`match-summary-${match.matchId}`}

@@ -6558,6 +6558,56 @@
         }
       }
     },
+    "/api/lol/summoners/{summonerId}/stats/season-recap": {
+      "get": {
+        "tags": [
+          "SummonerStats"
+        ],
+        "parameters": [
+          {
+            "name": "summonerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummonerSeasonRecap"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummonerSeasonRecap"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummonerSeasonRecap"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/lol/summoners/{summonerId}/stats/shared-games/{otherId}": {
       "get": {
         "tags": [
@@ -16196,6 +16246,29 @@
         },
         "additionalProperties": false
       },
+      "RecapChampion": {
+        "required": [
+          "championId",
+          "games",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "RecentMatchSummaryDto": {
         "required": [
           "assists",
@@ -16604,6 +16677,141 @@
           },
           "role": {
             "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeasonRecapDay": {
+        "required": [
+          "assists",
+          "cs",
+          "damageToChampions",
+          "dateUtc",
+          "deaths",
+          "durationSeconds",
+          "games",
+          "kills",
+          "visionScore",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "dateUtc": {
+            "type": "string",
+            "format": "date"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wins": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "durationSeconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kills": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deaths": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "assists": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "visionScore": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "damageToChampions": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeasonRecapHighlight": {
+        "required": [
+          "assists",
+          "championId",
+          "cs",
+          "damageToChampions",
+          "deaths",
+          "durationSeconds",
+          "kills",
+          "matchDate",
+          "matchId",
+          "records",
+          "role",
+          "visionScore",
+          "win"
+        ],
+        "type": "object",
+        "properties": {
+          "matchId": {
+            "type": "string"
+          },
+          "matchDate": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "championId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role": {
+            "type": "string"
+          },
+          "win": {
+            "type": "boolean"
+          },
+          "kills": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "deaths": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "assists": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "visionScore": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "damageToChampions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "durationSeconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "historyPosition": {
+            "type": "integer",
+            "format": "int32",
             "nullable": true
           }
         },
@@ -17259,6 +17467,68 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SummonerSearchItem"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "SummonerSeasonRecap": {
+        "required": [
+          "championsPlayed",
+          "days",
+          "highlights",
+          "isTruncated",
+          "longestWinStreak",
+          "seasonDisplayName",
+          "seasonKey"
+        ],
+        "type": "object",
+        "properties": {
+          "seasonKey": {
+            "type": "string"
+          },
+          "seasonDisplayName": {
+            "type": "string"
+          },
+          "isTruncated": {
+            "type": "boolean"
+          },
+          "championsPlayed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "longestWinStreak": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "streakStartedAt": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "streakEndedAt": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "mostPlayed": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RecapChampion"
+              }
+            ],
+            "nullable": true
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeasonRecapDay"
+            }
+          },
+          "highlights": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeasonRecapHighlight"
             }
           }
         },

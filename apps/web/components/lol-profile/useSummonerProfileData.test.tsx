@@ -229,6 +229,22 @@ describe("request-correlated summoner refresh", () => {
     expect(fetchMock.mock.calls[0][0]).toContain("/stats/rank-history");
   });
 
+  it("jumps to an archived record without fetching a missing scoreboard", async () => {
+    const archived = { matchId: "A", summaryOnly: true } as MatchSummary;
+    const fetchMock = vi.fn().mockResolvedValue(response({ items: [archived], page: 2, pageSize: 20, totalCount: 21, totalPages: 2 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useMatchHistory({
+      summonerId: "summoner-id", championStatic: null, initialPage: 1, initialQueue: "ALL",
+      initialSort: "DATE_DESC", initialChampion: "", initialExpandMatchId: null,
+      initialHistory: { items: [], page: 1, pageSize: 20, totalCount: 21, totalPages: 2 }, refreshRevision: 0
+    }));
+    act(() => result.current.openMatch("A", 2));
+    await waitFor(() => expect(result.current.expandedMatchId).toBeNull());
+    expect(result.current.visibleMatches).toEqual([archived]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain("/matches/recent?page=2");
+  });
+
   it("reloads an expanded detail and ignores an old request after refresh invalidation", async () => {
     let resolveOld: (value: Response) => void = () => undefined;
     let detailReads = 0;

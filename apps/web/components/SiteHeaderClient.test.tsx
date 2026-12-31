@@ -15,6 +15,7 @@ describe("site navigation", () => {
     await user.click(trigger);
     const menu = within(await screen.findByRole("navigation", { name: "All tools" }));
     expect(menu.getByRole("link", { name: "Runes" }).getAttribute("aria-current")).toBe("page");
+    expect(menu.getByRole("link", { name: "Duo rankings" }).getAttribute("href")).toBe("/lol/duos");
     expect(menu.getByRole("link", { name: "Lobby search" }).getAttribute("href")).toBe("/lol/multi-search");
     expect(menu.queryByRole("link", { name: "Build Lab" })).toBeNull();
     rerender(<SiteHeaderClient buildLabEnabled>Account</SiteHeaderClient>);

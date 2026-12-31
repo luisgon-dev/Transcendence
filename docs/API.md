@@ -249,6 +249,7 @@ without legacy accepted DTOs or cross-version fallbacks.
 - `GET /api/lol/analytics/champions/{championId}/pro-builds`
 - `GET /api/lol/analytics/champions/{championId}/matchups`
   - New matchup calculations count opposing players only when the game completed, lasted at least five minutes and yielded one unambiguous pair of valid champions with opposite results in that lane. Both players must be free of an early-surrender flag. Previously published data is retained until refreshed.
+- `GET /api/lol/analytics/duos`
 - `GET /api/lol/analytics/champions/{championId}/synergies`
 - `GET /api/lol/analytics/pro/champions`
 - `GET /api/lol/analytics/pro/players`
@@ -439,6 +440,25 @@ deduplicated per participant and restricted to completed build-impact items or u
 rune rows exclude stat shards. All rates are `0..1` ratios. Champion-level `pickRate` uses that
 champion-role's total games as its denominator, while `shareOfResourceUses` uses all observed uses
 of the selected item/rune. These are descriptive correlations, not causal item/rune power scores.
+
+`GET /api/lol/analytics/duos` returns published pairs for `role=BOTTOM` (default),
+`MIDDLE` or `TOP` and an optional `patch`. Bot pairs with Support, Mid and Top with
+Jungle. The available scope is `queue=solo`, `rankTier=EMERALD_PLUS` and `region=ALL`.
+Other lanes and scopes return 400. A missing publication returns 200 with its
+`patchSelection` and empty rows. A specific patch never falls back to another patch.
+
+- `eligibleChampions`, `coveredChampions` and `shortlistChampions` count lane picks,
+  picks with a usable snapshot, and the subset with a limited partner list.
+  Current-patch coverage excludes snapshots older than 24 hours. A legacy shortlist
+  may omit qualifying duos. Rows derived from it set `fromShortlist`.
+- Both champions must qualify for their default lane list. The API includes at least
+  `minimumGames` (30) observations per row, using the first player's rank. The site
+  initially shows 100 or more. `partnerShare` divides pair games by that first
+  champion's games in the pairing snapshot. Each row reports its own `computedAtUtc`.
+- Individual rates use the published lane grades as of `gradesComputedAtUtc`.
+  `winRateDelta` subtracts their average from the pair win rate. Default ordering
+  uses the lower bound of the pair's 95% Wilson interval minus the same average,
+  then games and champion IDs. All rates and differences use ratios.
 
 `GET /api/lol/analytics/champions/{championId}/synergies` accepts `role`, `rankTier`,
 `region`, `queue`, and `patch`. It measures actionable same-team role pairs: Bottom+Utility,

@@ -24,3 +24,30 @@ public record ChampionSynergiesResponse(
     IReadOnlyList<ChampionSynergyEntryDto>? OtherPartners = null,
     int? MinimumPairGames = null,
     DateTime? ComputedAtUtc = null);
+
+public sealed record ChampionDuoRow(
+    int ChampionId,
+    int PartnerChampionId,
+    int Games,
+    int Wins,
+    double WinRate,
+    double ChampionWinRate,
+    double PartnerWinRate,
+    double WinRateDelta,
+    double PartnerShare,
+    bool FromShortlist,
+    DateTime ComputedAtUtc);
+
+public sealed record ChampionDuoBoard(
+    AnalyticsPatchSelection PatchSelection,
+    DateTime? GradesComputedAtUtc,
+    string Role,
+    string PartnerRole,
+    string RankTier,
+    string Region,
+    string QueueFamily,
+    int MinimumGames,
+    int EligibleChampions,
+    int CoveredChampions,
+    int ShortlistChampions,
+    IReadOnlyList<ChampionDuoRow> Rows);

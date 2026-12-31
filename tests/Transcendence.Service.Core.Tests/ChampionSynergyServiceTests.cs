@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Cache;
 using Transcendence.Service.Core.Tests.Support;
 using MatchEntity = Transcendence.Data.Models.LoL.Match.Match;
@@ -18,6 +20,89 @@ namespace Transcendence.Service.Core.Tests;
 
 public sealed class ChampionSynergyServiceTests
 {
+    [Theory]
+    [InlineData("BOTTOM", "UTILITY")]
+    [InlineData("MIDDLE", "JUNGLE")]
+    [InlineData("TOP", "JUNGLE")]
+    public async Task Board_UsesOneSideAndBothPublishedLaneBaselinesWithBoundedReads(string role, string partner)
+    {
+        var commands = new RecordingCommandInterceptor();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new SqliteCompatibleTranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseSqlite(connection).AddInterceptors(commands).Options);
+        await db.Database.EnsureCreatedAsync();
+        const string queue = "RANKED_SOLO_DUO", rank = "EMERALD_PLUS", patch = "16.24";
+        var now = DateTime.UtcNow;
+        foreach (var id in new[] { 222, 202, 51, 21, 15, 67, 111, 412, 267, 99, 53, 18 })
+        {
+            var gradeRole = id is 111 or 412 or 267 or 99 or 53 ? partner : role;
+            db.ChampionScopeGradeStats.Add(new ChampionScopeGradeStat
+            {
+                ChampionId = id, Patch = patch, PlatformRegion = "ALL", QueueFamily = queue, RankScope = rank,
+                Role = gradeRole, PrimaryRole = id == 18 ? "Invalid" : gradeRole,
+                Wins = id == 222 ? 480 : 520, Games = 1000, ComputedAtUtc = now,
+                PickRate = id == 99 ? 0.0005 : 0.05, IsLowSample = id == 53
+            });
+        }
+
+        ChampionSynergyEntryDto Pair(int id, int games, int wins, string? lane = null) =>
+            new(id, lane ?? partner, games, wins, 0, 0, 0, 0);
+        void Save(int champion, ChampionSynergyEntryDto[] best, ChampionSynergyEntryDto[]? more = null,
+            string region = "ALL", int hoursAgo = 1, bool invalid = false, string? lane = null)
+        {
+            var source = new ChampionSynergiesResponse(champion, lane ?? role, rank, region, patch, queue,
+                1000, 500, 0.5, best, more);
+            db.AnalyticsResponseSnapshots.Add(new AnalyticsResponseSnapshot
+            {
+                Id = Guid.NewGuid(), Patch = patch, Feature = "synergies", ComputedAtUtc = now.AddHours(-hoursAgo),
+                ScopeKey = $"analytics:synergies:v2:{champion}:{lane ?? role}:{rank}:ALL:{queue}:{patch}",
+                Payload = invalid ? "{" : JsonSerializer.Serialize(source)
+            });
+        }
+        Save(222, [Pair(111, 30, 20), Pair(99, 120, 72), Pair(53, 120, 77), Pair(412, 40, 30, "TOP_OTHER")],
+            [Pair(412, 500, 295), Pair(267, 29, 27)]);
+        Save(111, [Pair(222, 45, 38, role)], lane: partner);
+        Save(202, [Pair(111, 300, 150), Pair(412, 80, 90), Pair(267, 600, 590)]);
+        Save(51, [Pair(111, 30, 15)], region: "KR");
+        Save(21, [Pair(111, 40, 18)], hoursAgo: 48);
+        Save(15, [], invalid: true);
+        Save(67, [Pair(111, 300, 220)], [Pair(111, 300, 220)]);
+        await db.SaveChangesAsync();
+
+        await using var services = new ServiceCollection().AddLogging().AddHybridCache().Services.BuildServiceProvider();
+        var service = new ChampionSynergyService(db, services.GetRequiredService<HybridCache>(), new AnalyticsPatchQueryService(db));
+        var selection = new AnalyticsPatchSelection(AnalyticsPatchSelectionState.Ready, patch, null, patch);
+        commands.Clear();
+        var result = await service.ReadDuoBoardAsync(role, new(selection, ComputedAtUtc: now), default);
+        commands.CountContaining("FROM \"ChampionScopeGradeStats\"").Should().Be(1);
+        commands.CountContaining("FROM \"AnalyticsResponseSnapshots\"").Should().Be(1);
+        commands.CountContaining("FROM \"MatchParticipants\"").Should().Be(0);
+        commands.CountContaining("FROM \"ChampionSynergyFacts\"").Should().Be(0);
+        result.EligibleChampions.Should().Be(6);
+        result.CoveredChampions.Should().Be(3);
+        result.ShortlistChampions.Should().Be(1);
+        result.Rows.Select(row => row.Games).Should().Equal(500, 30, 300);
+        var top = result.Rows[0];
+        top.ChampionId.Should().Be(222);
+        top.PartnerChampionId.Should().Be(412);
+        top.PartnerShare.Should().Be(0.5);
+        top.WinRate.Should().Be(0.59);
+        top.WinRateDelta.Should().BeApproximately(0.09, 1e-9);
+        top.FromShortlist.Should().BeFalse();
+        result.Rows.Last().FromShortlist.Should().BeTrue();
+
+        var historical = selection with { ActivePatch = "17.1" };
+        (await service.ReadDuoBoardAsync(role, new(historical, ComputedAtUtc: now), default))
+            .Rows.Should().ContainSingle(r => r.ChampionId == 21);
+        (await service.ReadDuoBoardAsync(role, new(selection, ComputedAtUtc: now.AddSeconds(-1)), default))
+            .Rows.Should().BeEmpty();
+        commands.Clear();
+        (await service.ReadDuoBoardAsync(role, new(selection with { EffectivePatch = null }), default))
+            .Rows.Should().BeEmpty();
+        commands.CountContaining("SELECT").Should().Be(0);
+    }
+
     [Fact]
     public async Task TopSynergies_OnlyCountSameTeamJunglePartners()
     {

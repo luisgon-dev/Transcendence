@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/Input";
 import { LaneIcon } from "@/components/ui/LaneIcon";
 import { Select } from "@/components/ui/Select";
 import { formatLift } from "@/lib/buildLab";
+import { duoHref, duoLane } from "@/lib/championDuos";
 import { matchesChampion } from "@/lib/championSearch";
 import { partnerDraftHref } from "@/lib/draftShare";
 import { formatGames, formatPercent, plural, winRateColorClass } from "@/lib/format";
@@ -210,6 +211,11 @@ function PartnerList({ championName, synergies, champions, version, linkQuery }:
         The change in percentage points (pp) compares each duo with {championName}’s win rate in this lane.
         {" "}The default order uses the lower bound of each pair’s win rate estimate, giving less weight to small samples.
         {" "}Results under 100 games are preliminary.
+        {synergies.rankTier === "EMERALD_PLUS" && synergies.queueFamily === "RANKED_SOLO_DUO" && synergies.region === "ALL" && (
+          <Link className="mt-1 flex min-h-11 w-fit items-center text-sm font-semibold text-primary hover:underline"
+            href={duoHref(duoLane(synergies.role), synergies.patch, { query: championName, min: "30", order: "best", complete: false })}
+            prefetch={false}>Compare duo rankings ↗</Link>
+        )}
       </p>
     </>
   );

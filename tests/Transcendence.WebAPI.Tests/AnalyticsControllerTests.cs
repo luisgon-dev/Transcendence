@@ -19,6 +19,23 @@ namespace Transcendence.WebAPI.Tests;
 
 public class AnalyticsControllerTests
 {
+    [Theory]
+    [InlineData("JUNGLE", null, null, null)]
+    [InlineData("UTILITY", null, null, null)]
+    [InlineData("BOTTOM", "flex", null, null)]
+    [InlineData("BOTTOM", "unknown", null, null)]
+    [InlineData("MIDDLE", null, "ALL", null)]
+    [InlineData("TOP", null, null, "NA1")]
+    public async Task GetDuos_RejectsUnsupportedScopesBeforeAnyReads(
+        string role, string? queue, string? rank, string? region)
+    {
+        var controller = new AnalyticsController(Mock.Of<IChampionAnalyticsService>(), Mock.Of<IAnalyticsPatchQueryService>(),
+            Options.Create(new MultiRegionIngestionOptions()), new Mock<IAnalyticsPublicationService>(MockBehavior.Strict).Object);
+        var result = await controller.GetDuos(new Mock<IChampionSynergyService>(MockBehavior.Strict).Object,
+            role, queue: queue, rankTier: rank, region: region);
+        result.Should().BeOfType<BadRequestObjectResult>();
+    }
+
     [Fact]
     public async Task GetStatus_ReturnsActivePatchMetadata()
     {

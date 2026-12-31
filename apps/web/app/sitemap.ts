@@ -16,6 +16,7 @@ const STATIC_ROUTES: Array<{
 }> = [
   { path: "/", changeFrequency: "daily", priority: 1 },
   { path: "/lol", changeFrequency: "daily", priority: 0.9 },
+  { path: "/lol/duos", changeFrequency: "hourly", priority: 0.9 },
   { path: "/lol/tierlist", changeFrequency: "hourly", priority: 1 },
   { path: "/lol/champions", changeFrequency: "daily", priority: 0.9 },
   { path: "/lol/draft", changeFrequency: "daily", priority: 0.9 },

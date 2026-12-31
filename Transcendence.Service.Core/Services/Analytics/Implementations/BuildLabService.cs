@@ -59,6 +59,8 @@ public sealed class BuildLabService(
     private static readonly HashSet<string> Sections = new(["ITEMS", "RUNES", "SPELLS", "SKILLS"], StringComparer.Ordinal);
     private static readonly HashSet<string> Modes = new(["SUPPORTED", "IMPACT", "COMMON"], StringComparer.Ordinal);
     private static readonly long EmptyPrefix = BuildLabPath.Hash([]);
+    private static readonly (BuildLabFamily Family, long PrefixHash)[] OpeningCells =
+        Enum.GetValues<BuildLabFamily>().Select(family => (family, EmptyPrefix)).ToArray();
 
     private static readonly HybridCacheEntryOptions ResponseCacheOptions = new()
     {
@@ -103,7 +105,7 @@ public sealed class BuildLabService(
 
             normalized = normalized with { Role = role };
         }
-        var response = await GetAsync(normalized, coverage, ct);
+        var response = await GetAsync(normalized, coverage, ct, includeSummary);
         return includeSummary && response.Available
             ? response with { Summary = await SummaryAsync(normalized, coverage, ct) }
             : response;
@@ -192,7 +194,7 @@ public sealed class BuildLabService(
     /// The recommended choice at every decision. Items are followed as a path -- the second item is the
     /// recommendation given the first -- because "the best second item" only means something after a
     /// first one. The chain stops at the first step with nothing common and well sampled to recommend.
-    /// Every read goes through the cached per-section response, so a summary is at most six of them.
+    /// The four opening sections share one count read. Only the second and third item need new prefixes.
     /// </summary>
     private async Task<BuildLabSummaryDto> SummaryAsync(
         BuildLabQuery query,
@@ -233,31 +235,53 @@ public sealed class BuildLabService(
     private async Task<BuildLabResponse> GetAsync(
         BuildLabQuery query,
         BuildLabCoverageDto coverage,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool includeSummary = true)
     {
         if (coverage.IncludedPatches.Count == 0)
             return Empty(query, coverage, "No games have been counted yet.");
 
         var path = SelectedPath(query);
+        var requested = RequestedCells(query, path);
+        // A full recommendation needs all four sections at the empty prefix.
+        // Cache the estimated stages together, then select the requested section.
+        // A draft-only read stays narrow and later purchases retain their own paths.
+        var shared = includeSummary && path.Count == 0 && query.Mode == "SUPPORTED";
         var cacheKey = string.Join(':',
-            $"analytics:build-lab:v4:{UseFacts}",
+            $"analytics:build-lab:v5:{UseFacts}",
             query.ChampionId, query.Role, query.OpponentChampionId ?? 0, query.Region ?? "ALL",
-            string.Join(',', coverage.IncludedPatches), query.Section, query.Mode, string.Join(',', path));
-        return await cache.GetOrCreateAsync(
+            string.Join(',', coverage.IncludedPatches), string.Join(',', coverage.PatchWeights.Select(weight =>
+                weight.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            shared ? "OPENING" : query.Section, query.Mode, string.Join(',', path));
+        var stages = await cache.GetOrCreateAsync(
             cacheKey,
-            cancel => ComputeAsync(query, coverage, path, cancel),
+            cancel => ComputeStagesAsync(query, coverage, shared ? OpeningCells : requested, cancel),
             ResponseCacheOptions,
             tags: coverage.IncludedPatches.Select(p => $"build-lab:{p}:{query.ChampionId}:{query.Role}").Concat(["analytics", "analytics:build-lab"]).ToArray(),
             cancellationToken: ct);
+        if (shared)
+            stages = stages.Where(stage => requested.Any(cell => FamilyName(cell.Family) == stage.Family)).ToArray();
+
+        var available = stages.Any(stage => stage.Options.Count > 0);
+        return new BuildLabResponse(
+            available,
+            Context(query),
+            coverage,
+            path,
+            stages,
+            available
+                ? null
+                : path.Count > 0
+                    ? "No counted games followed this exact path."
+                    : "Not enough games have been counted for this champion and role yet.");
     }
 
-    private async ValueTask<BuildLabResponse> ComputeAsync(
+    private async ValueTask<BuildLabStageDto[]> ComputeStagesAsync(
         BuildLabQuery query,
         BuildLabCoverageDto coverage,
-        IReadOnlyList<int> path,
+        IReadOnlyList<(BuildLabFamily Family, long PrefixHash)> cells,
         CancellationToken ct)
     {
-        var cells = RequestedCells(query, path);
         var families = cells.Select(cell => cell.Family).Distinct().ToArray();
         var prefixes = cells.Select(cell => cell.PrefixHash).Distinct().ToArray();
         var patches = coverage.IncludedPatches.ToArray();
@@ -386,18 +410,7 @@ public sealed class BuildLabService(
                     .ToList()));
         }
 
-        var available = stages.Any(stage => stage.Options.Count > 0);
-        return new BuildLabResponse(
-            available,
-            Context(query),
-            coverage,
-            path,
-            stages,
-            available
-                ? null
-                : path.Count > 0
-                    ? "No counted games followed this exact path."
-                    : "Not enough games have been counted for this champion and role yet.");
+        return stages.ToArray();
     }
 
     /// <summary>The (family, prefix) cells one request reads.</summary>

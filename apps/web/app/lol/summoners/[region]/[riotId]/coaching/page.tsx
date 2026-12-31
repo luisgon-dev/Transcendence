@@ -5,6 +5,7 @@ import { CoachingDashboardWorkspace } from "@/components/coaching/CoachingDashbo
 import { CoachingDashboardShell, CoachingLoading, CoachingUnavailable } from "@/components/coaching/CoachingShell";
 import { fetchBackendJson } from "@/lib/backendCall";
 import { resolveCoachingIdentity } from "@/lib/coachingServer";
+import { getRenderAccessToken } from "@/lib/sessionToken";
 import type { CoachingDashboard } from "@/lib/coachingTypes";
 import { fetchChampionMap } from "@/lib/staticData";
 
@@ -34,13 +35,14 @@ async function DashboardData({ params, searchParams }: { params: RouteParams; se
   if (typeof filters.role === "string") query.set("role", filters.role);
   if (typeof filters.rankTier === "string") query.set("rankTier", filters.rankTier);
   if (typeof filters.window === "string") query.set("window", filters.window);
-  const [report, champions] = await Promise.all([
+  const [report, champions, session] = await Promise.all([
     fetchBackendJson<CoachingDashboard>(`${identity.apiBase}?${query}`, { cache: "no-store" }),
-    championMap
+    championMap,
+    getRenderAccessToken()
   ]);
   if (!report.ok || !report.body || !Array.isArray(report.body.metrics)) return <CoachingUnavailable nested
     profileHref={identity.profileHref} message={report.status === 400 ? "These filters aren’t valid. Open performance review from the profile to reset them."
       : "The performance report could not be loaded. Match statistics on the profile are still available."} />;
-  return <CoachingDashboardWorkspace dashboard={report.body} profileHref={identity.profileHref}
+  return <CoachingDashboardWorkspace hasSession={session.ok || session.reason === "unavailable"} dashboard={report.body} profileHref={identity.profileHref}
     displayName={identity.displayName} region={identity.region} champions={champions} />;
 }

@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { normalizeLolRegionSlug } from "@/lib/lolRegions";
+import { accountEntry } from "@/lib/authReturn";
 import {
   appendRsoResult,
   normalizeRsoMode,
@@ -26,7 +27,7 @@ export async function GET(request: NextRequest) {
     });
     if (!data?.authorizationUrl) {
       const path = appendRsoResult(
-        mode === "link" ? returnTo : "/account/login",
+        mode === "link" ? returnTo : accountEntry("login", returnTo),
         "riotError",
         response.status === 503 ? "unavailable" : "start-failed"
       );
@@ -43,7 +44,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(data.authorizationUrl);
   } catch {
     const path = appendRsoResult(
-      mode === "link" ? returnTo : "/account/login",
+      mode === "link" ? returnTo : accountEntry("login", returnTo),
       "riotError",
       "unavailable"
     );

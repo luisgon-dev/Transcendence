@@ -83,6 +83,30 @@ test.describe("request-correlated live-game completion", () => {
 // Run with the local Next server configured to that API, never against production.
 test.describe("request-correlated profile completion", () => {
   test.skip(process.env.LOCAL_OPERATION_BACKEND !== "seeded", "Requires the separately seeded local API for SSR profile reads.");
+  test("returns to a filtered player after signing up without replaying the guest refresh", async ({ page }) => {
+    let attempts = 0;
+    await page.route("**/api/trn/user/lol/summoners/na/faker/NA1/refresh", route => {
+      attempts++;
+      return route.fulfill({ status: 401, json: { message: "Not authenticated." } });
+    });
+    const destination = "/lol/summoners/na/faker-NA1?role=BOTTOM&sort=dmg_desc";
+    await page.goto(destination);
+    await page.getByRole("button", { name: "Refresh profile", exact: true }).click();
+    const login = page.locator("main").getByRole("link", { name: "Sign in", exact: true });
+    await expect(login).toHaveAttribute("href", "/account/login?returnTo=" + encodeURIComponent(destination));
+    await login.click();
+    await expect(page.getByRole("link", { name: "Continue with Riot" })).toHaveAttribute("href", /returnTo=.*faker-NA1/);
+    await page.locator("main").getByRole("link", { name: "Create an account", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Create account", exact: true })).toBeVisible();
+    await page.getByRole("textbox", { name: "Email" }).fill(`return-${crypto.randomUUID()}@example.invalid`);
+    await page.getByPlaceholder("Create a password").fill("isolated-profile-test-password");
+    await page.getByPlaceholder("Re-enter your password").fill("isolated-profile-test-password");
+    await page.getByRole("button", { name: "Create account", exact: true }).click();
+    await expect(page).toHaveURL(destination);
+    await expect(page.getByRole("button", { name: "Refresh profile", exact: true })).toBeEnabled();
+    expect(attempts).toBe(1);
+  });
+
   test("waits for recent imports, tracks child history separately, and preserves active filters", async ({ page }, testInfo) => {
     const storedResponse = await page.request.get("/api/trn/public/lol/summoners/na/faker/NA1");
     expect(storedResponse.ok()).toBe(true);

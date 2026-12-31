@@ -2,6 +2,7 @@ import Link from "next/link";
 import { scoutingLinks } from "@/lib/scouting";
 import Image from "next/image";
 
+import { SignInLink } from "@/components/SignInLink";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -239,7 +240,12 @@ export function ProfileHeroCard({
           {accepted.message}
         </p>
       ) : null}
-      {error?.message ? (
+      {error?.code === "REFRESH_SIGN_IN" ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-x-3 rounded-card border border-border bg-surface px-4 py-2 text-sm">
+          <span>{profile ? "Sign in to request fresh matches. You can keep browsing saved games." : "Sign in to request a profile refresh."}</span>
+          <SignInLink className="inline-flex min-h-11 items-center font-semibold text-primary hover:underline" />
+        </div>
+      ) : error?.message ? (
         <p className="rounded-card border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">
           {error.message}
         </p>

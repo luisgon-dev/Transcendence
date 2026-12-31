@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { SignInLink } from "@/components/SignInLink";
 import { Button } from "@/components/ui/Button";
 import { Portrait } from "@/components/draft/DraftBoard";
 import { formatPercent } from "@/lib/format";
@@ -10,13 +11,12 @@ import { fetchDraftJson, DraftApiError, MAX_DRAFT_POOL, type DraftChampion, type
   type DraftRequest, type DraftScenario } from "@/lib/draftPlanner";
 
 const scenarioUrl = "/api/trn/user/users/me/draft/scenarios";
-const returnTo = "/account/login?returnTo=%2Flol%2Fdraft";
 
 function AccountError({ error }: { error: Error | null }) {
   if (!error) return null;
   return <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-sm">
     <span className="text-danger">{error.message}</span>
-    {error instanceof DraftApiError && error.status === 401 ? <Link href={returnTo} className="font-semibold text-primary hover:underline">Sign in</Link> : null}
+    {error instanceof DraftApiError && error.status === 401 ? <SignInLink className="inline-flex min-h-11 items-center font-semibold text-primary hover:underline" /> : null}
   </div>;
 }
 

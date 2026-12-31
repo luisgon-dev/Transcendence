@@ -81,6 +81,45 @@ public class ChampionMatchupStatsEquivalenceTests
     }
 
     [Fact]
+    public async Task Matchups_RequireOneEligibleOpponentWithAConsistentResult()
+    {
+        await using var ctx = await SeededAsync();
+        var db = ctx.Db;
+        foreach (var id in new[] { "legit1", "legit2", "legit3", "boundary", "remake", "abort", "own-early",
+                     "other-early", "unknown", "mirror", "invalid-side", "outcome", "duplicate", "no-lane" })
+        {
+            SeedLanePair(db, id, 501, "EMERALD", "TOP", win: true, opponent: 502, timeline: null);
+            var match = db.Matches.Local.Single(row => row.MatchId == id);
+            var players = db.MatchParticipants.Local.Where(row => row.MatchId == match.Id)
+                .OrderBy(row => row.ParticipantId).ToArray();
+            switch (id)
+            {
+                case "boundary": match.Duration = 300; break;
+                case "remake": match.Duration = 299; break;
+                case "abort": match.EndOfGameResult = "Abort"; break;
+                case "own-early": players[0].GameEndedInEarlySurrender = true; break;
+                case "other-early": players[1].GameEndedInEarlySurrender = true; break;
+                case "unknown": players[1].ChampionId = 0; break;
+                case "mirror": players[1].ChampionId = 501; break;
+                case "invalid-side": players[1].TeamId = 0; break;
+                case "outcome": players[1].Win = true; break;
+                case "no-lane": players[0].TeamPosition = players[1].TeamPosition = "Invalid"; break;
+                case "duplicate": db.MatchParticipants.Add(NewParticipant(match, NewSummoner(), 3, 200, 503, "TOP", false)); break;
+            }
+        }
+
+        await db.SaveChangesAsync();
+        await Refresher(db).RefreshMatchupsAsync(Patch, default);
+        var service = Service(db);
+        var raw = await service.ComputeMatchupsAsync(501, "TOP", null, null, Patch, default);
+        var stored = await service.ComputeMatchupsFromStatsAsync(501, "TOP", null, null, Patch, default);
+        stored.Should().BeEquivalentTo(raw);
+        stored.AllMatchups.Should().ContainSingle().Which.Games.Should().Be(4);
+        (await db.ChampionMatchupFacts.CountAsync(f => f.ChampionId == 501)).Should().Be(4);
+        (await db.ChampionMatchupFacts.CountAsync(f => f.OpponentChampionId == 501)).Should().Be(4);
+    }
+
+    [Fact]
     public async Task Matchups_OnlyUseOneMatchedClockSecondPerPair_InBothPaths()
     {
         await using var ctx = await SeededAsync();
@@ -422,7 +461,7 @@ public class ChampionMatchupStatsEquivalenceTests
             Id = Guid.NewGuid(),
             MatchId = matchId,
             MatchDate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            Duration = 1800,
+            Duration = 1800, EndOfGameResult = "GameComplete",
             Patch = Patch,
             QueueId = 420,
             QueueFamily = "RANKED_SOLO_DUO",

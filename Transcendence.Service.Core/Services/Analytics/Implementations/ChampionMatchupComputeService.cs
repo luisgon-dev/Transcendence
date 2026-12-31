@@ -71,12 +71,12 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
                 [],
                 normalizedQueue);
 
-        var championQuery = _context.MatchParticipants
-            .AsNoTracking()
-            .Where(mp => mp.ChampionId == championId && mp.TeamPosition == role)
+        var lane = _context.MatchParticipants.AsNoTracking().Where(p =>
+            p.TeamPosition == role && p.ParticipantId > 0 && p.ChampionId > 0 &&
+            (p.TeamId == 100 || p.TeamId == 200) && p.GameEndedInEarlySurrender != true);
+        var championQuery = lane.Where(p => p.ChampionId == championId)
             .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InAnalyticsQueue(normalizedQueue);
+            .ForChampionAnalytics(normalizedQueue);
 
         championQuery = championQuery.InPlatformRegion(regionFilter);
 
@@ -89,11 +89,16 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
 
         var lanePairsQuery = championQuery
             .Join(
-                _context.MatchParticipants.AsNoTracking(),
+                lane,
                 champion => champion.MatchId,
                 opponent => opponent.MatchId,
                 (champion, opponent) => new { Champion = champion, Opponent = opponent })
-            .Where(x => x.Champion.TeamPosition == x.Opponent.TeamPosition && x.Champion.TeamId != x.Opponent.TeamId)
+            .Where(x => x.Champion.TeamId != x.Opponent.TeamId && x.Champion.Win != x.Opponent.Win &&
+                        x.Champion.ParticipantId != x.Opponent.ParticipantId &&
+                        x.Champion.ChampionId != x.Opponent.ChampionId &&
+                        !lane.Any(other => other.MatchId == x.Champion.MatchId &&
+                                           other.ParticipantId != x.Champion.ParticipantId &&
+                                           other.ParticipantId != x.Opponent.ParticipantId))
             .Select(x => new
             {
                 x.Champion.MatchId,

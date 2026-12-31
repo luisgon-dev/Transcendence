@@ -134,7 +134,8 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             foreach (var token in RankTierCatalog.RankScopeTokens)
             {
                 var tiers = RankTierCatalog.ResolveScopeTiers(token);
-                var count = atoms.Where(row => !string.IsNullOrWhiteSpace(row.Role) &&
+                var count = atoms.Where(row => row.ChampionId > 0 &&
+                row.Role is "TOP" or "JUNGLE" or "MIDDLE" or "BOTTOM" or "UTILITY" &&
                     (tiers == null || tiers.Contains(row.RankTier))).Select(row => row.MatchOrdinal).Distinct().Count();
                 totals.GetValueOrDefault(token).Should().Be(count, "the recorded matches determine the {0} denominator", token);
             }
@@ -163,13 +164,19 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
     {
         var expected = atoms.GroupBy(row => row.MatchOrdinal).SelectMany(group =>
         {
-            var ordered = group.OrderBy(row => row.ParticipantId).ToArray();
-            return ordered.Where(row => !string.IsNullOrWhiteSpace(row.Role)).Select(row => new
-                { Player = row, Opponent = ordered.FirstOrDefault(other => other.Role == row.Role && other.TeamId != row.TeamId) })
-                .Where(pair => pair.Opponent is not null).Select(pair =>
+            var lanes = group.Where(p => p.ChampionId > 0 && p.ParticipantId > 0 && p.TeamId is 100 or 200 &&
+                    p.Role is "TOP" or "JUNGLE" or "MIDDLE" or "BOTTOM" or "UTILITY")
+                .ToLookup(p => p.Role);
+            return lanes.Where(lane => lane.Count() == 2)
+                .SelectMany(lane => from player in lane
+                    from opponent in lane
+                    where player.TeamId != opponent.TeamId && player.Win != opponent.Win &&
+                          player.ChampionId != opponent.ChampionId && player.ParticipantId != opponent.ParticipantId
+                    select new { Player = player, Opponent = opponent })
+                .Select(pair =>
                 {
                     var player = pair.Player;
-                    var opponent = pair.Opponent!;
+                    var opponent = pair.Opponent;
                     var hasTimeline = player.MatchOrdinal != withheld && player.TimelineDerivedAtUtc.HasValue && opponent.TimelineDerivedAtUtc.HasValue;
                     return new { player.ChampionId, player.Role, Opponent = opponent.ChampionId,
                         Tier = player.RankTier ?? RankTierCatalog.Unranked, player.Win, HasTimeline = hasTimeline,

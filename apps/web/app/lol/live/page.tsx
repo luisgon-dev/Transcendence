@@ -28,5 +28,9 @@ export default async function LiveScoutPage({
   searchParams?: Promise<{ region?: string; riotId?: string; queue?: string }>;
 }) {
   const resolved = searchParams ? await searchParams : undefined;
-  return <LiveScoutClient initialRegion={resolved?.region} initialRiotId={resolved?.riotId} initialQueue={resolved?.queue?.slice(0, 64)} />;
+  const riotId = resolved?.riotId?.slice(0, 160);
+  return (
+    <LiveScoutClient key={JSON.stringify([resolved?.region, riotId])}
+      initialRegion={resolved?.region} initialRiotId={riotId} initialQueue={resolved?.queue?.slice(0, 64)} />
+  );
 }

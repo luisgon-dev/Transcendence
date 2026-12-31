@@ -78,7 +78,7 @@ public sealed class LiveGamePollingBackpressureTests
         polling.Setup(x => x.FetchCurrentGameAsync("NA1", "First", "TAG", It.IsAny<CancellationToken>()))
             .ThrowsAsync(new LiveGameProbeDeferredException("NA1", TimeSpan.FromSeconds(30)));
         polling.Setup(x => x.FetchCurrentGameAsync("EUW1", "Other", "TAG", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new LiveGameResponseDto("offline", "EUW1", null, null, null, null, null, [], now, 0));
+            .ReturnsAsync(new LiveGameResponseDto("offline", "EUW1", null, null, null, null, null, [], now.AddSeconds(-15), 0));
         var original = new LiveGameSnapshot { Id = Guid.NewGuid(), State = "in_game", ObservedAtUtc = now.AddMinutes(-3),
             NextPollAtUtc = now.AddMinutes(-1), Puuid = "First", PlatformRegion = "NA1", PayloadJson = "stored" };
         var snapshots = new Mock<ILiveGameSnapshotRepository>();
@@ -94,7 +94,8 @@ public sealed class LiveGamePollingBackpressureTests
 
         polling.Verify(x => x.FetchCurrentGameAsync("NA1", "Second", "TAG", It.IsAny<CancellationToken>()), Times.Never);
         polling.Verify(x => x.FetchCurrentGameAsync("EUW1", "Other", "TAG", It.IsAny<CancellationToken>()), Times.Once);
-        snapshots.Verify(x => x.AddAsync(It.Is<LiveGameSnapshot>(s => s.PlatformRegion == "EUW1"),
+        snapshots.Verify(x => x.AddAsync(It.Is<LiveGameSnapshot>(s => s.PlatformRegion == "EUW1" &&
+            s.ObservedAtUtc == now.AddSeconds(-15) && s.NextPollAtUtc == now.AddSeconds(-15).AddMinutes(5)),
             It.IsAny<CancellationToken>()), Times.Once);
         snapshots.Verify(x => x.AddAsync(It.Is<LiveGameSnapshot>(s => s.PlatformRegion == "NA1"),
             It.IsAny<CancellationToken>()), Times.Never);

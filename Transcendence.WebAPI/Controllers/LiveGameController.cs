@@ -20,11 +20,11 @@ public class LiveGameController(
     ILiveGameProbeCoordinator liveGameProbeCoordinator) : ControllerBase
 {
     /// <summary>
-    /// Returns current live game state for a Riot ID.
-    /// If not currently in game, returns state=offline.
+    /// Returns the last observed game state. No saved check returns 204.
     /// </summary>
     [HttpGet("{region}/{gameName}/{tagLine}/live-game")]
     [ProducesResponseType(typeof(LiveGameResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> GetCurrentGame(
         [FromRoute] string region,
@@ -35,7 +35,7 @@ public class LiveGameController(
         try
         {
             var result = await liveGameService.GetCurrentGameAsync(region, gameName, tagLine, ct);
-            return Ok(result);
+            return result == null ? NoContent() : Ok(result);
         }
         catch (ArgumentException ex)
         {

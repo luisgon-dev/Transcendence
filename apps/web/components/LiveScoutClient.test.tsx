@@ -41,6 +41,10 @@ describe("LiveScoutClient", () => {
       "/api/trn/app/lol/summoners/na/Kronic/NA1/live-game",
       expect.objectContaining({ cache: "no-store" })
     );
+    fireEvent.click(screen.getByRole("button", { name: "New search" }));
+    expect(screen.queryByText("Not currently in a game.")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("Riot ID"));
+    expect((screen.getByLabelText("Riot ID") as HTMLInputElement).value).toBe("");
   });
 
   it("opens a favorite's live game directly from URL-provided inputs", async () => {

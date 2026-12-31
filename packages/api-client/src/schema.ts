@@ -3112,6 +3112,13 @@ export interface paths {
                         "text/json": components["schemas"]["LiveGameResponseDto"];
                     };
                 };
+                /** @description No Content */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 /** @description Bad Request */
                 400: {
                     headers: {
@@ -7212,6 +7219,7 @@ export interface components {
             generatedAtUtc: string;
             participants: components["schemas"]["LiveGameParticipantAnalysisDto"][];
             teams: components["schemas"]["TeamAnalysisDto"][];
+            historyQueue?: string | null;
         };
         LiveGameChampionPoolEntryDto: {
             /** Format: int32 */
@@ -7242,6 +7250,16 @@ export interface components {
             /** Format: int32 */
             currentStreak: number;
             championPool: components["schemas"]["LiveGameChampionPoolEntryDto"][];
+            /** Format: int32 */
+            recentWins?: number | null;
+            /** Format: int32 */
+            championGames?: number | null;
+            /** Format: int32 */
+            championWins?: number | null;
+            /** Format: int64 */
+            lastMatchDate?: number | null;
+            /** Format: date-time */
+            rankObservedAtUtc?: string | null;
         };
         LiveGameParticipantDto: {
             puuid: string;
@@ -8101,17 +8119,17 @@ export interface components {
             /** Format: int32 */
             teamId: number;
             /** Format: double */
-            averageRecentWinRate: number;
+            averageRecentWinRate?: number | null;
             /** Format: double */
-            averageChampionWinRate: number;
+            averageChampionWinRate?: number | null;
             /** Format: double */
-            averageRankScore: number;
-            /** Format: double */
-            compositeScore: number;
-            /** Format: double */
-            estimatedWinProbability: number;
-            strengths: string[];
-            weaknesses: string[];
+            averageRankScore?: number | null;
+            /** Format: int32 */
+            recentPlayers: number;
+            /** Format: int32 */
+            championPlayers: number;
+            /** Format: int32 */
+            rankedPlayers: number;
         };
         TeamBansDto: {
             /** Format: int32 */

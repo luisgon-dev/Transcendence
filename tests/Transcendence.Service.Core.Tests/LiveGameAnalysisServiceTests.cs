@@ -1,12 +1,9 @@
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Moq;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
-using Transcendence.Service.Core.Services.Analytics.Interfaces;
-using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.LiveGame.Implementations;
 using Transcendence.Service.Core.Services.LiveGame.Models;
 using Transcendence.Service.Core.Tests.Support;
@@ -65,6 +62,7 @@ public sealed class LiveGameAnalysisServiceTests
                 MatchDate = 10_000 - index,
                 Duration = 1800,
                 QueueId = 420,
+                EndOfGameResult = "GameComplete",
                 Status = FetchStatus.Success
             };
             db.Matches.Add(match);
@@ -87,14 +85,7 @@ public sealed class LiveGameAnalysisServiceTests
         }
         await db.SaveChangesAsync();
 
-        var analytics = new Mock<IChampionAnalyticsService>();
-        analytics
-            .Setup(service => service.GetWinRatesAsync(24, It.IsAny<ChampionAnalyticsFilter>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ChampionWinRateSummary(
-                24,
-                "16.14",
-                [new ChampionWinRateDto(24, "TOP", "DIAMOND", 100, 52, 0.52, 0.1, 0.02, 1, 10, "16.14")]));
-        var service = new LiveGameAnalysisService(db, analytics.Object);
+        var service = new LiveGameAnalysisService(db);
         var liveGame = new LiveGameResponseDto(
             "in_game",
             "NA1",
@@ -111,12 +102,63 @@ public sealed class LiveGameAnalysisServiceTests
 
         var participant = result.Participants.Should().ContainSingle().Subject;
         participant.RankTier.Should().Be("DIAMOND");
+        result.HistoryQueue.Should().Be("RANKED_SOLO_DUO");
         participant.RecentGames.Should().Be(5);
+        participant.RecentWins.Should().Be(4);
+        participant.ChampionGames.Should().Be(3);
+        participant.ChampionWins.Should().Be(3);
+        participant.ChampionWinRate.Should().Be(1);
+        participant.LastMatchDate.Should().Be(10_000);
+        participant.RankObservedAtUtc.Should().NotBeNull();
         participant.RecentWinRate.Should().BeApproximately(0.8, 0.001);
         participant.RecentKda.Should().BeApproximately(20, 0.001);
         participant.CurrentStreak.Should().Be(3);
         participant.ChampionPool.Select(entry => (entry.ChampionId, entry.Games))
             .Should().Equal((24, 3), (86, 2));
-        result.Teams.Should().ContainSingle().Which.AverageRecentWinRate.Should().BeApproximately(0.8, 0.001);
+        var team = result.Teams.Should().ContainSingle().Subject;
+        team.AverageRecentWinRate.Should().BeApproximately(0.8, 0.001);
+        team.RecentPlayers.Should().Be(1);
+        team.AverageChampionWinRate.Should().Be(1);
+        team.RankedPlayers.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Analyze_uses_visible_local_accounts_and_never_imputes_missing_form()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<TranscendenceContext>().UseSqlite(connection).Options;
+        await using var db = new SqliteCompatibleTranscendenceContext(options);
+        await db.Database.EnsureCreatedAsync();
+        Summoner Player(string id, string platform = "NA1") => new()
+        {
+            Id = Guid.NewGuid(), Puuid = id, PlatformRegion = platform, Region = "AMERICAS"
+        };
+        var local = Player("local");
+        db.Summoners.AddRange(local, Player("hidden"), Player("transfer", "EUW1"), Player("empty"));
+        SummonerMatchFact Game(string id, int queue, bool counts = true) => new()
+        {
+            SummonerId = local.Id, MatchId = id, ChampionId = 51, SeasonKey = "test", MatchDate = 900,
+            QueueId = queue, CountsTowardRankedTotal = counts, Win = true
+        };
+        db.SummonerMatchFacts.AddRange(Game("ranked", 420), Game("flex", 440), Game("remake", 420, false));
+        await db.SaveChangesAsync();
+        LiveGameParticipantDto Visible(string id, int team) =>
+            new(id, id + "#NA1", "sid", team, 24, 4, 12, 1, [], null, null);
+        var liveGame = new LiveGameResponseDto("in_game", "NA1", "game", "450", "12", DateTime.UtcNow, 60,
+            [Visible("local", 100), Visible("empty", 200), Visible("transfer", 100),
+             Visible("hidden", 100) with { RiotId = null }], DateTime.UtcNow, 0);
+        var result = await new LiveGameAnalysisService(db).AnalyzeAsync("NA1", liveGame);
+
+        result.Participants.Select(p => p.Puuid).Should().Equal("local", "empty");
+        result.Participants[0].RecentGames.Should().Be(1);
+        result.Participants[0].ChampionGames.Should().Be(0);
+        result.Participants[0].ChampionWinRate.Should().BeNull();
+        result.Teams[0].AverageRecentWinRate.Should().Be(1);
+        result.Teams[0].AverageRankScore.Should().BeNull();
+        result.Teams[0].ChampionPlayers.Should().Be(0);
+        result.Teams[1].RecentPlayers.Should().Be(0);
+        result.Teams[1].AverageRecentWinRate.Should().BeNull();
+        result.Teams[1].AverageChampionWinRate.Should().BeNull();
     }
 }

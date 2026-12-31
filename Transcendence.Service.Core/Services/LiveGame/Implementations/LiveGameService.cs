@@ -22,7 +22,7 @@ public class RiotLiveGamePollingService(
 {
     private static readonly HybridCacheEntryOptions LiveGameCacheOptions = new()
     {
-        Expiration = TimeSpan.FromMinutes(2),
+        Expiration = TimeSpan.FromSeconds(30),
         LocalCacheExpiration = TimeSpan.FromSeconds(30)
     };
 
@@ -101,7 +101,7 @@ public class RiotLiveGamePollingService(
                 GameLengthSeconds: gameInfo.GameLength,
                 Participants: participants,
                 LastUpdatedUtc: DateTime.UtcNow,
-                DataAgeSeconds: 0);
+                DataAgeSeconds: 0).VisiblePlayersOnly();
 
             var analysis = await liveGameAnalysisService.AnalyzeAsync(request.Region, response, ct);
             return response with { Analysis = analysis };
@@ -151,7 +151,7 @@ public class RiotLiveGamePollingService(
             normalizedRegion,
             normalizedGameName,
             normalizedTagLine,
-            $"livegame:{normalizedRegion}:{normalizedGameName.ToUpperInvariant()}:{normalizedTagLine.ToUpperInvariant()}");
+            $"livegame:v2:{normalizedRegion}:{normalizedGameName.ToUpperInvariant()}:{normalizedTagLine.ToUpperInvariant()}");
     }
 
     private sealed record NormalizedLiveGameRequest(

@@ -173,7 +173,11 @@ public class LiveGamePollingJob(
                     summoner.TagLine!,
                     ct);
 
-                var nextPollAt = now.Add(LiveGamePollingState.GetNextInterval(response.State));
+                // A cached response is still the original observation. Never promote
+                // an older answer over a newer explicit probe.
+                var observedAt = response.LastUpdatedUtc;
+                if (latest != null && observedAt <= latest.ObservedAtUtc) continue;
+                var nextPollAt = observedAt.Add(LiveGamePollingState.GetNextInterval(response.State));
                 var snapshot = new LiveGameSnapshot
                 {
                     Id = Guid.NewGuid(),
@@ -183,7 +187,7 @@ public class LiveGamePollingJob(
                     State = response.State,
                     GameId = response.GameId,
                     PayloadJson = JsonSerializer.Serialize(response),
-                    ObservedAtUtc = now,
+                    ObservedAtUtc = observedAt,
                     NextPollAtUtc = nextPollAt
                 };
 

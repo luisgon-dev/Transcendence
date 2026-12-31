@@ -141,6 +141,77 @@ describe("LiveGameCard", () => {
     expect(screen.getByText("Saved result 14 sec old")).toBeTruthy();
   });
 
+  it("retries an active match after a failed automatic check without refreshing the old stamp", async () => {
+    vi.useFakeTimers();
+    let polls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/probe")) return jsonResponse(accepted);
+      if (url.includes("/operations/")) {
+        polls++;
+        if (polls === 2) return jsonResponse(operationStatus({ status: "failed", errorCode: "RETRIES_EXHAUSTED" }));
+        return jsonResponse(operationStatus(polls === 1 ? { result: {
+          snapshotId: "snapshot-id", observedAtUtc,
+          liveGame: { state: "in_game", participants: [], lastUpdatedUtc: observedAtUtc }
+        } } : {}));
+      }
+      return new Response(null, { status: 204 });
+    }));
+    render(<LiveGameCard region="na" gameName="Kronic" tagLine="NA1" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("Live")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText("Last saved game")).toBeTruthy();
+    expect(screen.getByText(/RETRIES_EXHAUSTED/)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(polls).toBe(3);
+    expect(screen.getByText("Not currently in a game.")).toBeTruthy();
+    expect(screen.queryByText(/RETRIES_EXHAUSTED/)).toBeNull();
+  });
+
+  it("shows only a matching player's scoped form and uses actual coverage for team means", async () => {
+    const game = {
+      state: "in_game", queueType: "420", map: "11", lastUpdatedUtc: observedAtUtc,
+      participants: [
+        { puuid: "known", teamId: 100, championId: 222, riotId: "Kronic#NA1", perkIds: [8005, 5008, 5008] },
+        { puuid: "hidden", teamId: 100, championId: 222, riotId: null },
+        { puuid: "old", teamId: 200, championId: 222, riotId: "Other#NA1" }
+      ],
+      analysis: {
+        historyQueue: "RANKED_SOLO_DUO",
+        participants: [
+          { puuid: "known", teamId: 100, championId: 222, recentGames: 4, recentWins: 3,
+            rankTier: "MASTER", rankDivision: "I", leaguePoints: 61, recentWinRate: 0.75, championGames: 2, championWins: 1 },
+          { puuid: "hidden", teamId: 100, championId: 222, recentWinRate: 0.25, recentGames: 4 },
+          { puuid: "old", teamId: 100, championId: 222, recentWinRate: 0.2, recentGames: 5 }
+        ],
+        teams: [{ teamId: 100, averageRecentWinRate: 0.75, recentPlayers: 1, estimatedWinProbability: 0.89 }]
+      }
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/probe")) return jsonResponse(accepted);
+      if (url.includes("/operations/")) return jsonResponse(operationStatus({ result: {
+        snapshotId: "snapshot-id", observedAtUtc, liveGame: game
+      } }));
+      if (url.endsWith("/champions")) return jsonResponse({ version: "16.24.1", champions: { 222: { name: "Jinx", id: "Jinx" } } });
+      if (url.endsWith("/runes")) return jsonResponse({ runeById: {
+        5008: { name: "Adaptive Force", icon: "perk-images/StatMods/StatModsAdaptiveForceIcon.png" }
+      } });
+      return new Response(null, { status: 204 });
+    }));
+    render(<LiveGameCard region="na" gameName="Kronic" tagLine="NA1" detailed />);
+    expect(await screen.findByText("Jinx · 1W 1L")).toBeTruthy();
+    expect(screen.getByText("Ranked Solo/Duo", { exact: false })).toBeTruthy();
+    expect(screen.getByText("Avg WR 75% · 1/2 players")).toBeTruthy();
+    expect(screen.getByText("3W 1L")).toBeTruthy();
+    expect(screen.getByText(/Master · 61 LP/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Kronic#NA1" }).getAttribute("href")).toBe("/lol/summoners/na/Kronic-NA1");
+    expect(screen.getByText("Hidden player")).toBeTruthy();
+    expect(await screen.findAllByAltText("Adaptive Force")).toHaveLength(2);
+    expect(screen.queryByText(/(89|25|20)%|win chance|Master I/)).toBeNull();
+  });
+
   it("keeps stored snapshots without claiming a successful check when the operation fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

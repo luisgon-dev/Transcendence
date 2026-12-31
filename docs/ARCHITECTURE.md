@@ -287,9 +287,14 @@ Operational implication:
   state/game/timing columns. This preserves participant spells/runes and computed scouting analysis
   across the worker-to-Web-API boundary. Snapshots written before the payload column remain readable
   through the legacy state/game fallback.
-- Participant form is bounded to the latest 20 stored matches. Champion pool entries are the top
-  three picks within that window, and streaks are signed (wins positive, losses negative). Response
-  age is recomputed when read so clients can label stale observations honestly.
+- Scouting uses the lobby's combined recent Solo/Duo history, limited to 20 completed games per
+  visible player on the observed platform. Current-champion results and the top three picks use
+  this same sample. There is no global champion query or synthetic win probability. Hidden players
+  retain public game loadouts without profile enrichment. Pre-scope observations remain labeled.
+- The polling cache expires after 30 seconds, before the next active-game check. Background polling
+  retains the original observation timestamp and skips older or duplicate answers. Response age is
+  recomputed on read. Without a stored observation the API returns no content. Visible active-game
+  pages recheck after a minute even after a transient error, pausing in hidden tabs.
 
 ### Refresh Lock Lifecycle Telemetry and Retention
 

@@ -86,10 +86,8 @@ public class MultiSearchService(
         var champions = await statsService.GetChampionStatsAsync(summoner.Id, 3, ct);
         var roles = await statsService.GetRoleBreakdownAsync(summoner.Id, ct);
 
-        var soloRank = summoner.Ranks
-            .FirstOrDefault(r => IsSoloRankQueue(r.QueueType));
-        var flexRank = summoner.Ranks
-            .FirstOrDefault(r => IsFlexRankQueue(r.QueueType));
+        var soloRank = summoner.Ranks.LatestSoloRank();
+        var flexRank = summoner.Ranks.LatestFlexRank();
 
         var primaryRole = roles.Count > 0 ? roles[0].Role : null;
 
@@ -120,10 +118,8 @@ public class MultiSearchService(
         string gameName,
         string tagLine)
     {
-        var soloRank = summoner.Ranks
-            .FirstOrDefault(r => IsSoloRankQueue(r.QueueType));
-        var flexRank = summoner.Ranks
-            .FirstOrDefault(r => IsFlexRankQueue(r.QueueType));
+        var soloRank = summoner.Ranks.LatestSoloRank();
+        var flexRank = summoner.Ranks.LatestFlexRank();
 
         return new MultiSearchSummoner(
             GameName: summoner.GameName ?? gameName,
@@ -240,19 +236,5 @@ public class MultiSearchService(
             > 0 => "IRON",
             _ => "UNRANKED"
         };
-    }
-
-    private static bool IsSoloRankQueue(string? queueType)
-    {
-        if (string.IsNullOrWhiteSpace(queueType)) return false;
-        return queueType.Equals("RANKED_SOLO_5x5", StringComparison.OrdinalIgnoreCase) ||
-               queueType.Equals("RANKED_SOLO_5X5", StringComparison.OrdinalIgnoreCase) ||
-               queueType.Equals("RANKED_SOLO_5V5", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsFlexRankQueue(string? queueType)
-    {
-        if (string.IsNullOrWhiteSpace(queueType)) return false;
-        return queueType.StartsWith("RANKED_FLEX", StringComparison.OrdinalIgnoreCase);
     }
 }

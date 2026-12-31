@@ -74,23 +74,23 @@ export function MatchupsTable({
         </div>
       </div>
       <div className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Champion matchups">
-        <table className="w-full min-w-[640px] text-left text-sm">
+        <table className="w-full text-left text-sm">
           <thead className="type-overline text-muted">
             <tr className="border-b border-border/30">
-              <th className="py-2 pr-4">Opponent</th>
+              <th className="py-2 pr-2">Opponent</th>
               <th
-                className="py-2 pr-4 text-right"
+                className="py-2 pr-2 text-right sm:pr-4"
                 aria-sort={sortKey === "winRate" ? "ascending" : undefined}
               >
                 Win Rate
               </th>
               <th
-                className="py-2 pr-4 text-right"
+                className="py-2 text-right sm:pr-4"
                 aria-sort={sortKey === "games" ? "descending" : undefined}
               >
                 Games
               </th>
-              <th className="py-2 pr-4 text-right">Verdict</th>
+              <th className="hidden py-2 text-right sm:table-cell">Verdict</th>
             </tr>
           </thead>
           <tbody>
@@ -113,32 +113,34 @@ export function MatchupsTable({
                     key={entry.opponentChampionId}
                     className="border-b border-border/40 transition hover:bg-surface-2/40"
                   >
-                    <td className="py-2.5 pr-4">
+                    <td className="py-2 pr-1 sm:pr-4">
                       <Link
                         href={`/lol/champions/${entry.opponentChampionId}${linkQuery ? `?${linkQuery}` : ""}`}
-                        className="hover:underline"
+                        className="flex min-h-11 items-center hover:underline"
                       >
                         <ChampionPortrait
                           championSlug={entry.opponentSlug}
                           championName={entry.opponentName}
                           version={version}
                           size={24}
+                          className="min-w-0 [&>span]:whitespace-normal [&>span]:[overflow-wrap:anywhere]"
                           showName
                         />
                       </Link>
                     </td>
-                    <td className="py-2.5 pr-4 text-right">
+                    <td className="py-2.5 pr-2 text-right sm:pr-4">
                       <DataBar
                         value={entry.winRate}
                         decimals={1}
                         games={entry.games ?? undefined}
-                        className="justify-end"
+                        className="justify-end max-sm:[&>span:first-child]:hidden"
                       />
+                      <span className={`block text-xs sm:hidden ${verdictClass}`}>{entry.verdict}</span>
                     </td>
-                    <td className="type-tabular py-2.5 pr-4 text-right tabular-nums text-fg/70">
+                    <td className="type-tabular py-2.5 text-right tabular-nums text-fg/70 sm:pr-4">
                       {formatGames(entry.games)}
                     </td>
-                    <td className={`py-2.5 pr-4 text-right font-medium ${verdictClass}`}>
+                    <td className={`hidden py-2.5 text-right font-medium sm:table-cell ${verdictClass}`}>
                       {entry.verdict}
                     </td>
                   </tr>

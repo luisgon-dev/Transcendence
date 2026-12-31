@@ -11,6 +11,50 @@ namespace Transcendence.IntegrationTests;
 public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixture fixture)
 {
     [Fact]
+    public async Task Regional_SortsCurrentDivisionBeforeLeaguePointsAcrossQueueAliases()
+    {
+        var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();
+        var now = DateTime.UtcNow;
+        await using var db = NewDb();
+        AddSummoner(db, region, "Higher", "TEST", "DIAMOND", 2, 40, 10, now);
+        var lower = AddSummoner(db, region, "Lower", "TEST", "DIAMOND", 99, 25, 20, now);
+        db.Ranks.Local.Single(r => r.SummonerId == lower.Id).RankNumber = "IV";
+        db.Ranks.Add(new Rank
+        {
+            SummonerId = lower.Id, QueueType = "RANKED_SOLO_5V5", Tier = "MASTER",
+            RankNumber = "I", LeaguePoints = 500, UpdatedAt = now.AddDays(-1)
+        });
+        await db.SaveChangesAsync();
+
+        var board = await new LeaderboardRepository(db).GetRegionalAsync(region, rankedFlex: false, limit: 2);
+
+        board.Select(row => row.GameName).Should().Equal("Higher", "Lower");
+        board[1].Division.Should().Be("IV");
+    }
+
+    [Fact]
+    public async Task Champion_UsesCalendarFallbackAndExcludesRemakesAndAbortedGames()
+    {
+        var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();
+        var now = DateTime.UtcNow;
+        await using var db = NewDb();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.RankedSeasons.ExecuteDeleteAsync();
+        var firstDay = new DateTime(now.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var player = AddSummoner(db, region, "Champ", "TEST", "DIAMOND", 99, 25, 20, now);
+        foreach (var date in new[] { firstDay.AddMilliseconds(-1), firstDay, firstDay.AddYears(1), now, now })
+            AddGame(db, player, region, date, "MIDDLE", true, 1, 2, 3);
+        var games = db.MatchParticipants.Local.ToList();
+        games[^1].GameEndedInEarlySurrender = true;
+        games[^2].Match.EndOfGameResult = "Abort";
+        await db.SaveChangesAsync();
+
+        var board = await new LeaderboardRepository(db).GetChampionAsync(region, 420, 157, null, 1, 10);
+
+        board.Should().ContainSingle().Which.ChampionGames.Should().Be(1);
+    }
+
+    [Fact]
     public async Task Regional_ExpandsOnlyWhenLegacyAliasesCrowdOutTheNextPlayer()
     {
         var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();
@@ -138,6 +182,7 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
             MatchId = Guid.NewGuid().ToString("N"),
             MatchDate = new DateTimeOffset(now).ToUnixTimeMilliseconds(),
             Duration = 1800,
+            EndOfGameResult = "GameComplete",
             QueueId = 420,
             QueueType = "420",
             Status = FetchStatus.Success,

@@ -18,7 +18,7 @@ import {
   type RankInfo,
   type SummonerProfileResponse
 } from "@/components/lol-profile/shared";
-import { rankEmblemUrl, rankTierDisplayLabel } from "@/lib/ranks";
+import { playerRankLabel, rankEmblemUrl } from "@/lib/ranks";
 
 type RankedEntry = {
   label: string;
@@ -39,6 +39,8 @@ export function ProfileHeroCard({
   dataAge,
   rankedEntries,
   recentForm,
+  historyLoaded,
+  viewingSubset,
   accepted,
   error,
   busy,
@@ -55,6 +57,8 @@ export function ProfileHeroCard({
   dataAge: string;
   rankedEntries: RankedEntry[];
   recentForm: boolean[];
+  historyLoaded?: boolean;
+  viewingSubset?: boolean;
   accepted: RefreshNotice | null;
   error: ApiErrorResponse | null;
   busy: boolean;
@@ -115,8 +119,8 @@ export function ProfileHeroCard({
             </span>
           </div>
 
-          <div className="min-w-0 flex-1 basis-56">
-            <h1 className="type-page-title truncate text-fg">
+          <div className="min-w-0 flex-1 sm:basis-56">
+            <h1 className="type-page-title text-fg [overflow-wrap:anywhere]">
               {gameName}
               <span className="font-semibold text-muted">#{tagLine}</span>
             </h1>
@@ -136,7 +140,7 @@ export function ProfileHeroCard({
                 </span>
               ) : null}
               <span className={`font-semibold ${rankColorClass(primaryRank?.tier)}`}>
-                {primaryRank ? `${rankTierDisplayLabel(primaryRank.tier)} ${primaryRank.division}` : "Unranked"}
+                {playerRankLabel(primaryRank?.tier, primaryRank?.division)}
               </span>
               {primaryRank ? (
                 <span className="type-tabular tabular-nums text-fg/85">{primaryRank.leaguePoints} LP</span>
@@ -158,7 +162,7 @@ export function ProfileHeroCard({
             </p>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-2 sm:gap-2">
             <Button variant="outline" onClick={onRefresh} disabled={busy}>
               {busy ? "Requesting refresh…" : "Refresh profile"}
             </Button>
@@ -176,15 +180,21 @@ export function ProfileHeroCard({
             (this route's CLS was p75 0.77 when the row was inserted late). */}
         {profile ? (
           <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/70 pt-3">
-            <span className="type-caption font-semibold text-muted">Last {RECENT_FORM_SLOTS}</span>
+            <span className="type-caption font-semibold text-muted">
+              {historyLoaded && !recentForm.length
+                ? "No recent games to show"
+                : viewingSubset
+                  ? `${recentForm.length || RECENT_FORM_SLOTS} selected`
+                  : `Last ${recentForm.length || RECENT_FORM_SLOTS}`}
+            </span>
             {/* Wins render solid, losses render outlined: a fill/shape cue that survives red/green
                 color blindness, with color as a redundant signal. The whole strip is one labelled
                 image for screen readers; the individual pips are decorative (aria-hidden). */}
             {recentForm.length > 0 ? (
               <div
-                className="flex flex-wrap items-center gap-1"
+                className="flex min-w-0 flex-1 items-center gap-1 sm:flex-none"
                 role="img"
-                aria-label={`Recent form, latest first: ${recentForm
+                aria-label={`${viewingSubset ? "Selected games" : "Recent form"}, latest first: ${recentForm
                   .map((win) => (win ? "Win" : "Loss"))
                   .join(", ")}`}
               >
@@ -199,16 +209,16 @@ export function ProfileHeroCard({
                   />
                 ))}
               </div>
-            ) : (
+            ) : historyLoaded ? null : (
               // Same pip geometry as the loaded strip, so the swap is a repaint and not a reflow.
-              <div className="flex flex-wrap items-center gap-1" aria-hidden="true">
+              <div className="flex min-w-0 flex-1 items-center gap-1 sm:flex-none" aria-hidden="true">
                 {Array.from({ length: RECENT_FORM_SLOTS }).map((_, idx) => (
                   <Skeleton key={idx} className="h-2.5 w-7 rounded-full" />
                 ))}
               </div>
             )}
             {/* Same element and typography in both states so the line box is identical. */}
-            <span className="type-caption ml-auto text-muted">
+            <span className="type-caption ml-auto w-full text-right text-muted sm:w-auto">
               {recentForm.length > 0 && recentWr ? `${recentWr} WR · ${dataAge}` : dataAge}
             </span>
           </div>

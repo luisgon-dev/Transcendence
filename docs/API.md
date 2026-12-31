@@ -91,8 +91,9 @@ Default stats scope:
   `refreshing`, or `missing`. `profile` is populated only for `ready`; `refreshing` includes the poll
   URL and retry hint. This keeps the read response single-typed. The separate signed-in refresh POST
   retains `202 Accepted` because it queues work.
-- `stats/overview`, `stats/champions`, and `stats/roles` are computed from ranked solo/duo sample data.
-- `GET /api/lol/summoners/{region}/{name}/{tag}` uses the active season for profile overview and champion stats. When a signed-in manual refresh has produced full-history facts, those profile stats use the durable active-season aggregate; otherwise they fall back to retained match detail currently present in the database.
+- `stats/overview`, `stats/champions`, `stats/roles` and multi-search use retained Solo/Duo matches across seasons. Eligible raw games have successful detail, a `GameComplete` result and no early-surrender flag. Queue 420 includes legacy records with queue ID 0 and queue type `420`.
+- `GET /api/lol/summoners/{region}/{name}/{tag}` reports active-season Solo/Duo games. Each compact fact controls eligibility for its match. Eligible recent imports supplement compact history while their detail remains available. A player with no history backfill receives only the eligible retained sample.
+- Summoner win rates use percentages (0–100). Aggregate KDA divides total kills plus assists by total deaths, with a denominator of at least one. CS per minute divides total lane and neutral minions by total minutes played.
 - `matches/recent` defaults to full stored history and can be filtered by queue metadata.
 - `stats/rank-history` is app-observed history from stored snapshots. Riot League-V4 exposes current league entries, not an official per-account past-season rank history endpoint. The web profile converts tier + division + LP into a monotonic ladder-points series so promotions do not look like LP resets, labels it as observed (not per-game Riot history), and appends the current rank only when it differs from the latest snapshot.
 - A Riot ID lookup with `includePlayedWith=false` skips partner aggregation and returns a null `frequentlyPlayedWith`. The default includes partners. The standalone partner endpoint uses the same data and ordering.
@@ -100,7 +101,7 @@ Default stats scope:
 
 Profile responses include additional season/history metadata:
 - `activeSeason`: `{ seasonKey, displayName, queueScope }`
-- `fullHistory`: nullable status/coverage object with backfill status, scan counters, stored completed solo/duo count, current Riot ranked wins/losses/total, count delta, coverage status, and classifier version
+- `fullHistory` contains backfill status and scan counters when available. Its `completedMatchCount` uses the same sample as the profile. The signed delta compares that count with the displayed Solo/Duo record only if the rank observation falls inside the active season. The comparison fields are null with `NO_RIOT_RANK_TOTAL` otherwise. The history checkpoint time, rank observation time and newest stored match can differ. A delta alone cannot establish how many games are missing.
 
 `GET /api/lol/summoners/{summonerId}/matches/recent` supports:
 - `page` / `pageSize`
@@ -321,7 +322,7 @@ Returns a public ranked leaderboard for one platform region. Query parameters:
 - `limit`: `1` to `100` (default `100`)
 - `minimumChampionGames`: `1` to `100` (default `5`)
 
-Regional boards are ordered by tier, league points, wins, and losses. Champion boards are ordered by champion-game sample, ranked tier, league points, and champion win rate. Responses include the resolved platform region and queue, generation time, profile identity, current rank and record, plus champion games, wins, win rate, and KDA when champion filters are active.
+Regional boards use the latest queue observation and sort by tier, division, league points, wins, and losses. Champion boards use successful retained `GameComplete` matches without early surrender in the active season (UTC calendar year by default). They sort candidates by champion-game sample, ranked tier, division, league points, and champion win rate. Responses include the resolved platform region and queue, generation time, profile identity, current rank and record, plus champion games, wins, win rate, and KDA when champion filters are active.
 Champion-board region filtering uses the match's recorded platform region, so an account transfer does not move historical games between regional boards.
 
 - **Published champion analytics.** Tier lists and champion profiles default to the latest published patch for the selected queue. During rollover, an omitted `patch` can serve the previous published patch. The `patchSelection` object identifies the `activePatch`, `requestedPatch`, `effectivePatch`, and state.
@@ -433,6 +434,7 @@ not outrank supported pairings. The same `synergies` payload is included by the 
 
 `GET /api/lol/analytics/champions/{championId}/profile` returns the champion detail payload in one request:
 - Query filters: `role`, `rankTier`, `region`, `queue`, `patch`
+- The profile withholds a grade when its role, games or wins disagree with the selected role's rank breakdown. The web summary then divides total wins by total games across the selected ranks. It hides combined pick rate when the scope denominator is unavailable.
 - The response includes `winRates`, `builds`, `matchups`, `grade`, `trend`, `synergies`,
   `recommendation`, and the page's `patchSelection`. `buildsState` and `matchupsState` independently
   report `Ready`, `Preparing`, or `Unavailable`. Each section can carry its own computed timestamp.
@@ -504,8 +506,9 @@ Response: `{ patch, region, scope, champions[], sample }` where each champion en
   owned operation for its exact saved observation, not the latest-snapshot GET. Live routes and
   exact operation GETs use the narrow AppOnly BFF allowlist.
 - Active-game participants include champion, summoner spells, selected perk IDs/styles, and a
-  stored-data analysis projection with Solo/Duo rank, recent-20 win rate/KDA, signed current streak
+  stored-data analysis projection with the latest Solo/Duo rank, recent-20 win rate/KDA, signed current streak
   (positive wins, negative losses), and the three most-played champions in that recent window.
+  The window skips unsuccessful fetches and early surrenders. KDA uses total takedowns and deaths.
 - Team summaries are directional scouting signals derived from the stored participant sample, not
   predictions or live objective telemetry. Offline responses contain an empty participant list.
 

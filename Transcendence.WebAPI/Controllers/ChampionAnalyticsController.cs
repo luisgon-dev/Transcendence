@@ -113,7 +113,15 @@ public class ChampionAnalyticsController(
             trend = await trendTask;
         }
 
-        var scopedRoleGames = winRates.ByRoleTier.Where(entry => entry.Role == effectiveRole).Sum(entry => entry.Games);
+        // Grade and per-rank rows are separate reads. During a publication change, never attach
+        // a grade from a different population to the visible win-rate breakdown.
+        var roleRows = winRates.ByRoleTier.Where(entry => entry.Role == effectiveRole).ToList();
+        var scopedRoleGames = roleRows.Sum(entry => entry.Games);
+        if (grade != null && (grade.Role != effectiveRole || grade.Games != scopedRoleGames ||
+                              scopedRoleGames == 0 || !double.IsFinite(grade.WinRate) ||
+                              Math.Abs(grade.WinRate * scopedRoleGames - roleRows.Sum(entry => entry.Wins)) > 1e-6))
+            grade = null;
+
         var sections = scopedSections == null ? null : await scopedSections.GetAsync(
             new ChampionSectionScope(patch, normalizedQueue, region, rankTier, effectiveRole, championId), scopedRoleGames, ct);
         var profile = EmptyProfile(championId, effectiveRole, rankTier, region, normalizedQueue, selection);

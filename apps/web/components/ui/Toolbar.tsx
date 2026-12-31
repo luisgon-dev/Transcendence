@@ -36,7 +36,7 @@ export function Toolbar({
             ) : null}
           </div>
         </div>
-        {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+        {actions ? <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
       {filters ? (
         <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">

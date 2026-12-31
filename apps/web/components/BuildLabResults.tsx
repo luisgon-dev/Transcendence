@@ -154,7 +154,7 @@ export function RecommendedBuild({
       <p className="mt-1 text-xs text-muted">
         Common choices backed by enough games at each step. Items are listed in purchase order.
       </p>
-      <ol className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))]">
+      <ol className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
         {pieces.map((piece) => (
           <li
             key={piece.label}
@@ -164,7 +164,7 @@ export function RecommendedBuild({
             <div className="min-w-0">
               <p className="text-[0.6875rem] text-muted">{piece.label}</p>
               {/* A skill order is already spelled out by its key caps. */}
-              <p className={cn("truncate text-xs font-semibold text-fg", piece.section === "skills" && "sr-only")}>
+              <p className={cn("text-sm font-semibold text-fg [overflow-wrap:anywhere]", piece.section === "skills" && "sr-only")}>
                 {piece.section === "runes"
                   ? entityName(piece.ids[0], "runes", lookups)
                   : optionName(piece.option.actionIds, piece.section, lookups)}

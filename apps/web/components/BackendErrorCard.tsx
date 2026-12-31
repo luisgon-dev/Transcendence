@@ -19,7 +19,9 @@ export function BackendErrorCard({
   detail,
   children
 }: BackendErrorCardProps) {
-  const hasTechnicalInfo = requestId || detail;
+  // Cacheable reads share this marker. It cannot identify a request in server logs.
+  const traceId = requestId === "cached-read" ? null : requestId;
+  const hasTechnicalInfo = traceId || detail;
 
   return (
     <Card className="page-panel p-6" data-backend-error="true">
@@ -33,9 +35,9 @@ export function BackendErrorCard({
             Request details
           </summary>
           <div className="mt-2 space-y-2">
-            {requestId ? (
+            {traceId ? (
               <p>
-                Request ID: <code className="text-muted">{requestId}</code>
+                Request ID: <code className="wrap-anywhere text-muted">{traceId}</code>
               </p>
             ) : null}
             {detail ? (

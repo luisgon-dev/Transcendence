@@ -522,7 +522,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
             event.preventDefault();
             lastFocusedRef.current?.focus?.();
           }}
-          className="fixed left-1/2 top-[max(1rem,8vh)] z-50 w-[min(720px,calc(100vw-24px))] -translate-x-1/2 overflow-hidden rounded-2xl border border-border/75 bg-surface shadow-overlay focus:outline-none"
+          className="fixed left-1/2 top-3 z-50 w-[min(720px,calc(100vw-24px))] -translate-x-1/2 overflow-hidden rounded-2xl border border-border/75 bg-surface shadow-overlay focus:outline-none sm:top-[max(1rem,8dvh)]"
         >
           <VisuallyHidden.Root asChild>
             <Dialog.Title>Global search</Dialog.Title>
@@ -533,13 +533,13 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
             value={selectedValue}
             onValueChange={setSelectedValue}
           >
-            <div className="flex items-center gap-2 border-b border-border/55 p-3">
-              <SearchIcon className="ml-1 size-5 shrink-0 text-muted" />
+            <div className="flex items-center gap-1 border-b border-border/55 p-2 sm:gap-2 sm:p-3">
+              <SearchIcon className="ml-1 hidden size-5 shrink-0 text-muted sm:block" />
               <Command.Input
                 ref={inputRef}
                 value={query}
                 onValueChange={setQuery}
-                placeholder="Search champions, players, or pages"
+                placeholder="Champion, Riot ID or page"
                 aria-label="Search champions, players, or pages"
                 className="h-11 min-w-0 flex-1 bg-transparent px-1 text-base text-fg outline-none placeholder:text-muted"
               />
@@ -548,11 +548,16 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
                 onValueChange={setRegion}
                 options={[...LOL_REGION_OPTIONS]}
                 ariaLabel="Summoner region"
-                className="h-10 w-[106px] shrink-0"
+                className="h-11 w-20 shrink-0 sm:w-[106px]"
               />
+              <Dialog.Close aria-label="Close search" className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-primary">
+                <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="m6 6 12 12M18 6 6 18" />
+                </svg>
+              </Dialog.Close>
             </div>
 
-            <Command.List className="max-h-[min(66vh,560px)] overflow-y-auto py-1">
+            <Command.List className="max-h-[min(35rem,calc(100dvh-6rem))] overflow-y-auto overscroll-contain py-1 sm:max-h-[min(35rem,calc(90dvh-8rem))]">
               {!hasResults ? (
                 <Command.Empty className="px-5 py-10 text-center text-sm text-muted">
                   No results. Try a champion, page, or Riot ID.
@@ -578,7 +583,7 @@ export function GlobalCommandPalette({ buildLabEnabled = false, onReady }: { bui
               )}
             </Command.List>
 
-            <div className="flex items-center justify-between border-t border-border/50 px-4 py-2 text-xs text-muted">
+            <div className="hidden items-center justify-between border-t border-border/50 px-4 py-2 text-xs text-muted sm:flex">
               <span>↑↓ Select</span>
               <span>Enter Open · Esc Close</span>
             </div>

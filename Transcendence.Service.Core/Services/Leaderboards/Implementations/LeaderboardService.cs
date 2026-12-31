@@ -178,8 +178,10 @@ public sealed class LeaderboardService(
         var sorted = championRows
             .OrderByDescending(row => row.ChampionGames)
             .ThenByDescending(row => TierOrder.GetValueOrDefault(row.Tier ?? string.Empty))
+            .ThenByDescending(row => row.Division switch { "I" => 4, "II" => 3, "III" => 2, "IV" => 1, _ => 0 })
             .ThenByDescending(row => row.LeaguePoints ?? 0)
             .ThenByDescending(row => row.ChampionGames > 0 ? (double)row.ChampionWins / row.ChampionGames : 0)
+            .ThenBy(row => row.SummonerId)
             .Take(safeLimit)
             .Select((row, index) => new LeaderboardEntry(
                 index + 1,

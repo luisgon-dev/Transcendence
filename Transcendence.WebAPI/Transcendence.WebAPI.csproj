@@ -21,8 +21,8 @@
         <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.22.0" />
         <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" Version="1.22.0" />
         <PackageReference Include="StackExchange.Redis" Version="3.6.0" />
-        <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
-        <PackageReference Include="Microsoft.OpenApi" Version="2.13.1" />
+        <PackageReference Include="Swashbuckle.AspNetCore" Version="11.0.1" />
+        <PackageReference Include="Microsoft.OpenApi" Version="3.11.0" />
         <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
         <PackageReference Include="Hangfire.Core" Version="1.8.25" />
         <PackageReference Include="Hangfire.NetCore" Version="1.8.25" />

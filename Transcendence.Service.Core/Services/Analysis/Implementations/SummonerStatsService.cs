@@ -3,7 +3,6 @@ using Microsoft.Extensions.Caching.Hybrid;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
-using Transcendence.Service.Core.Services.Analysis;
 using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Jobs;
 using Transcendence.Service.Core.Services.Analysis.Exceptions;
@@ -22,12 +21,12 @@ public class SummonerStatsService(
     : ISummonerStatsService
 {
     // Cache key prefixes
-    private const string OverviewCacheKeyPrefix = "stats:overview:";
-    private const string ChampionsCacheKeyPrefix = "stats:champions:";
-    private const string RolesCacheKeyPrefix = "stats:roles:";
+    private const string OverviewCacheKeyPrefix = "stats:overview:v2:";
+    private const string ChampionsCacheKeyPrefix = "stats:champions:v2:";
+    private const string RolesCacheKeyPrefix = "stats:roles:v2:";
     private const string RankHistoryCacheKeyPrefix = "stats:rank-history:";
     private const string ActiveSeasonCacheKeyPrefix = "stats:active-season:";
-    private const string ActiveSeasonProfileCacheKeyPrefix = "stats:active-season-profile:";
+    private const string ActiveSeasonProfileCacheKeyPrefix = "stats:active-season-profile:v2:";
     private const string PlayedWithCacheKeyPrefix = "stats:played-with:";
     private const string MasteryCacheKeyPrefix = "stats:mastery:";
     private const string SummonerStatsCacheTagPrefix = "summoner-stats:";
@@ -65,13 +64,11 @@ public class SummonerStatsService(
     }
 
     private async Task<SummonerOverviewStats> ComputeOverviewAsync(Guid summonerId, int recentGamesCount,
-        CancellationToken ct) =>
-        await ComputeOverviewFromParticipantsAsync(
-            summonerId,
-            recentGamesCount,
-            startMatchDateMs: null,
-            endMatchDateMs: null,
-            ct);
+        CancellationToken ct)
+    {
+        var games = ProjectGames(RetainedGames(summonerId));
+        return await BuildOverviewAsync(summonerId, games, await LoadTotalsAsync(games, ct), recentGamesCount, ct);
+    }
 
     public async Task<IReadOnlyList<ChampionStat>> GetChampionStatsAsync(Guid summonerId, int top, CancellationToken ct)
     {
@@ -90,12 +87,7 @@ public class SummonerStatsService(
 
     private async Task<IReadOnlyList<ChampionStat>> ComputeChampionStatsAsync(Guid summonerId, int top,
         CancellationToken ct) =>
-        await ComputeChampionStatsFromParticipantsAsync(
-            summonerId,
-            top,
-            startMatchDateMs: null,
-            endMatchDateMs: null,
-            ct);
+        TopChampions(await LoadTotalsAsync(ProjectGames(RetainedGames(summonerId)), ct), top);
 
     public async Task<SummonerSeasonProfileStats> GetActiveSeasonProfileStatsAsync(
         Guid summonerId,
@@ -142,282 +134,114 @@ public class SummonerStatsService(
         CancellationToken ct)
     {
         const string queueScope = QueueCatalog.QueueFamilyRankedSoloDuo;
-        var overviewRow = await db.SummonerSeasonOverviewStats
-            .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.SummonerId == summonerId &&
-                                      x.SeasonKey == season.SeasonKey &&
-                                      x.QueueScope == queueScope, ct);
+        var facts = db.SummonerMatchFacts.AsNoTracking().Where(f => f.SummonerId == summonerId);
 
-        SummonerOverviewStats overview;
-        IReadOnlyList<ChampionStat> champions;
-        if (overviewRow != null)
-        {
-            var recent = await db.SummonerMatchFacts
-                .AsNoTracking()
-                .Where(f => f.SummonerId == summonerId &&
-                            f.SeasonKey == season.SeasonKey &&
-                            f.QueueId == QueueCatalog.RankedSoloDuoQueueId &&
-                            f.CountsTowardRankedTotal)
-                .OrderByDescending(f => f.MatchDate)
-                .ThenByDescending(f => f.MatchId)
-                .Select(f => new RecentPerformancePoint(
-                    f.MatchId,
-                    f.Win,
-                    f.Kills,
-                    f.Deaths,
-                    f.Assists,
-                    f.DurationSeconds > 0
-                        ? (f.TotalMinionsKilled + f.NeutralMinionsKilled) / (f.DurationSeconds / 60.0)
-                        : 0.0,
-                    f.VisionScore,
-                    f.TotalDamageDealtToChampions))
-                .Take(recentGamesCount)
-                .ToListAsync(ct);
+        // Recent imports can advance independently of full-history checkpoints. A compact fact
+        // owns the match (including explicit exclusions) even while its raw row is retained.
+        var recentImports = RetainedGames(summonerId)
+            .Where(p => p.Match.MatchDate >= season.StartMs && p.Match.MatchDate < season.EndExclusiveMs &&
+                        !facts.Any(f => f.MatchId == p.Match.MatchId));
+        var games = facts
+            .Where(f => f.SeasonKey == season.SeasonKey && f.QueueId == QueueCatalog.RankedSoloDuoQueueId &&
+                        f.CountsTowardRankedTotal)
+            .Select(f => new RankedGame
+            {
+                MatchId = f.MatchId, MatchDate = f.MatchDate, ChampionId = f.ChampionId, Win = f.Win,
+                Kills = f.Kills, Deaths = f.Deaths, Assists = f.Assists, Vision = f.VisionScore,
+                Damage = f.TotalDamageDealtToChampions, Cs = f.TotalMinionsKilled + f.NeutralMinionsKilled,
+                Duration = f.DurationSeconds
+            })
+            .Concat(ProjectGames(recentImports));
 
-            overview = BuildOverviewFromAggregate(summonerId, overviewRow, recent);
-            champions = await LoadChampionStatsFromSeasonAggregatesAsync(
-                summonerId,
-                season.SeasonKey,
-                queueScope,
-                topChampions,
-                ct);
-        }
-        else
-        {
-            var startMs = new DateTimeOffset(season.StartUtc).ToUnixTimeMilliseconds();
-            var endMs = season.EndUtc.HasValue
-                ? new DateTimeOffset(season.EndUtc.Value).ToUnixTimeMilliseconds()
-                : (long?)null;
-
-            overview = await ComputeOverviewFromParticipantsAsync(summonerId, recentGamesCount, startMs, endMs, ct);
-            champions = await ComputeChampionStatsFromParticipantsAsync(summonerId, topChampions, startMs, endMs, ct);
-        }
-
-        var historyStatus = await LoadFullHistoryProfileStatusAsync(
-            summonerId,
-            season.SeasonKey,
-            queueScope,
-            ct);
-
+        var totals = await LoadTotalsAsync(games, ct);
+        var overview = await BuildOverviewAsync(summonerId, games, totals, recentGamesCount, ct);
+        var history = await LoadFullHistoryProfileStatusAsync(summonerId, season.SeasonKey, queueScope, ct);
         return new SummonerSeasonProfileStats(
-            season.SeasonKey,
-            season.DisplayName,
-            queueScope,
-            overview,
-            champions,
-            historyStatus);
-    }
-
-    private async Task<SummonerOverviewStats> ComputeOverviewFromParticipantsAsync(
-        Guid summonerId,
-        int recentGamesCount,
-        long? startMatchDateMs,
-        long? endMatchDateMs,
-        CancellationToken ct)
-    {
-        var baseQuery = db.MatchParticipants
-            .AsNoTracking()
-            .Where(mp => mp.SummonerId == summonerId)
-            .InRankedSoloQueue();
-
-        if (startMatchDateMs.HasValue)
-            baseQuery = baseQuery.Where(mp => mp.Match.MatchDate >= startMatchDateMs.Value);
-        if (endMatchDateMs.HasValue)
-            baseQuery = baseQuery.Where(mp => mp.Match.MatchDate < endMatchDateMs.Value);
-
-        var aggregate = await baseQuery
-            .Select(mp => new
-            {
-                mp.Win,
-                mp.Kills,
-                mp.Deaths,
-                mp.Assists,
-                mp.VisionScore,
-                mp.TotalDamageDealtToChampions,
-                Cs = mp.TotalMinionsKilled + mp.NeutralMinionsKilled,
-                DurationSeconds = mp.Match.Duration
-            })
-            .GroupBy(_ => 1)
-            .Select(g => new
-            {
-                Total = g.Count(),
-                Wins = g.Sum(x => x.Win ? 1 : 0),
-                Losses = g.Sum(x => x.Win ? 0 : 1),
-                AvgKills = g.Average(x => (double)x.Kills),
-                AvgDeaths = g.Average(x => (double)x.Deaths),
-                AvgAssists = g.Average(x => (double)x.Assists),
-                AvgVision = g.Average(x => (double)x.VisionScore),
-                AvgDamage = g.Average(x => (double)x.TotalDamageDealtToChampions),
-                AvgCsPerMin = g.Average(x => x.DurationSeconds > 0 ? x.Cs / (x.DurationSeconds / 60d) : 0d),
-                AvgDurationMin = g.Average(x => x.DurationSeconds / 60.0)
-            })
-            .SingleOrDefaultAsync(ct);
-
-        var recent = await baseQuery
-            .OrderByDescending(mp => mp.Match.MatchDate)
-            .ThenByDescending(mp => mp.Match.MatchId)
-            .Select(mp => new RecentPerformancePoint(
-                mp.Match.MatchId!,
-                mp.Win,
-                mp.Kills,
-                mp.Deaths,
-                mp.Assists,
-                mp.Match.Duration > 0
-                    ? (mp.TotalMinionsKilled + mp.NeutralMinionsKilled) / (mp.Match.Duration / 60.0)
-                    : 0.0,
-                mp.VisionScore,
-                mp.TotalDamageDealtToChampions))
-            .Take(recentGamesCount)
-            .ToListAsync(ct);
-
-        var total = aggregate?.Total ?? 0;
-        var wins = aggregate?.Wins ?? 0;
-        var losses = aggregate?.Losses ?? 0;
-
-        return new SummonerOverviewStats(
-            summonerId,
-            total,
-            wins,
-            losses,
-            total > 0 ? (double)wins / total * 100.0 : 0.0,
-            aggregate?.AvgKills ?? 0,
-            aggregate?.AvgDeaths ?? 0,
-            aggregate?.AvgAssists ?? 0,
-            CalcKdaRatio(aggregate?.AvgKills ?? 0, aggregate?.AvgDeaths ?? 0, aggregate?.AvgAssists ?? 0),
-            aggregate?.AvgCsPerMin ?? 0,
-            aggregate?.AvgVision ?? 0,
-            aggregate?.AvgDamage ?? 0,
-            aggregate?.AvgDurationMin ?? 0,
-            recent);
-    }
-
-    private async Task<IReadOnlyList<ChampionStat>> ComputeChampionStatsFromParticipantsAsync(
-        Guid summonerId,
-        int top,
-        long? startMatchDateMs,
-        long? endMatchDateMs,
-        CancellationToken ct)
-    {
-        var query = db.MatchParticipants
-            .AsNoTracking()
-            .Where(mp => mp.SummonerId == summonerId)
-            .InRankedSoloQueue();
-
-        if (startMatchDateMs.HasValue)
-            query = query.Where(mp => mp.Match.MatchDate >= startMatchDateMs.Value);
-        if (endMatchDateMs.HasValue)
-            query = query.Where(mp => mp.Match.MatchDate < endMatchDateMs.Value);
-
-        var rows = await query
-            .Select(mp => new
-            {
-                mp.ChampionId,
-                mp.Win,
-                mp.Kills,
-                mp.Deaths,
-                mp.Assists,
-                mp.VisionScore,
-                mp.TotalDamageDealtToChampions,
-                Cs = mp.TotalMinionsKilled + mp.NeutralMinionsKilled,
-                MatchDuration = mp.Match.Duration
-            })
-            .GroupBy(x => x.ChampionId)
-            .Select(g => new
-            {
-                ChampionId = g.Key,
-                Games = g.Count(),
-                Wins = g.Sum(x => x.Win ? 1 : 0),
-                AvgKills = g.Average(x => (double)x.Kills),
-                AvgDeaths = g.Average(x => (double)x.Deaths),
-                AvgAssists = g.Average(x => (double)x.Assists),
-                AvgCsPerMin = g.Average(x => x.MatchDuration > 0
-                    ? x.Cs / (x.MatchDuration / 60.0)
-                    : 0.0),
-                AvgVision = g.Average(x => (double)x.VisionScore),
-                AvgDamage = g.Average(x => (double)x.TotalDamageDealtToChampions)
-            })
-            .OrderByDescending(x => x.Games)
-            .Take(top)
-            .ToListAsync(ct);
-
-        return rows
-            .Select(x => new ChampionStat(
-                x.ChampionId,
-                x.Games,
-                x.Wins,
-                x.Games - x.Wins,
-                x.Games > 0 ? (double)x.Wins / x.Games * 100.0 : 0.0,
-                x.AvgKills,
-                x.AvgDeaths,
-                x.AvgAssists,
-                CalcKdaRatio(x.AvgKills, x.AvgDeaths, x.AvgAssists),
-                x.AvgCsPerMin,
-                x.AvgVision,
-                x.AvgDamage))
-            .ToList();
-    }
-
-    private static SummonerOverviewStats BuildOverviewFromAggregate(
-        Guid summonerId,
-        SummonerSeasonOverviewStat row,
-        IReadOnlyList<RecentPerformancePoint> recent)
-    {
-        var total = Math.Max(0, row.TotalMatches);
-        var avgKills = Average(row.TotalKills, total);
-        var avgDeaths = Average(row.TotalDeaths, total);
-        var avgAssists = Average(row.TotalAssists, total);
-
-        return new SummonerOverviewStats(
-            summonerId,
-            total,
-            row.Wins,
-            row.Losses,
-            total > 0 ? (double)row.Wins / total * 100.0 : 0.0,
-            avgKills,
-            avgDeaths,
-            avgAssists,
-            CalcKdaRatio(avgKills, avgDeaths, avgAssists),
-            row.TotalDurationSeconds > 0 ? row.TotalCs / (row.TotalDurationSeconds / 60.0) : 0.0,
-            Average(row.TotalVisionScore, total),
-            Average(row.TotalDamageToChamps, total),
-            total > 0 ? row.TotalDurationSeconds / 60.0 / total : 0.0,
-            recent);
-    }
-
-    private async Task<IReadOnlyList<ChampionStat>> LoadChampionStatsFromSeasonAggregatesAsync(
-        Guid summonerId,
-        string seasonKey,
-        string queueScope,
-        int top,
-        CancellationToken ct)
-    {
-        var rows = await db.SummonerSeasonChampionStats
-            .AsNoTracking()
-            .Where(x => x.SummonerId == summonerId && x.SeasonKey == seasonKey && x.QueueScope == queueScope)
-            .OrderByDescending(x => x.Games)
-            .ThenByDescending(x => x.Wins)
-            .Take(top)
-            .ToListAsync(ct);
-
-        return rows.Select(row =>
+            season.SeasonKey, season.DisplayName, queueScope, overview, TopChampions(totals, topChampions), history)
         {
-            var avgKills = Average(row.TotalKills, row.Games);
-            var avgDeaths = Average(row.TotalDeaths, row.Games);
-            var avgAssists = Average(row.TotalAssists, row.Games);
-            return new ChampionStat(
-                row.ChampionId,
-                row.Games,
-                row.Wins,
-                row.Losses,
-                row.Games > 0 ? (double)row.Wins / row.Games * 100.0 : 0.0,
-                avgKills,
-                avgDeaths,
-                avgAssists,
-                CalcKdaRatio(avgKills, avgDeaths, avgAssists),
-                row.TotalDurationSeconds > 0 ? row.TotalCs / (row.TotalDurationSeconds / 60.0) : 0.0,
-                Average(row.TotalVisionScore, row.Games),
-                Average(row.TotalDamageToChamps, row.Games));
-        }).ToList();
+            Window = season
+        };
+    }
+
+    private IQueryable<MatchParticipant> RetainedGames(Guid summonerId) =>
+        db.MatchParticipants.AsNoTracking()
+            .Where(p => p.SummonerId == summonerId)
+            .FromCompletedRankedSoloGames();
+
+    private sealed class RankedGame
+    {
+        public required string MatchId { get; init; }
+        public long MatchDate { get; init; }
+        public int ChampionId { get; init; }
+        public bool Win { get; init; }
+        public int Kills { get; init; }
+        public int Deaths { get; init; }
+        public int Assists { get; init; }
+        public int Vision { get; init; }
+        public int Damage { get; init; }
+        public int Cs { get; init; }
+        public int Duration { get; init; }
+    }
+
+    private static IQueryable<RankedGame> ProjectGames(IQueryable<MatchParticipant> participants) =>
+        participants.Select(p => new RankedGame
+        {
+            MatchId = p.Match.MatchId, MatchDate = p.Match.MatchDate, ChampionId = p.ChampionId, Win = p.Win,
+            Kills = p.Kills, Deaths = p.Deaths, Assists = p.Assists, Vision = p.VisionScore,
+            Damage = p.TotalDamageDealtToChampions, Cs = p.TotalMinionsKilled + p.NeutralMinionsKilled,
+            Duration = p.Match.Duration
+        });
+
+    private sealed record ChampionTotals(int ChampionId, int Games, int Wins, long Kills, long Deaths,
+        long Assists, long Vision, long Damage, long Cs, long Duration);
+
+    // Aggregate on the server. The overview includes every champion, regardless of the display limit.
+    private static Task<List<ChampionTotals>> LoadTotalsAsync(IQueryable<RankedGame> games, CancellationToken ct) =>
+        games.GroupBy(g => g.ChampionId)
+            .Select(group => new ChampionTotals(
+                group.Key, group.Count(), group.Sum(x => x.Win ? 1 : 0),
+                group.Sum(x => (long)x.Kills), group.Sum(x => (long)x.Deaths),
+                group.Sum(x => (long)x.Assists), group.Sum(x => (long)x.Vision),
+                group.Sum(x => (long)x.Damage), group.Sum(x => (long)x.Cs),
+                group.Sum(x => (long)x.Duration)))
+            .ToListAsync(ct);
+
+    private static IReadOnlyList<ChampionStat> TopChampions(IEnumerable<ChampionTotals> totals, int top) =>
+        totals.OrderByDescending(x => x.Games).ThenByDescending(x => x.Wins).ThenBy(x => x.ChampionId)
+            .Take(top)
+            .Select(x => new ChampionStat(
+                x.ChampionId, x.Games, x.Wins, x.Games - x.Wins, Average(x.Wins, x.Games) * 100,
+                Average(x.Kills, x.Games), Average(x.Deaths, x.Games), Average(x.Assists, x.Games),
+                CalcKdaRatio(x.Kills, x.Deaths, x.Assists), CsPerMinute(x.Cs, x.Duration),
+                Average(x.Vision, x.Games), Average(x.Damage, x.Games)))
+            .ToList();
+
+    private static double CsPerMinute(long cs, long seconds) => seconds > 0 ? cs * 60d / seconds : 0;
+
+    private static async Task<SummonerOverviewStats> BuildOverviewAsync(
+        Guid summonerId, IQueryable<RankedGame> games, List<ChampionTotals> totals, int recentGamesCount,
+        CancellationToken ct)
+    {
+        var recent = await games
+            .OrderByDescending(x => x.MatchDate)
+            .ThenByDescending(x => x.MatchId)
+            .Take(recentGamesCount)
+            .Select(x => new RecentPerformancePoint(
+                x.MatchId, x.Win, x.Kills, x.Deaths, x.Assists, CsPerMinute(x.Cs, x.Duration), x.Vision, x.Damage))
+            .ToListAsync(ct);
+
+        var count = totals.Sum(x => x.Games);
+        var wins = totals.Sum(x => x.Wins);
+        var kills = totals.Sum(x => x.Kills);
+        var deaths = totals.Sum(x => x.Deaths);
+        var assists = totals.Sum(x => x.Assists);
+        var duration = totals.Sum(x => x.Duration);
+        return new SummonerOverviewStats(
+            summonerId, count, wins, count - wins, Average(wins, count) * 100,
+            Average(kills, count), Average(deaths, count), Average(assists, count),
+            CalcKdaRatio(kills, deaths, assists), CsPerMinute(totals.Sum(x => x.Cs), duration),
+            Average(totals.Sum(x => x.Vision), count), Average(totals.Sum(x => x.Damage), count),
+            Average(duration, count) / 60, recent);
     }
 
     private async Task<SummonerFullHistoryProfileStatus?> LoadFullHistoryProfileStatusAsync(
@@ -440,11 +264,11 @@ public class SummonerStatsService(
             return null;
 
         return new SummonerFullHistoryProfileStatus(
-            coverage?.BackfillStatus ?? backfill?.Status ?? SummonerFullHistoryBackfillStatuses.Queued,
+            backfill?.Status ?? coverage?.BackfillStatus ?? SummonerFullHistoryBackfillStatuses.Queued,
             backfill?.RequestedAtUtc ?? DateTime.MinValue,
             backfill?.StartedAtUtc,
             backfill?.CompletedAtUtc,
-            coverage?.UpdatedAtUtc ?? backfill?.UpdatedAtUtc ?? DateTime.MinValue,
+            backfill?.UpdatedAtUtc ?? coverage?.UpdatedAtUtc ?? DateTime.MinValue,
             backfill?.PagesScanned ?? 0,
             backfill?.MatchIdsDiscovered ?? 0,
             backfill?.FactsPersisted ?? 0,
@@ -481,10 +305,7 @@ public class SummonerStatsService(
     {
         // Aggregate raw TeamPosition server-side (GROUP BY TeamPosition); normalization/merge
         // ("top" → "TOP", null → "UNKNOWN") happens in C# on the small grouped result set.
-        var rawRows = await db.MatchParticipants
-            .AsNoTracking()
-            .Where(mp => mp.SummonerId == summonerId)
-            .InRankedSoloQueue()
+        var rawRows = await RetainedGames(summonerId)
             .GroupBy(mp => mp.TeamPosition)
             .Select(g => new
             {

@@ -1306,6 +1306,11 @@ model drift, fresh migrations, web tests/build, deployment faults, Docker input
 coverage, performance budgets, seeded operation completion and both-theme axe
 checks. Corepack is installed explicitly for Node 26.
 
+GitHub-hosted `ubuntu-latest` runners handle validation. The required PR checks
+(`backend`, `web` and `migration-safety`) each require the full suite to succeed.
+When a newer push cancels an older one on the same ref, the old run can release
+its concurrency slot without waiting for runners to report those checks.
+
 Use `pnpm verify` for the local code checks (Docker is required by integration
  tests). Browser checks require a running local migrated API and web app:
 

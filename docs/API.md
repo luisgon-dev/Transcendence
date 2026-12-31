@@ -77,7 +77,8 @@ This is a navigational summary; the OpenAPI spec is the source of truth.
 - `GET /api/lol/summoners/search`
 - `POST /api/lol/summoners/multi-search` (`AppOnly`)
 - `POST /api/lol/summoners/{region}/{name}/{tag}/refresh` (`UserOnly`)
-- `GET /api/lol/summoners/{summonerId}/stats/played-with` returns up to six frequent partners from the most recent 100 retained matches.
+- `GET /api/lol/summoners/{summonerId}/stats/played-with` returns up to six named players seen more than once in the latest 100 retained, completed Rift and ARAM games. The game count includes meetings as opponents. Wins only count games on the same team.
+- `GET /api/lol/summoners/{summonerId}/stats/shared-games/{otherId}` returns meetings with a specific player in that same window, newest first. The first player owns the win flag. Each row includes queue, time, duration, team relationship, both champions and their K/D/A. `historyPosition` is one-based in the first player's unfiltered saved history, or null outside its first 1,000 entries. Requires distinct non-empty IDs (400). No meetings returns an empty array. These endpoints exclude remakes, early surrenders, short games under five minutes and inconsistent team outcomes. Compacted matches without rosters cannot be compared.
 - `GET /api/lol/summoners/{summonerId}/stats/overview`
 - `GET /api/lol/summoners/{summonerId}/stats/champions`
 - `GET /api/lol/summoners/{summonerId}/stats/champion-pool`

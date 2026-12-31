@@ -4782,6 +4782,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/lol/summoners/{summonerId}/stats/shared-games/{otherId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    summonerId: string;
+                    otherId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SharedGame"][];
+                        "application/json": components["schemas"]["SharedGame"][];
+                        "text/json": components["schemas"]["SharedGame"][];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/lol/summoners/{summonerId}/stats/roles": {
         parameters: {
             query?: never;
@@ -8042,6 +8100,31 @@ export interface components {
             /** Format: int32 */
             championId?: number | null;
             role?: string | null;
+        };
+        SharedGame: {
+            matchId: string;
+            /** Format: int64 */
+            matchDate: number;
+            /** Format: int32 */
+            durationSeconds: number;
+            /** Format: int32 */
+            queueId: number;
+            sameTeam: boolean;
+            win: boolean;
+            player: components["schemas"]["SharedGamePlayer"];
+            other: components["schemas"]["SharedGamePlayer"];
+            /** Format: int32 */
+            historyPosition?: number | null;
+        };
+        SharedGamePlayer: {
+            /** Format: int32 */
+            championId: number;
+            /** Format: int32 */
+            kills: number;
+            /** Format: int32 */
+            deaths: number;
+            /** Format: int32 */
+            assists: number;
         };
         SituationalSlotDto: {
             /** Format: int32 */

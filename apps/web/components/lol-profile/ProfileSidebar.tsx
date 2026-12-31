@@ -7,6 +7,7 @@ import { buildLolPublicSummonerByIdPath } from "@/lib/lolPublicApi";
 
 import { LiveGameCard } from "@/components/LiveGameCard";
 import { Card } from "@/components/ui/Card";
+import { SharedGames } from "@/components/SharedGames";
 import { DataBar } from "@/components/ui/DataBar";
 import { RankProgression, savedRankDate } from "@/components/lol-profile/RankProgression";
 import { formatPercent, plural, winRateColorClass } from "@/lib/format";
@@ -47,6 +48,7 @@ export function ProfileSidebar({
   championStatic,
   refreshRevision,
   splitProfileReads,
+  onMatch,
   rankedEntries,
   unrankedQueues,
   rankHistory,
@@ -58,6 +60,7 @@ export function ProfileSidebar({
   championStatic: ChampionStatic | null;
   refreshRevision: number;
   splitProfileReads: boolean;
+  onMatch?: (matchId: string, page: number) => void;
   rankedEntries: RankedEntry[];
   unrankedQueues: string[];
   rankHistory: RankHistoryEntry[] | null;
@@ -218,6 +221,10 @@ export function ProfileSidebar({
       <FrequentPartners
         key={`${profile.summonerId}:${refreshRevision}`}
         summonerId={profile.summonerId}
+        gameName={gameName}
+        tagLine={tagLine}
+        catalog={championStatic}
+        onMatch={onMatch}
         initial={profile.frequentlyPlayedWith ?? (splitProfileReads ? null : [])}
         region={region}
       />
@@ -225,7 +232,11 @@ export function ProfileSidebar({
   );
 }
 
-function FrequentPartners({ summonerId, initial, region }: {
+function FrequentPartners({ summonerId, initial, region, gameName, tagLine, catalog, onMatch }: {
+  onMatch?: (matchId: string, page: number) => void;
+  gameName: string;
+  tagLine: string;
+  catalog: ChampionStatic | null;
   summonerId?: string;
   initial?: PlayedWithEntry[] | null;
   region: string;
@@ -289,27 +300,33 @@ function FrequentPartners({ summonerId, initial, region }: {
   return (
     <Card className="profile-section-card p-5">
       <SectionHeading>Played with</SectionHeading>
-      <div className="mt-2 grid grid-cols-1">
-        {partners.map((mate) => {
-          const wr = mate.sameTeamGames >= 2 ? mate.sameTeamWins / mate.sameTeamGames : null;
+      <p className="type-caption mt-1 text-muted">Last 100 eligible team games</p>
+      <div className="mt-2 grid grid-cols-1 divide-y divide-border">
+        {partners.map(mate => {
+          const against = mate.gamesTogether - mate.sameTeamGames;
           return (
-            <Link
-              key={mate.summonerId}
-              href={`/lol/summoners/${region}/${encodeRiotIdPath({ gameName: mate.gameName, tagLine: mate.tagLine })}`}
-              className={LIST_ROW}
-            >
-              <span className="grid min-w-0 flex-1 grid-cols-1">
-                <span className="wrap-anywhere text-sm font-medium text-fg group-hover:text-primary">
-                  {mate.gameName}
-                  <span className="text-muted">#{mate.tagLine}</span>
+            <div key={mate.summonerId} className="flex items-center gap-2 py-1">
+              <Link
+                href={`/lol/summoners/${region}/${encodeRiotIdPath(mate)}`}
+                prefetch={false}
+                className={`${LIST_ROW} min-w-0 flex-1`}
+              >
+                <span className="grid min-w-0 grid-cols-1 gap-1">
+                  <span className="wrap-anywhere text-sm font-medium text-fg group-hover:text-primary">
+                    {mate.gameName}<span className="text-muted">#{mate.tagLine}</span>
+                  </span>
+                  <span className="type-caption text-muted">
+                    {mate.sameTeamGames > 0 && `${mate.sameTeamWins}W ${mate.sameTeamGames - mate.sameTeamWins}L together`}
+                    {mate.sameTeamGames >= 2 && (
+                      <span className="ml-1 font-medium text-fg">{formatPercent(mate.sameTeamWins / mate.sameTeamGames, { input: "ratio", decimals: 1 })}</span>
+                    )}
+                    {mate.sameTeamGames > 0 && against > 0 && " · "}
+                    {against > 0 && `${against} against`}
+                  </span>
                 </span>
-                <span className="type-caption text-muted">
-                  {mate.gamesTogether} {plural(mate.gamesTogether, "game")} together
-                  {mate.sameTeamGames > 0 ? ` · ${mate.sameTeamGames} on the same team` : ""}
-                </span>
-              </span>
-              {wr != null ? <DataBar value={wr} games={mate.sameTeamGames} /> : null}
-            </Link>
+              </Link>
+              {summonerId && <SharedGames players={[{ summonerId, gameName, tagLine }, mate]} region={region} catalog={catalog} onMatch={onMatch} />}
+            </div>
           );
         })}
       </div>

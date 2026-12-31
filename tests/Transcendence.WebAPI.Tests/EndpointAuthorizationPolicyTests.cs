@@ -82,6 +82,7 @@ public sealed class EndpointAuthorizationPolicyTests
         "GET api/lol/summoners/{summonerId:guid}/stats/roles",
         "GET api/lol/summoners/{summonerId:guid}/stats/rank-history",
         "GET api/lol/summoners/{summonerId:guid}/stats/played-with",
+        "GET api/lol/summoners/{summonerId:guid}/stats/shared-games/{otherId:guid}", // Public match fields for two saved profiles.
         "GET api/lol/summoners/{summonerId:guid}/matches/recent",
         "GET api/lol/summoners/{summonerId:guid}/matches/{matchId}",
         "GET api/lol/summoners/{summonerId:guid}/matches/{matchId}/timeline",

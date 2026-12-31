@@ -318,6 +318,7 @@ export function useMatchHistory({
   const historyError = current ? loaded.error : null;
   const historyBusy = Boolean(summonerId) && !unresolved && !current;
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(initialExpandMatchId);
+  const [jump, setJump] = useState(initialExpandMatchId);
   const [details, setDetails] = useState<Record<string, MatchDetail | null>>({});
   const [detailBusy, setDetailBusy] = useState<Record<string, boolean>>({});
   const [detailFailed, setDetailFailed] = useState<Record<string, boolean>>({});
@@ -430,6 +431,17 @@ export function useMatchHistory({
     if (expandedMatchId) void loadDetail(expandedMatchId);
   }, [expandedMatchId, loadDetail]);
 
+  useEffect(() => {
+    if (!jump || !history) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.getElementById(`match-summary-${jump}`) ?? document.getElementById("history");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "center" });
+      setJump(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [history, jump]);
+
   const toggleExpanded = useCallback((matchId: string) => {
     setExpandedMatchId((current) => current === matchId ? null : matchId);
   }, []);
@@ -455,6 +467,15 @@ export function useMatchHistory({
     toggleExpanded,
     retryHistory: () => setRetry(value => value + 1),
     setRole: (value: string) => { setRole(value); setPage(1); },
+    openMatch: (matchId: string, targetPage: number) => {
+      setRole("ALL");
+      setQueue("ALL");
+      setSort("DATE_DESC");
+      setChampionFilter("");
+      setPage(targetPage);
+      setExpandedMatchId(matchId);
+      setJump(matchId);
+    },
     resetFilters: () => {
       setRole("ALL");
       setQueue("ALL");

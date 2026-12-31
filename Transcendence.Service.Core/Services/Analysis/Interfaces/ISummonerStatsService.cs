@@ -20,9 +20,9 @@ public interface ISummonerStatsService
     /// </summary>
     Task<IReadOnlyList<RankHistoryEntry>> GetRankHistoryAsync(Guid summonerId, string? queueType, CancellationToken ct);
 
-    /// <summary>
-    /// Gets the summoners this player most frequently appears in matches with (from recent matches).
-    /// </summary>
+    Task<IReadOnlyList<SharedGame>> GetSharedGamesAsync(Guid summonerId, Guid otherId, CancellationToken ct);
+
+    /// <summary>Gets the other players seen most often in recent completed team games.</summary>
     Task<IReadOnlyList<PlayedWithEntry>> GetPlayedWithAsync(Guid summonerId, int recentMatches, int topCount, CancellationToken ct);
 
     /// <summary>

@@ -265,6 +265,7 @@ export function SummonerProfileClient({
             <div className="order-2 min-w-0 xl:order-1">
               <ProfileSidebar
                 profile={lookup.profile}
+                onMatch={matches.openMatch}
                 splitProfileReads={splitProfileReads}
                 refreshRevision={lookup.refreshRevision}
                 championStatic={staticData.championStatic}

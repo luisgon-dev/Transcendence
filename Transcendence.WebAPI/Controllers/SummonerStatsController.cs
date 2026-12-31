@@ -82,6 +82,20 @@ public class SummonerStatsController(
         Ok(await statsService.GetChampionPoolAsync(summonerId, ct));
 
     /// <summary>
+    ///     Returns meetings with another player among the first player's last 100 eligible team matches.
+    /// </summary>
+    [HttpGet("stats/shared-games/{otherId:guid}")]
+    [ProducesResponseType(typeof(IReadOnlyList<SharedGame>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<IReadOnlyList<SharedGame>>> GetSharedGames(
+        [FromRoute] Guid summonerId, [FromRoute] Guid otherId, CancellationToken ct = default)
+    {
+        if (summonerId == otherId || summonerId == Guid.Empty || otherId == Guid.Empty)
+            return BadRequest();
+        return Ok(await statsService.GetSharedGamesAsync(summonerId, otherId, ct));
+    }
+
+    /// <summary>
     ///     Gets role breakdown for a summoner.
     /// </summary>
     [HttpGet("stats/roles")]

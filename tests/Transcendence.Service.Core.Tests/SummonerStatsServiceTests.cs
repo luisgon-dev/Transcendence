@@ -888,17 +888,17 @@ public class SummonerStatsServiceTests
                 Id = Guid.NewGuid(), MatchId = $"NA1_pw{matchNum}", MatchDate = 1000 + matchNum,
                 Duration = 1800, Patch = "14.2", QueueId = QueueCatalog.RankedSoloDuoQueueId,
                 QueueFamily = QueueCatalog.QueueFamilyRankedSoloDuo, QueueType = "RANKED_SOLO_5x5",
-                Status = status
+                Status = status, EndOfGameResult = "GameComplete"
             };
             harness.Db.MatchParticipants.Add(new MatchParticipant
             {
                 Id = Guid.NewGuid(), Match = match, MatchId = match.Id, Summoner = me, SummonerId = me.Id,
-                Puuid = me.Puuid, ParticipantId = 1, TeamId = 100, Win = myWin
+                Puuid = me.Puuid, ParticipantId = 1, TeamId = 100, Win = myWin, ChampionId = 222
             });
             harness.Db.MatchParticipants.Add(new MatchParticipant
             {
                 Id = Guid.NewGuid(), Match = match, MatchId = match.Id, Summoner = other, SummonerId = other.Id,
-                Puuid = other.Puuid, ParticipantId = 2, TeamId = sameTeam ? 100 : 200, Win = sameTeam ? myWin : !myWin
+                Puuid = other.Puuid, ParticipantId = 2, TeamId = sameTeam ? 100 : 200, Win = sameTeam ? myWin : !myWin, ChampionId = 51
             });
         }
 
@@ -909,6 +909,17 @@ public class SummonerStatsServiceTests
         AddCoMatch(rival, sameTeam: false, myWin: false);
 
         AddCoMatch(rival, sameTeam: true, myWin: true, FetchStatus.PermanentlyUnfetchable);
+        AddCoMatch(rival, sameTeam: true, myWin: true, FetchStatus.TemporaryFailure);
+        AddCoMatch(duo, sameTeam: true, myWin: true);
+        harness.Db.Matches.Local.Single(m => m.MatchId == $"NA1_pw{matchNum}").QueueId = 1700;
+        AddCoMatch(duo, sameTeam: true, myWin: true);
+        harness.Db.Matches.Local.Single(m => m.MatchId == $"NA1_pw{matchNum}").EndOfGameResult = "Abort";
+        AddCoMatch(duo, sameTeam: true, myWin: true);
+        harness.Db.MatchParticipants.Local.Single(p => p.Match.MatchId == $"NA1_pw{matchNum}" && p.SummonerId == me.Id)
+            .GameEndedInEarlySurrender = true;
+        AddCoMatch(duo, sameTeam: true, myWin: true);
+        harness.Db.MatchParticipants.Local.Single(p => p.Match.MatchId == $"NA1_pw{matchNum}" && p.SummonerId == duo.Id)
+            .Win = false;
 
         await harness.Db.SaveChangesAsync();
 
@@ -919,6 +930,17 @@ public class SummonerStatsServiceTests
 
         var recent = await harness.Service.GetPlayedWithAsync(me.Id, recentMatches: 3, topCount: 1, CancellationToken.None);
         recent.Should().ContainSingle().Which.SummonerId.Should().Be(rival.Id);
+
+        var allies = await harness.Service.GetSharedGamesAsync(me.Id, duo.Id, default);
+        allies.Should().HaveCount(3).And.OnlyContain(g => g.SameTeam);
+        allies.Select(g => g.Win).Should().Equal(false, true, true);
+        allies.Select(g => g.HistoryPosition).Should().Equal(7, 8, 9);
+        var opponents = await harness.Service.GetSharedGamesAsync(me.Id, rival.Id, default);
+        opponents.Should().HaveCount(2).And.OnlyContain(g => !g.SameTeam);
+        opponents.Select(g => g.Win).Should().Equal(false, true);
+        opponents[0].Player.ChampionId.Should().Be(222);
+        opponents[0].Other.ChampionId.Should().Be(51);
+        (await harness.Service.GetSharedGamesAsync(duo.Id, rival.Id, default)).Should().BeEmpty();
 
         var duoEntry = result.Single(x => x.SummonerId == duo.Id);
         duoEntry.GameName.Should().Be("Duo");

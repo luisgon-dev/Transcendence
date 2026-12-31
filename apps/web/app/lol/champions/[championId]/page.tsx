@@ -785,7 +785,9 @@ async function ChampionSections({
             <>
               <MatchupsTable
                 title="Matchups"
-                subtitle={`${champName} · ${roleDisplayLabel(effectiveRole)} · ${matchupRows.length} opponents`}
+                subtitle={normalizedRankTier && normalizedRankTier.toUpperCase() !== "ALL"
+                  ? `${rankTierDisplayLabel(normalizedRankTier)} ${champName} players · ${roleDisplayLabel(effectiveRole)} · ${matchupRows.length} opponents of any rank`
+                  : `${champName} · ${roleDisplayLabel(effectiveRole)} · ${matchupRows.length} opponents`}
                 minimumGames={matchups.sample?.minimumRecommendedSampleSize}
                 buildLabHref={buildLabHref}
                 draftScope={activeQueue === "solo" ? {

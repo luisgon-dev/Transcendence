@@ -404,6 +404,7 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
 - `all` (or omitted): no rank filter
 - Exact tier token: `IRON|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|DIAMOND|MASTER|GRANDMASTER|CHALLENGER`
 - Tier scope token: `EMERALD_PLUS` (alias `EMERALD+`) = `EMERALD` and above
+- For lane matchups the rank filter applies to the player on the requested champion. Their opponent can be any rank. Reversing the champions changes which player must qualify, so filtered game counts can differ.
 - `MASTER_PLUS` (alias `MASTER+`) includes `MASTER`, `GRANDMASTER`, and `CHALLENGER`. Tier list and champion profile publication uses this scope's readiness for default and explicit patches.
 
 `region` query semantics across tier list, win rates, builds, and matchups:

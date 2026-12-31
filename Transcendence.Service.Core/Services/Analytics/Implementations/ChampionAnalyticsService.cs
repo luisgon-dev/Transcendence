@@ -26,7 +26,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     private const string ProBuildsCacheKeyPrefix = "analytics:probuilds:v3:";
     private const string ProPlayrateCacheKeyPrefix = "analytics:proplayrate:v2:";
     private const string ProRosterCacheKeyPrefix = "analytics:proroster:";
-    private const string MatchupsCacheKeyPrefix = "analytics:matchups:v3:";
+    private const string MatchupsCacheKeyPrefix = "analytics:matchups:v4:";
     private const string AnalyticsCacheTag = "analytics";
     private const string PublishedCacheKeyPrefix = "analytics:published:v2:";
 
@@ -691,8 +691,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         }
 
         var selectedPatch = patchContext.Patch!;
-        var cacheKey = BuildMatchupsKey(
-            championId, normalizedRole, normalizedTier, normalizedRegion, normalizedQueue, selectedPatch);
+        var cacheKey = await BuildMatchupsKeyAsync(
+            championId, normalizedRole, normalizedTier, normalizedRegion, normalizedQueue, selectedPatch, ct);
         var tags = new[] { AnalyticsCacheTag, CacheTags.ForPatch(selectedPatch), "matchups" };
 
         // Serve from the precomputed matchup aggregates (all-region scope; falls back to the raw self-join
@@ -822,9 +822,10 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
             await _cache.SetAsync(key, builds, AnalyticsCacheOptions,
                 new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "builds" }, ct);
 
+        var matchupKey = await BuildMatchupsKeyAsync(championId, lane, tier, region, queue, patch, ct);
         var matchups = await _matchupService.ReadMatchupsSnapshotAsync(scope, ct);
         if (matchups is { State: ChampionSectionState.Ready, Data: { } data })
-            await _cache.SetAsync(BuildMatchupsKey(championId, lane, tier, region, queue, patch), data, AnalyticsCacheOptions,
+            await _cache.SetAsync(matchupKey, data, AnalyticsCacheOptions,
                 new[] { AnalyticsCacheTag, CacheTags.ForPatch(patch), "matchups" }, ct);
 
         if (!includeProBuilds) return;
@@ -964,9 +965,20 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         return $"{key}:{revision:N}";
     }
 
-    private static string BuildMatchupsKey(
-        int championId, string role, string tier, string region, string queueFamily, string patch)
-        => $"{MatchupsCacheKeyPrefix}{championId}:{role}:{tier}:{region}:{queueFamily}:{patch}";
+    private async Task<string> BuildMatchupsKeyAsync(
+        int championId, string role, string tier, string region, string queueFamily, string patch, CancellationToken ct)
+    {
+        var key = $"{MatchupsCacheKeyPrefix}{championId}:{role}:{tier}:{region}:{queueFamily}:{patch}";
+        if (queueFamily != QueueCatalog.QueueFamilyRankedSoloDuo || region != AnalyticsRegionCatalog.GlobalRegionCode)
+            return key;
+
+        // Read before warming or computing. A concurrent promotion can only strand a write
+        // under the old key. The first publication must also supersede a cached raw fallback.
+        var generation = await _context.ChampionMatchupSnapshots
+            .Where(s => s.Patch == patch && s.IsActive && s.Status == ChampionMatchupSnapshotStatus.Ready)
+            .Select(s => s.Id).FirstOrDefaultAsync(ct);
+        return $"{key}:{generation:N}";
+    }
 
     private static string BuildProBuildsKey(int championId, string region, string role, string scope, string patch)
         => $"{ProBuildsCacheKeyPrefix}{championId}:{region}:{role}:{scope}:{patch}";

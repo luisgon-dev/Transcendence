@@ -10,7 +10,8 @@ import { Input } from "@/components/ui/Input";
 import type { MatchupRow } from "@/lib/championMatchups";
 import { matchesChampion } from "@/lib/championSearch";
 import { matchupDraftHref, type MatchupDraft } from "@/lib/draftShare";
-import { formatGames } from "@/lib/format";
+import { confidenceLevel, confidenceSampleLabel } from "@/lib/confidence";
+import { formatGames, plural } from "@/lib/format";
 
 export type { MatchupRow } from "@/lib/championMatchups";
 
@@ -27,13 +28,15 @@ function difference(value?: number | null) {
   return Math.round(value).toLocaleString("en-US", { signDisplay: "exceptZero" });
 }
 
-function MatchupDetails({ row, buildLabHref, draftScope }: {
+function MatchupDetails({ row, buildLabHref, draftScope, minimumGames }: {
+  minimumGames: number;
   row: MatchupRow;
   buildLabHref?: string | null;
   draftScope?: MatchupDraft;
 }) {
   const draft = draftScope && matchupDraftHref(draftScope, row.opponentChampionId);
   const hasDeltas = row.gold != null || row.xp != null;
+  const laneSample = row.timelineGames == null ? null : confidenceLevel({ games: row.timelineGames, minGames: minimumGames });
   return (
     <div className="grid gap-2 text-xs text-muted">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm tabular-nums text-fg">
@@ -46,8 +49,11 @@ function MatchupDetails({ row, buildLabHref, draftScope }: {
         ) : null}
       </div>
       {hasDeltas ? (
-        <p>Average difference vs {row.opponentName} at 15 minutes
-          {row.timelineGames != null ? ` in ${formatGames(row.timelineGames)} paired timelines.` : ". Timeline count unavailable."}
+        <p>Average difference vs {row.opponentName} at 15 minutes.{" "}
+          {laneSample && row.timelineGames != null ? (
+            <><strong className="text-fg">{confidenceSampleLabel(laneSample)}</strong>
+              {" · "}{formatGames(row.timelineGames)} paired {plural(row.timelineGames, "timeline")} across {formatGames(row.games)} games.</>
+          ) : "Timeline count unavailable."}
         </p>
       ) : <p>No paired 15-minute data available.</p>}
       {buildLabHref || draft ? <div className="flex flex-wrap items-center gap-x-4">
@@ -186,7 +192,7 @@ export function MatchupsTable({
                 </tr>
                 {open ? (
                   <tr id={detailsId} className="border-b border-border/40 bg-surface-2/40">
-                    <td colSpan={4} className="p-3"><MatchupDetails row={row} buildLabHref={buildLabHref} draftScope={draftScope} /></td>
+                    <td colSpan={4} className="p-3"><MatchupDetails row={row} buildLabHref={buildLabHref} draftScope={draftScope} minimumGames={minimumGames} /></td>
                   </tr>
                 ) : null}
               </Fragment>

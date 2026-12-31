@@ -70,7 +70,8 @@ describe("MatchupsTable", () => {
       .toBe("/lol/champions/1?role=BOTTOM&region=KR&rankTier=MASTER");
     await user.click(screen.getByRole("button", { name: "Details against Annie" }));
     expect(screen.getByText("11W · 9L")).toBeTruthy();
-    expect(screen.getByText(/7 paired timelines/)).toBeTruthy();
+    expect(screen.getByText(/7 paired timelines across 20 games/)).toBeTruthy();
+    expect(screen.getAllByText("Low sample")).toHaveLength(2);
     expect(screen.getByText("-108")).toBeTruthy();
     expect(screen.getByText("0")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Build vs Annie/ }).getAttribute("href"))

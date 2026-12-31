@@ -417,6 +417,58 @@ public class ChampionAnalyticsServiceTests
         harness.ProService.VerifyNoOtherCalls();
     }
 
+    [Fact]
+    public async Task MatchupCache_FollowsEveryPublicationIncludingWarmAndFirstSnapshot()
+    {
+        await using var harness = await Harness.CreateAsync();
+        harness.SetActivePatch("15.1", DateTime.UtcNow.AddDays(-5));
+        await harness.Db.SaveChangesAsync();
+
+        const string queue = "RANKED_SOLO_DUO";
+        var scope = new ChampionSectionScope("15.1", queue, "ALL", "EMERALD_PLUS", "BOTTOM", 222);
+        var observed = 0;
+        ChampionMatchupsResponse Response(int count) => new()
+        {
+            ChampionId = 222, Role = "BOTTOM", RankTier = "EMERALD_PLUS",
+            Region = "ALL", Patch = "15.1", TimelineSampleSize = count
+        };
+        harness.MatchupService.Setup(s => s.ComputeMatchupsFromStatsAsync(
+            222, "BOTTOM", "EMERALD_PLUS", "ALL", queue, "15.1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Response(observed));
+        async Task<int?> Read() =>
+            (await harness.Service.GetMatchupsAsync(222, "BOTTOM", "EMERALD_PLUS", null, null, default)).TimelineSampleSize;
+
+        (await Read()).Should().Be(0);
+        var first = new ChampionMatchupSnapshot { Id = Guid.NewGuid(), Patch = "15.1" };
+        harness.Db.ChampionMatchupSnapshots.Add(first);
+        await harness.Db.SaveChangesAsync();
+        observed = 1;
+        (await Read()).Should().Be(0, "an in-progress generation is invisible");
+
+        first.IsActive = true;
+        first.Status = ChampionMatchupSnapshotStatus.Ready;
+        await harness.Db.SaveChangesAsync();
+        (await Read()).Should().Be(1, "the first publication replaces the fallback cache entry");
+        harness.MatchupService.Setup(s => s.ReadMatchupsSnapshotAsync(scope, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChampionScopedSection<ChampionMatchupsResponse>(ChampionSectionState.Ready, DateTime.UtcNow, Response(2)));
+        await harness.Service.WarmLaneSnapshotsAsync(222, "BOTTOM", "EMERALD_PLUS", "15.1", false, default);
+        (await Read()).Should().Be(2, "the warm and read paths use the same versioned key");
+
+        first.IsActive = false;
+        first.Status = ChampionMatchupSnapshotStatus.Retired;
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChampionMatchupSnapshots.Add(new ChampionMatchupSnapshot
+        {
+            Id = Guid.NewGuid(), Patch = "15.1", IsActive = true, Status = ChampionMatchupSnapshotStatus.Ready
+        });
+        await harness.Db.SaveChangesAsync();
+        observed = 3;
+        (await Read()).Should().Be(3, "a newly published generation supersedes a warmed entry immediately");
+        (await Read()).Should().Be(3);
+        harness.MatchupService.Verify(s => s.ComputeMatchupsFromStatsAsync(
+            222, "BOTTOM", "EMERALD_PLUS", "ALL", queue, "15.1", It.IsAny<CancellationToken>()), Times.Exactly(3));
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly SqliteConnection _connection;

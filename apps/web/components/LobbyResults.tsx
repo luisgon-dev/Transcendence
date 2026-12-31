@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { SharedGames } from "@/components/SharedGames";
 import { Card } from "@/components/ui/Card";
 import { championHref } from "@/lib/championLinks";
 import { fetchAndConsumeWithTimeout } from "@/lib/fetchWithTimeout";
@@ -35,6 +36,9 @@ export function LobbyResults({ response, region, queue }: { response: Lobby; reg
 
   const { results, teamInsights: insights } = response;
   const found = results.filter(result => result.found).length;
+  const players = results.flatMap(result => result.found && result.summonerId
+    ? [{ gameName: result.gameName, tagLine: result.tagLine, summonerId: result.summonerId }]
+    : []);
   const shared = insights.roleCoverage.filter(role => results.filter(result => result.primaryRole === role).length > 1);
 
   return (
@@ -42,7 +46,7 @@ export function LobbyResults({ response, region, queue }: { response: Lobby; reg
       <div className="flex flex-wrap items-baseline justify-between gap-x-5 gap-y-2">
         <h2 id="lobby-results" className="type-section">Lobby players</h2>
         <p role="status" className="text-sm text-muted">
-          {found} of {results.length} profiles found in {region.toUpperCase()}
+          {found} of {results.length} {results.length === 1 ? "profile" : "profiles"} found in {region.toUpperCase()}
         </p>
       </div>
       {found > 0 && (
@@ -55,6 +59,7 @@ export function LobbyResults({ response, region, queue }: { response: Lobby; reg
           </p>
           <p>Most played · {insights.roleCoverage.length ? insights.roleCoverage.map(roleDisplayLabel).join(", ") : "No clear roles"}</p>
           {shared.length > 0 && <p className="font-semibold">Shared roles · {shared.map(roleDisplayLabel).join(", ")}</p>}
+          {players.length >= 2 && <SharedGames players={players} region={region} catalog={catalog} lobby />}
         </div>
       )}
       <p className="max-w-none text-sm text-muted">

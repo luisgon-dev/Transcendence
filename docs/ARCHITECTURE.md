@@ -1095,6 +1095,13 @@ determine their season. The Champions tab loads one server-side grouping by cham
 and period when opened. The browser combines these totals for each filter. The five-minute
 cache shares the profile invalidation tag. No additional history pages are needed.
 
+The profile and lobby share a player-pair query. A bounded window of retained games for the
+first player is selected before joining other participants. A pair needs valid teams, champions
+and matching results for its side. Arena subteams cannot be inferred from Rift team IDs.
+One grouped read ranks frequent partners. The detail endpoint accepts any pair, uses both
+summoner cache tags and reads at most 1,000 history IDs to locate games in the mixed history.
+Opening the comparison is the only action that requests pair details.
+
 Service.Core folder convention is proportional rather than universal: domain areas with several
 consumer-facing contracts use `Interfaces/`, `Implementations/`, and `Models/`. Small cross-cutting
 utility areas may remain flat until they have more than one implementation or a public model family.

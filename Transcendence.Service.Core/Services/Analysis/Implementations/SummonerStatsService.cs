@@ -15,7 +15,7 @@ using RuneSelectionTree = Transcendence.Data.Models.LoL.Match.RuneSelectionTree;
 
 namespace Transcendence.Service.Core.Services.Analysis.Implementations;
 
-public class SummonerStatsService(
+public partial class SummonerStatsService(
     TranscendenceContext db,
     HybridCache cache)
     : ISummonerStatsService
@@ -27,7 +27,7 @@ public class SummonerStatsService(
     private const string RankHistoryCacheKeyPrefix = "stats:rank-history:";
     private const string ActiveSeasonCacheKeyPrefix = "stats:active-season:v2:";
     private const string ActiveSeasonProfileCacheKeyPrefix = "stats:active-season-profile:v3:";
-    private const string PlayedWithCacheKeyPrefix = "stats:played-with:";
+    private const string PlayedWithCacheKeyPrefix = "stats:played-with:v2:";
     private const string MasteryCacheKeyPrefix = "stats:mastery:";
     private const string SummonerStatsCacheTagPrefix = "summoner-stats:";
 
@@ -438,19 +438,15 @@ public class SummonerStatsService(
     private async Task<IReadOnlyList<PlayedWithEntry>> ComputePlayedWithAsync(Guid summonerId, int recentMatches,
         int topCount, CancellationToken ct)
     {
-        var participants = db.MatchParticipants.IgnoreQueryFilters().AsNoTracking();
-        var recent = participants
-            .Where(p => p.SummonerId == summonerId && p.Match.Status != FetchStatus.PermanentlyUnfetchable)
-            .OrderByDescending(p => p.Match.MatchDate)
-            .ThenByDescending(p => p.MatchId)
-            .Select(p => new { p.MatchId, p.TeamId, p.Win })
-            .Take(recentMatches);
-
+        var meetings = RecentPairs(summonerId, recentMatches)
+            .Select(pair => new
+            {
+                pair.Other.SummonerId, pair.Player.MatchId,
+                SameTeam = pair.Player.TeamId == pair.Other.TeamId, pair.Player.Win
+            }).Distinct();
         var partners =
-            from own in recent
-            join other in participants on own.MatchId equals other.MatchId
-            where other.SummonerId != summonerId
-            group new { SameTeam = other.TeamId == own.TeamId, own.Win } by other.SummonerId into games
+            from meeting in meetings
+            group meeting by meeting.SummonerId into games
             where games.Count() >= 2
             select new
             {
@@ -460,19 +456,14 @@ public class SummonerStatsService(
                 SameTeamWins = games.Count(g => g.SameTeam && g.Win)
             };
 
-        var leaders = partners
-            .OrderByDescending(p => p.GamesTogether)
-            .ThenByDescending(p => p.SameTeamGames)
-            .ThenBy(p => p.SummonerId)
-            .Take(topCount);
-
         return await (
-            from leader in leaders
+            from leader in partners
             join name in db.Summoners on leader.SummonerId equals name.Id
+            where !string.IsNullOrWhiteSpace(name.GameName) && !string.IsNullOrWhiteSpace(name.TagLine)
             orderby leader.GamesTogether descending, leader.SameTeamGames descending, leader.SummonerId
             select new PlayedWithEntry(leader.SummonerId, name.GameName, name.TagLine,
                 leader.GamesTogether, leader.SameTeamGames, leader.SameTeamWins)
-        ).ToListAsync(ct);
+        ).Take(topCount).ToListAsync(ct);
     }
 
     public async Task<IReadOnlyList<ChampionMasteryEntry>> GetTopMasteryAsync(Guid summonerId, int top,

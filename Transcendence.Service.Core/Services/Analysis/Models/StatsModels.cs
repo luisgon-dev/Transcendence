@@ -128,6 +128,12 @@ public record RankHistoryEntry(
     DateTime DateRecorded
 );
 
+public record SharedGamePlayer(int ChampionId, int Kills, int Deaths, int Assists);
+
+public record SharedGame(
+    string MatchId, long MatchDate, int DurationSeconds, int QueueId, bool SameTeam, bool Win,
+    SharedGamePlayer Player, SharedGamePlayer Other, int? HistoryPosition);
+
 public record PlayedWithEntry(
     Guid SummonerId,
     string? GameName,

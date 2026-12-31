@@ -174,6 +174,44 @@ public sealed class HangfireQueueRoutingPostgresTests(PostgresIntegrationFixture
     }
 
     [Fact]
+    public async Task An_abandoned_initial_state_cannot_suppress_future_ticks()
+    {
+        var schema = $"hangfire_pending_{Guid.NewGuid():N}"[..28];
+        var storage = CreateStorage(schema);
+        using var store = storage.GetConnection();
+        var client = new BackgroundJobClient(storage);
+        var tick = Job.FromExpression<RefreshDatasetStatsJob>(job => job.ExecuteAsync(default));
+        var key = $"analytics:pending:{tick.Type.FullName}:{tick.Method.Name}";
+        var now = DateTime.UtcNow;
+        var incomplete = store.CreateExpiredJob(tick, new Dictionary<string, string>(), now, TimeSpan.FromDays(30));
+        using (var tx = store.CreateWriteTransaction())
+        {
+            tx.SetRangeInHash(key, new Dictionary<string, string> { ["JobId"] = incomplete });
+            tx.Commit();
+        }
+
+        client.Create(tick, new EnqueuedState()).Should().BeNull("the initial state may still be committing");
+        await using var db = new NpgsqlConnection(fixture.ConnectionString);
+        await db.OpenAsync();
+        async Task Age(string id)
+        {
+            await using var age = new NpgsqlCommand($"UPDATE {schema}.job SET createdat=now()-interval '1 day' WHERE id=@id", db);
+            age.Parameters.AddWithValue("id", long.Parse(id));
+            (await age.ExecuteNonQueryAsync()).Should().Be(1);
+        }
+
+        await Age(incomplete);
+        var next = client.Create(tick, new EnqueuedState());
+        next.Should().NotBeNullOrEmpty();
+        store.GetAllEntriesFromHash(key)["JobId"].Should().Be(next);
+        store.GetJobData(incomplete).State.Should().BeNull();
+        await Age(next!);
+        client.Create(tick, new EnqueuedState()).Should().BeNull("a real queued tick never expires by age");
+        client.ChangeState(next!, new ScheduledState(TimeSpan.FromHours(1)), EnqueuedState.StateName).Should().BeTrue();
+        client.Create(tick, new EnqueuedState()).Should().BeNull("a scheduled retry still owns the tick");
+    }
+
+    [Fact]
     public void Repeated_maintenance_ticks_keep_only_one_pending_job_per_method()
     {
         var storage = CreateStorage();

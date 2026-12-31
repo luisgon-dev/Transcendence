@@ -44,7 +44,7 @@ describe("DatasetFigures", () => {
 
     expect(document.querySelectorAll("dl dt")).toHaveLength(6);
     expect(valueFor("Matches stored").textContent).toBe("567,944");
-    expect(valueFor("Last 24 hours").textContent).toBe("21,325");
+    expect(valueFor("24h to snapshot").textContent).toBe("21,325");
     expect(valueFor("7-day daily avg").textContent).toBe("23,482");
     expect(valueFor("Platforms").textContent).toBe("10");
   });
@@ -61,7 +61,7 @@ describe("DatasetFigures", () => {
   it("shows how long ago the last match was ingested", () => {
     render(<DatasetFigures stats={stats()} />);
 
-    expect(valueFor("Last match collected").textContent).toBe("12 min ago");
+    expect(valueFor("Latest in snapshot").textContent).toBe("12 min ago");
   });
 
   it("leaves out figures the backend could not determine instead of showing zero", () => {
@@ -72,7 +72,7 @@ describe("DatasetFigures", () => {
     );
 
     expect(screen.queryByText("Players indexed")).toBeNull();
-    expect(screen.queryByText("Last match collected")).toBeNull();
+    expect(screen.queryByText("Latest in snapshot")).toBeNull();
     expect(document.querySelectorAll("dt")).toHaveLength(4);
   });
 });

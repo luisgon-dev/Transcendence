@@ -26,7 +26,7 @@ using MatchEntity = Transcendence.Data.Models.LoL.Match.Match;
 
 namespace Transcendence.Service.Core.Tests;
 
-public class SummonerRefreshJobTests
+public partial class SummonerRefreshJobTests
 {
     [Fact]
     public async Task Existing_failures_remain_partial_and_archived_ranked_matches_never_queue_timelines()
@@ -1147,7 +1147,8 @@ public class SummonerRefreshJobTests
         public Mock<IChampionMasteryRepository> ChampionMasteryRepository { get; }
         public Mock<IBackgroundOperationTracker> Operations { get; }
 
-        public static async Task<SummonerRefreshJobHarness> CreateAsync(bool timelines = false)
+        public static async Task<SummonerRefreshJobHarness> CreateAsync(bool timelines = false,
+            RiotApiServiceHttpTests.RiotApiStub? stub = null, IRiotRateGate? gate = null, bool historyEnabled = true)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -1237,7 +1238,11 @@ public class SummonerRefreshJobTests
                 ingestionOptions,
                 timelineOptions,
                 operations.Object,
-                lockTelemetry.Object);
+                lockTelemetry.Object,
+                stub == null ? null : new FullHistoryBackfillJob(db, stub.BuildContext(), gate!, riotMatchIdsClient.Object,
+                    backgroundJobClient.Object, services.GetRequiredService<HybridCache>(),
+                    Options.Create(new FullHistoryBackfillJobOptions { Enabled = historyEnabled }),
+                    refreshLockRepository.Object, services.GetRequiredService<ILogger<FullHistoryBackfillJob>>(), operations.Object));
 
             return new SummonerRefreshJobHarness(
                 connection,

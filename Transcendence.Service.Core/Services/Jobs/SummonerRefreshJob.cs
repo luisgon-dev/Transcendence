@@ -35,13 +35,18 @@ public class SummonerRefreshJob(
     IOptions<MatchIngestionOptions> ingestionOptions,
     IOptions<TimelineIngestionOptions> timelineIngestionOptions,
     IBackgroundOperationTracker operations,
-    IRefreshLockLifecycleTelemetry? lockTelemetry = null) : ISummonerRefreshJob
+    IRefreshLockLifecycleTelemetry? lockTelemetry = null,
+    FullHistoryBackfillJob? history = null) : ISummonerRefreshJob
 {
     // A Riot page can contain 100 matches with ten players and their rune and item rows each.
     private const int MatchWriteBatchSize = 8;
     private sealed record BackfillSyncResult(int PersistedCount, int FailedCount, int DeferredCount);
     private sealed record WindowSyncResult(int PersistedCount, int FailedCount, int DeferredCount,
-        int ListedCount = 0, int KnownCount = 0);
+        int ListedCount = 0, int KnownCount = 0)
+    {
+        public bool UnspentDetails => DeferredCount == 0 && FailedCount == 0 &&
+                                       PersistedCount == 0 && ListedCount == KnownCount;
+    }
     private sealed record PersistenceResult(List<DataMatch> Matches, int FailedCount);
     private sealed record AnalyticsExecutionContext(string LockKey, bool AllowForcedCatchUpExecution);
     // Recent scopes overlap. Completion metrics count unique matches, never scope attempts.
@@ -409,16 +414,20 @@ public class SummonerRefreshJob(
                     var result = await SampleAsync(first, participant == null ? "ladder" : "participant", RecentQueueSample.MaxMatches);
                     // Only a successful empty or fully known page can donate an unused detail
                     // request to a second listing. A deferral or failed lookup ends the sample.
-                    if (result is { DeferredCount: 0, FailedCount: 0, PersistedCount: 0 } &&
-                        result.ListedCount == result.KnownCount && !await ShouldStopAsync())
+                    if (result.UnspentDetails && !await ShouldStopAsync())
                     {
                         var alternate = tryParticipant ? null
                             : await RecentQueueSample.FindParticipantAsync(db, platform, currentPatch, queueId, ct);
                         if (alternate != null && alternate != first)
-                            await SampleAsync(alternate, "participant", RecentQueueSample.MaxMatches - 1);
+                            result = await SampleAsync(alternate, "participant", RecentQueueSample.MaxMatches - 1);
                         else if (await RecentQueueSample.FindLocalAsync(db, platform, queueId, first,
                                      DateTimeOffset.FromUnixTimeSeconds(start).UtcDateTime, ct) is { } local)
-                            await SampleAsync(local, "region", RecentQueueSample.MaxMatches - 1);
+                            result = await SampleAsync(local, "region", RecentQueueSample.MaxMatches - 1);
+
+                        // At most two listings and no details so far. Only a confirmed gap in a
+                        // recently requested history can use the remaining two Match-V5 calls.
+                        if (result.UnspentDetails && history != null && !await ShouldStopAsync())
+                            await history.TryRepairRecentAsync(platformRoute, ShouldStopAsync, ct);
                     }
 
                     async Task<WindowSyncResult> SampleAsync(string player, string source, int details)

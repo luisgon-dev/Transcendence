@@ -12,7 +12,8 @@ const setup = {
     { label: "Final inventory", choices: [{ name: "Boots" }, { name: "Infinity Edge" }] },
     { label: "Stat shards", choices: [{ name: "Adaptive Force" }, { name: "Adaptive Force" }] }
   ],
-  skills: ["Levels 1–3 · Q → W → Q", "Max order · Q → W → E"],
+  skills: ["Opening · Q → W → Q", "Max order · Q → W → E"],
+  pointPath: { sequence: "QWQEQR", games: 1, reachedGames: 1 },
   reviewHref: "/lol/summoners/kr/Example-KR1/matches/KR_1/review"
 };
 
@@ -32,7 +33,9 @@ describe("ProMatchSetup", () => {
     const text = await navigator.clipboard.readText();
     expect(text).toContain("Final inventory · Boots → Infinity Edge");
     expect(text).not.toContain("Purchase order");
-    expect(text).toContain("Levels 1–3 · Q → W → Q");
+    expect(text).toContain("Opening · Q → W → Q");
+    expect(text).toContain("Skill points · Q → W → Q → E → Q → R");
+    expect(screen.getByRole("list", { name: "Skill points in order" }).children).toHaveLength(6);
     await user.click(trigger);
     expect(screen.queryByText("Infinity Edge")).toBeNull();
   });

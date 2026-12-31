@@ -264,7 +264,22 @@ public static class TimelineBuildParser
     {
         if (string.IsNullOrEmpty(sequence))
             return firstThree == null && maxOrder == null ? null : new SkillOrderDto(firstThree ?? "", maxOrder ?? "");
-        return Summarize(championId, IncludeFirstPoint(championId, sequence.Replace(",", "")));
+        var points = IncludeFirstPoint(championId, sequence.Replace(",", ""));
+        if (points.Length == 0 || points.AsSpan().IndexOfAnyExcept("QWER") >= 0) return null;
+        var summary = Summarize(championId, points);
+        // Keep existing summaries for nonstandard modes, without presenting an
+        // extended or malformed sequence as an ordinary 18-point build.
+        if (points.Length > 18 || (sequence.Contains(',') && !HasSeparatedPoints(sequence)))
+            return summary;
+        return summary with { PointPath = new SkillPointPathDto(points, 1, 1) };
+    }
+
+    private static bool HasSeparatedPoints(string sequence)
+    {
+        if (sequence.Length % 2 == 0) return false;
+        for (var i = 0; i < sequence.Length; i++)
+            if ((i % 2 == 1) != (sequence[i] == ',')) return false;
+        return true;
     }
 
     private static SkillOrderDto Summarize(int championId, string points)

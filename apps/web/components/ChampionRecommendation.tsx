@@ -16,6 +16,7 @@ import {
   type BuildLabSummary
 } from "@/lib/buildLab";
 import type { components } from "@transcendence/api-client";
+import { pointPathText, SkillPointPath } from "@/components/SkillPointPath";
 import { SkillOrderRows } from "@/components/BuildBreakdown";
 import { ItemBuildDisplay } from "@/components/ItemBuildDisplay";
 import { rankTierDisplayLabel } from "@/lib/ranks";
@@ -156,7 +157,12 @@ export function ChampionRecommendation({
           {observedItems?.length ? (
             <ItemBuildDisplay allItems={[]} coreItems={observedItems} situationalItems={[]} version={itemVersion} items={items} />
           ) : null}
-          {skillOrder ? <SkillOrderRows order={skillOrder} /> : null}
+          {skillOrder ? (
+            <div className="min-w-0">
+              <SkillOrderRows order={skillOrder} />
+              <SkillPointPath path={skillOrder.pointPath} />
+            </div>
+          ) : null}
         </div>
         {!observedItems?.length && !skillOrder ? (
           <p className="text-sm text-muted">{recommendation?.unavailableReason ?? "Not enough games yet"}</p>
@@ -196,7 +202,8 @@ export function ChampionRecommendation({
     [title, patchLabel, regionLabel, "All tracked ranks"].filter(Boolean).join(" · "),
     scopeNote,
     ...choices.map(choice => `${choice.label} · ${choice.name}${scopeSuffix(choice.option)}`),
-    observedSkills
+    observedSkills,
+    pointPathText(skillOrder?.pointPath)
   ].filter(Boolean).join("\n");
 
   return (
@@ -259,9 +266,10 @@ export function ChampionRecommendation({
               <>
                 <SkillOrderRows order={skillOrder} />
                 <p className="mt-2 text-xs tabular-nums text-muted">
-                  {rank} · {formatGames(skillOrder.games)} games with this order{sample}
+                  {rank} · {formatGames(skillOrder.games)} games with this max order{sample}
                   {skillOrder.games < 100 ? " · Low sample" : ""}
                 </p>
+                <SkillPointPath path={skillOrder.pointPath} />
               </>
             ) : max ? (
               <p className="text-sm">Max {max.actionIds.map(abilityLetter).join(" → ")} · {gamesLabel(max)}</p>

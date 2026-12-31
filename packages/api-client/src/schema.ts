@@ -8361,6 +8361,14 @@ export interface components {
             winRate: number;
             /** Format: double */
             pickRate: number;
+            pointPath?: components["schemas"]["SkillPointPathDto"] | null;
+        };
+        SkillPointPathDto: {
+            sequence: string;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            reachedGames: number;
         };
         StarterItemSetDto: {
             items: number[];

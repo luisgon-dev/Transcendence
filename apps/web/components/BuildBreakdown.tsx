@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import Image from "next/image";
 import type { components } from "@transcendence/api-client";
 
+import { SkillPointPath } from "@/components/SkillPointPath";
 import { AbilityPill } from "@/components/ui/AbilityPill";
 import { cn } from "@/lib/cn";
 import { WinRateText } from "@/components/WinRateText";
@@ -25,7 +26,7 @@ export function SkillOrderRows({ order }: { order: SkillOrderDto }) {
   const priority = (order.maxOrder ?? "").split(">").filter(Boolean);
   return (
     <div className="grid gap-2">
-      {[{ label: "Levels 1–3", keys: starts }, { label: "Max order", keys: priority }].map(({ label, keys }) =>
+      {[{ label: "Opening", keys: starts }, { label: "Max order", keys: priority }].map(({ label, keys }) =>
         keys.length ? (
           <div key={label} className="flex flex-wrap items-center gap-1.5">
             <span className="w-16 text-xs text-muted">{label}</span>
@@ -235,11 +236,13 @@ export function BuildBreakdown({
           <Section label="Skill order">
             <SkillOrderRows order={skillOrder} />
             {skillOrder.winRate != null && skillOrder.maxOrder ? (
-              <div className="mt-2 flex items-center gap-1.5">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-muted">Max order</span>
                 <WinRateText value={skillOrder.winRate} games={skillOrder.games} pickRate={skillOrder.pickRate} className="text-xs" />
                 {skillOrder.games != null ? <Confidence games={skillOrder.games} minGames={minGames} /> : null}
               </div>
             ) : null}
+            <SkillPointPath path={skillOrder.pointPath} />
           </Section>
         ) : null}
         {starters.length > 0 ? (

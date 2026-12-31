@@ -298,6 +298,9 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
             sample.Data.Builds.Should().NotBeEmpty();
             sample.Data.SkillOrder!.FirstThree.Should().Be("QEW");
             sample.Data.SkillOrder.MaxOrder.Should().Be("Q>E>W");
+            sample.Data.SkillOrder.PointPath!.Sequence.Should().Be("QEWQQRQEQEREEWWRWW");
+            sample.Data.SkillOrder.PointPath.Games.Should().Be(5);
+            sample.Data.SkillOrder.PointPath.ReachedGames.Should().Be(5);
             sample.Data.OpeningGames.Should().Be(5);
             sample.Data.StartingItems!.Single().Items.Should().Equal(1086, 2003, 2003);
             sample.Data.StartingItems!.Single().PickRate.Should().Be(1);

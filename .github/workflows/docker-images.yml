@@ -19,12 +19,12 @@ jobs:
     uses: ./.github/workflows/ci-web-backend.yml
 
   # Preserve classic branch-protection contexts after extracting reusable CI.
-  # Every compatibility gate requires the entire validation suite to succeed;
-  # skipped, cancelled or failed validation must never produce a green gate.
+  # Always report PR gates, even when validation fails or is cancelled.
+  # A superseded push must release its concurrency slot without waiting for a runner.
   required-backend:
     name: backend
     needs: validate
-    if: always()
+    if: github.event_name == 'pull_request' || !cancelled()
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -36,7 +36,7 @@ jobs:
   required-web:
     name: web
     needs: validate
-    if: always()
+    if: github.event_name == 'pull_request' || !cancelled()
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -48,7 +48,7 @@ jobs:
   required-migration-safety:
     name: migration-safety
     needs: validate
-    if: always()
+    if: github.event_name == 'pull_request' || !cancelled()
     runs-on: ubuntu-latest
     permissions: {}
     steps:

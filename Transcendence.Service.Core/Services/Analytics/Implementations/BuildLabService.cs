@@ -75,19 +75,22 @@ public sealed class BuildLabService(
     private static readonly BuildLabCoverageDto EmptyCoverage = new([], [], 0, null, [], RankScope);
 
     public Task<BuildLabResponse> GetAsync(BuildLabQuery query, CancellationToken ct = default) =>
-        WithFallbackAsync(service => service.ReadAsync(query, includeSummary: true, ct), ct);
+        ReadPublishedAsync(query, includeSummary: true, ct);
 
     public Task<BuildLabResponse> GetDecisionSectionAsync(BuildLabQuery query, CancellationToken ct = default) =>
-        WithFallbackAsync(service => service.ReadAsync(query, includeSummary: false, ct), ct);
+        ReadPublishedAsync(query, includeSummary: false, ct);
 
     private bool UseFacts => facts != null && options.Value.ServeMatchFacts;
 
-    private async Task<T> WithFallbackAsync<T>(Func<BuildLabService, Task<T>> read, CancellationToken ct)
+    private async Task<BuildLabResponse> ReadPublishedAsync(BuildLabQuery query, bool includeSummary, CancellationToken ct)
     {
-        try { return await read(this); }
+        try { return await ReadAsync(query, includeSummary, ct); }
         catch (Exception error) when (UseFacts && BuildLabFactReader.IsUnavailable(error, ct))
         {
-            return await read(new BuildLabService(context, cache, options));
+            // Legacy aggregates can predate the serving patch entirely. Never silently
+            // change the population after a published partition fails to load.
+            if (includeSummary) throw new BuildLabPublicationUnavailableException(error);
+            return Empty(Normalize(query), EmptyCoverage, BuildLabPublicationUnavailableException.Reason);
         }
     }
 
@@ -146,14 +149,20 @@ public sealed class BuildLabService(
         .Select(patch => patch.Version)
         .Take(PatchRecencyWeights.Length);
 
-    public Task<ChampionRecommendationSummary> GetChampionRecommendationAsync(
+    public async Task<ChampionRecommendationSummary> GetChampionRecommendationAsync(
         int championId,
         string role,
         int? opponentChampionId,
         string? patch,
         string? region,
-        CancellationToken ct = default) =>
-        WithFallbackAsync(service => service.ChampionRecommendationAsync(championId, role, opponentChampionId, patch, region, ct), ct);
+        CancellationToken ct = default)
+    {
+        try { return await ChampionRecommendationAsync(championId, role, opponentChampionId, patch, region, ct); }
+        catch (Exception error) when (UseFacts && BuildLabFactReader.IsUnavailable(error, ct))
+        {
+            return new ChampionRecommendationSummary(false, EmptyCoverage, null, BuildLabPublicationUnavailableException.Reason);
+        }
+    }
 
     private async Task<ChampionRecommendationSummary> ChampionRecommendationAsync(
         int championId,

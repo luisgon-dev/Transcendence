@@ -39,6 +39,19 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
     internal async Task<List<BuildLabReadCell>> CellsAsync(string[] patches, int champion, string role, int opponent,
         string region, long[] prefixes, BuildLabFamily[] families, CancellationToken ct)
     {
+        // FINAL merges every outstanding part for the selected patches. Decoding
+        // three high-volume partitions together can exceed the reader memory limit.
+        // Patch is already a grouping key. Read one at a time and publish only once
+        // every partition has succeeded.
+        var cells = new List<BuildLabReadCell>();
+        foreach (var patch in patches.Distinct(StringComparer.Ordinal))
+            cells.AddRange(await ReadPatchCellsAsync(patch, champion, role, opponent, region, prefixes, families, ct));
+        return cells;
+    }
+
+    private async Task<List<BuildLabReadCell>> ReadPatchCellsAsync(string patch, int champion, string role, int opponent,
+        string region, long[] prefixes, BuildLabFamily[] families, CancellationToken ct)
+    {
         var result = await store.ExecuteAsync("""
             SELECT Patch, scope.1 AS OpponentChampionId, scope.2 AS Region, d.PrefixHash AS PrefixHash, d.Family AS Family,
                 d.Stage AS Stage, d.ActionKey AS ActionKey, d.GoldBucket AS GoldBucket,
@@ -46,7 +59,7 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
             FROM (
                 SELECT Patch, Region AS SourceRegion, arrayJoin(Decisions) AS d
                 FROM research.match_decisions_v1 FINAL
-                WHERE Patch IN {patches:Array(String)} AND ChampionId={champion:Int32}
+                WHERE Patch={patch:String} AND ChampionId={champion:Int32}
             )
             ARRAY JOIN arrayConcat([(0,'ALL')],
                 if(d.Narrow AND d.Opponent>0 AND d.Opponent={opponent:Int32}, [(d.Opponent,'ALL')], []),
@@ -56,7 +69,7 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
             GROUP BY Patch, scope, d.PrefixHash, d.Family, d.Stage, d.ActionKey, d.GoldBucket FORMAT JSONEachRow
             """, ct, new Dictionary<string, string>
             {
-                ["patches"] = Strings(patches), ["champion"] = champion.ToString(CultureInfo.InvariantCulture),
+                ["patch"] = patch, ["champion"] = champion.ToString(CultureInfo.InvariantCulture),
                 ["role"] = role, ["opponent"] = opponent.ToString(CultureInfo.InvariantCulture), ["region"] = region,
                 ["prefixes"] = "[" + string.Join(',', prefixes) + "]", ["families"] = "[" + string.Join(',', families.Select(f => (short)f)) + "]"
             });

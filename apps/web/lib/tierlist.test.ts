@@ -179,7 +179,7 @@ describe("summarizeTierListEntries", () => {
     ).toEqual({
       visibleCount: 2,
       totalGames: 2227,
-      averageWinRate: 0.51,
+      averageWinRate: (1240 * 0.52 + 987 * 0.5) / 2227,
       topWinRate: 0.52,
       tierCounts: {
         S: 1,

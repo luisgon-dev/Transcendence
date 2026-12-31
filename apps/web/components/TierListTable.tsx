@@ -4,6 +4,7 @@ import { startTransition, useDeferredValue, useEffect, useMemo, useRef, useState
 import { flushSync } from "react-dom";
 import Link from "next/link";
 
+import { TierComparison } from "@/components/TierComparison";
 import { TierBadge } from "@/components/TierBadge";
 import { Button } from "@/components/ui/Button";
 import { buttonClassName } from "@/components/ui/buttonStyles";
@@ -105,6 +106,8 @@ export function TierListTable({
   activePatch,
   activeQueue = "solo",
   showRoles = true,
+  comparison,
+  shareScope = "",
   minGames
 }: {
   entries: RowEntry[];
@@ -121,6 +124,8 @@ export function TierListTable({
   activePatch?: string | null;
   activeQueue?: string;
   showRoles?: boolean;
+  comparison?: string;
+  shareScope?: string;
   /** Games floor at which a row reads as a "Stable" sample (from the response sample). */
   minGames?: number;
 }) {
@@ -128,6 +133,8 @@ export function TierListTable({
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [focusTier, setFocusTier] = useState<TierListFocusTier>("ALL");
   const [query, setQuery] = useState("");
+  const [comparing, setComparing] = useState(Boolean(comparison));
+  const [moreOpen, setMoreOpen] = useState(false);
   // Deferred so typing stays smooth while React re-filters/re-groups a 170+ row table.
   const deferredQuery = useDeferredValue(query);
   const [activeTierSection, setActiveTierSection] = useState<UITierGrade>("S");
@@ -318,18 +325,22 @@ export function TierListTable({
     );
   }
 
-  function renderRow(entry: RowEntry) {
-    const champion = champions[String(entry.championId)];
-    const championName = championDisplayName(champion);
-    const championSlug = champion?.id ?? "Unknown";
-    const championSubtitle = champion?.title ?? "";
+  function championQuery(entry: RowEntry) {
     const rowParams = new URLSearchParams();
     if (showRoles) rowParams.set("role", entry.role);
     if (activeQueue !== "solo") rowParams.set("queue", activeQueue);
     rowParams.set("rankTier", rankTierValue ?? "all");
     if (activeRegion !== "ALL") rowParams.set("region", activeRegion);
     if (activePatch) rowParams.set("patch", activePatch);
-    const rowQuery = rowParams.toString();
+    return rowParams.toString();
+  }
+
+  function renderRow(entry: RowEntry) {
+    const champion = champions[String(entry.championId)];
+    const championName = championDisplayName(champion);
+    const championSlug = champion?.id ?? "Unknown";
+    const championSubtitle = champion?.title ?? "";
+    const rowQuery = championQuery(entry);
 
     return (
       <tr
@@ -471,8 +482,8 @@ export function TierListTable({
     // One delegated tooltip for the whole board: the per-row Strength hovers
     // are `data-tooltip` attributes, not 170 Radix roots. See TooltipZone.
     <TooltipZone className="grid grid-cols-1 gap-3">
-      <div className="px-1">
-        <div className="relative w-full sm:max-w-xs">
+      <div className="flex items-center gap-2 px-1">
+        <div className="relative min-w-0 flex-1 sm:max-w-xs">
           <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
           <Input
             type="search"
@@ -483,33 +494,53 @@ export function TierListTable({
             className="h-10 pl-9"
           />
         </div>
+        {entries.length >= 2 || comparison ? (
+          <Button variant="outline" size="sm" aria-expanded={comparing}
+            className="h-10 shrink-0" onClick={() => setComparing(!comparing)}>
+            {comparing ? "Close comparison" : "Compare"}
+          </Button>
+        ) : null}
+        <div className="ml-auto hidden items-center gap-3 text-xs tabular-nums text-muted sm:flex">
+          <span>{formatGames(summary.totalGames)} picks shown</span>
+          {summary.averageWinRate != null ? (
+            <span className="border-l border-border pl-3">
+              Weighted WR {formatPercent(summary.averageWinRate, { decimals: 2, input: "ratio" })}
+            </span>
+          ) : null}
+        </div>
       </div>
-      <div className="flex flex-col gap-3 px-1 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {comparing ? (
+        <TierComparison entries={entries} champions={champions} version={version} initial={comparison}
+          shareScope={shareScope} showRoles={showRoles} championQuery={championQuery} />
+      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="grid flex-1 grid-cols-6 items-center gap-1 sm:flex sm:flex-none sm:gap-1.5">
           {(["ALL", ...TIER_ORDER] as const).map((tier) => (
             <button
               key={tier}
               type="button"
-              className="tierlist-filter-pill"
+              className="tierlist-filter-pill justify-center max-sm:min-h-11 max-sm:gap-0 max-sm:px-1"
               data-active={focusTier === tier}
               aria-pressed={focusTier === tier}
               onClick={() => applyFocusTier(tier)}
             >
               <span className="font-semibold">{tier === "ALL" ? "All" : tier}</span>
-              <span className="type-tabular tabular-nums text-muted">
+              <span className="type-tabular hidden tabular-nums text-muted sm:inline">
                 {tier === "ALL" ? allSummary.visibleCount : allSummary.tierCounts[tier]}
               </span>
             </button>
           ))}
         </div>
 
-        <div className="type-tabular flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums text-xs text-muted">
-          <span>{summary.totalGames.toLocaleString()} games</span>
-          {summary.averageWinRate != null ? (
-            <span className="border-l border-border pl-3">
-              Avg WR {formatPercent(summary.averageWinRate, { decimals: 2 })}
-            </span>
-          ) : null}
+        <Button variant="ghost" size="sm" className="min-h-11 px-2 sm:hidden"
+          onClick={() => setMoreOpen(!moreOpen)} aria-expanded={moreOpen}>
+          {moreOpen ? "Less" : "More"}{includeLowSample || includeOffMeta || isFilteredView ? " •" : ""}
+        </Button>
+        <div className={cn("flex-wrap items-center gap-1 text-xs tabular-nums text-muted sm:flex", moreOpen ? "flex" : "hidden")}>
+          <span className="w-full sm:hidden">
+            {formatGames(summary.totalGames)} picks shown
+            {summary.averageWinRate != null ? ` · Weighted WR ${formatPercent(summary.averageWinRate, { decimals: 2, input: "ratio" })}` : ""}
+          </span>
           {offMetaCount > 0 && offMetaHref ? (
             <Link
               href={offMetaHref}

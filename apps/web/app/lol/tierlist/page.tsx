@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 
 import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
 import { BackendErrorCard } from "@/components/BackendErrorCard";
-import { AnalyticsSampleBanner } from "@/components/AnalyticsSampleBanner";
 import { TierListFilterBar } from "@/components/TierListFilterBar";
 import { TierListTable } from "@/components/TierListTable";
 import { Badge } from "@/components/ui/Badge";
@@ -42,6 +41,7 @@ type TierListSearchParams = {
   queue?: string;
   includeLowSample?: string;
   includeOffMeta?: string;
+  compare?: string;
 };
 
 export async function generateMetadata({
@@ -185,7 +185,19 @@ export default async function TierListPage({
   const sample = (tierlist as { sample?: unknown } | null)?.sample as AnalyticsSampleLike;
   // The per-row "Stable" threshold for the confidence layer: the patch sample's
   // recommended games floor. Undefined when no sample (confidence falls back to its default).
-  const minGames = normalizeAnalyticsSample(sample)?.minimumRecommendedSampleSize;
+  const normalizedSample = normalizeAnalyticsSample(sample);
+  const minGames = normalizedSample?.minimumRecommendedSampleSize;
+  const comparison = typeof resolvedSearchParams.compare === "string" && /^\d{1,5},\d{1,5}$/.test(resolvedSearchParams.compare)
+    ? resolvedSearchParams.compare : undefined;
+  const scope = new URLSearchParams({
+    rankTier: rankTierValue ?? "all",
+    ...(tierlist.patch && tierlist.patch !== "Unknown" ? { patch: tierlist.patch } : {}),
+    ...(queueOption.hasRoles && roleParam && roleParam !== "ALL" ? { role: roleParam } : {}),
+    ...(effectiveRegion !== GLOBAL_ANALYTICS_REGION ? { region: effectiveRegion } : {}),
+    ...(activeQueue !== "solo" ? { queue: activeQueue } : {}),
+    ...(includeLowSample ? { includeLowSample: "true" } : {}),
+    ...(includeOffMeta ? { includeOffMeta: "true" } : {})
+  }).toString();
 
   const tierScopeConfidence = decodeTierScopeConfidence(tierlist.confidence);
   function toggleHref(key: "includeLowSample" | "includeOffMeta") {
@@ -253,14 +265,22 @@ export default async function TierListPage({
         latestHref={selectedPatch ? latestPublishedPatchHref("/lol/tierlist", resolvedSearchParams) : undefined}
       />
 
-      {/* Sample-size readout. No longer sticky — the sticky filter Toolbar above owns the docked
-          region now, and its meta row already surfaces the "updated N ago" freshness. */}
-      {ready ? (
-        <AnalyticsSampleBanner
-          sample={sample}
-          variant="strip"
-          className="rounded-lg border border-border bg-surface/92 px-3 py-2 shadow-soft"
-        />
+      {ready && normalizedSample ? (
+        <details className="mx-1 text-xs leading-relaxed text-muted">
+          <summary className="cursor-pointer py-1 hover:text-fg">
+            {normalizedSample.sampleSize.toLocaleString("en-US")} recorded picks
+            {normalizedSample.status !== "sufficient" || normalizedSample.isProvisional ? (
+              <span className="ml-2 text-warning">{normalizedSample.isProvisional ? "Early patch" : "Low sample"}</span>
+            ) : null}
+            <span className="ml-2 underline underline-offset-2">About the data</span>
+          </summary>
+          <p className="max-w-prose pt-1 text-sm">
+            Each pick counts one player’s game on a champion. The total includes hidden picks.
+            {queueOption.hasRoles && (!roleParam || roleParam === "ALL")
+              ? " The all-lanes view counts only each champion’s most played lane." : ""}
+            {" "}Ranks use the latest observation for each player. The win rate for the rows shown is weighted by games.
+          </p>
+        </details>
       ) : null}
 
       {ready && tierScopeConfidence && tierScopeConfidence !== "RESOLVED" ? (
@@ -285,6 +305,9 @@ export default async function TierListPage({
 
       {ready ? (
         <TierListTable
+          key={`${roleParam}:${rankTierValue}:${tierlist.patch}:${effectiveRegion}:${activeQueue}:${comparison ?? ""}`}
+          shareScope={scope}
+          comparison={comparison}
           entries={entries}
           lowSampleCount={tierlist.lowSampleCount}
           includeLowSample={includeLowSample}

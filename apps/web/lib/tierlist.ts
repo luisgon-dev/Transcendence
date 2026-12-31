@@ -325,14 +325,14 @@ export function summarizeTierListEntries(entries: UITierListEntry[]): TierListSu
   for (const entry of entries) {
     tierCounts[entry.tier] += 1;
     totalGames += entry.games;
-    totalWinRate += entry.winRate;
+    totalWinRate += entry.winRate * entry.games;
     topWinRate = Math.max(topWinRate, entry.winRate);
   }
 
   return {
     visibleCount: entries.length,
     totalGames,
-    averageWinRate: totalWinRate / entries.length,
+    averageWinRate: totalGames > 0 ? totalWinRate / totalGames : null,
     topWinRate,
     tierCounts
   };

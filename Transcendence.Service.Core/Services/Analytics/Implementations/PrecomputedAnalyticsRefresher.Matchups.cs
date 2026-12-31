@@ -312,8 +312,21 @@ public partial class PrecomputedAnalyticsRefresher
         return cursor;
     }
 
+    // The patch lock serializes source writes. A durable cutover keeps old
+    // lane evidence out of both aggregate paths without rewriting millions
+    // of match facts or bypassing the covering index on UpdatedAtUtc.
+    private async Task<DateTime> MatchupLaneFloorAsync(string patch, CancellationToken ct)
+    {
+        var clock = await MatchupCursorAsync(patch, MatchupLaneClock.Scope, ct);
+        if (clock.ScanUpperBoundUtc is { } floor) return floor;
+        clock.ScanUpperBoundUtc = DateTime.UtcNow;
+        await _context.SaveChangesAsync(ct);
+        return clock.ScanUpperBoundUtc.Value;
+    }
+
     private async Task<bool> MaterializeNextSourcePageAsync(string patch, CancellationToken ct)
     {
+        await MatchupLaneFloorAsync(patch, ct);
         var raw = await MatchupCursorAsync(patch, MatchupRawScope, ct);
         if (raw.LastCompletedAtUtc is null)
         {
@@ -447,6 +460,7 @@ public partial class PrecomputedAnalyticsRefresher
             batchSize = Math.Min(batchSize, 25);
         }
 
+        var laneFloor = await MatchupLaneFloorAsync(patch, ct);
         var ids = points.Where(point => point.MatchDate != long.MinValue).Select(point => point.MatchId).ToArray();
         var ledgers = await _context.ChampionMatchupSourceMatches.AsNoTracking().Where(row => ids.Contains(row.MatchId))
             .ToDictionaryAsync(row => row.MatchId, ct);
@@ -457,7 +471,7 @@ public partial class PrecomputedAnalyticsRefresher
         foreach (var chunk in legacy.Chunk(50))
         {
             var metadata = await _context.MatchParticipantTimelineSnapshots.IgnoreQueryFilters().AsNoTracking()
-                .Where(row => chunk.Contains(row.MatchId) && row.MinuteMark == 15).GroupBy(row => row.MatchId)
+                .Where(row => chunk.Contains(row.MatchId)).Where(MatchupLaneClock.ValidFrame).GroupBy(row => row.MatchId)
                 .Select(group => new { MatchId = group.Key, Count = group.Count(), Latest = group.Max(row => row.DerivedAtUtc) })
                 .ToListAsync(ct);
             foreach (var row in metadata) timeline[row.MatchId] = (row.Count, row.Latest);
@@ -471,25 +485,27 @@ public partial class PrecomputedAnalyticsRefresher
             if (point.MatchDate == long.MinValue) continue;
             var state = states.GetValueOrDefault(point.MatchId);
             if (ledgers.TryGetValue(point.MatchId, out var ledger) && ledger.Patch == patch &&
+                (ledger.TimelineSnapshotCount == 0 || ledger.ProcessedAtUtc >= laneFloor) &&
                 ledger.SourceFetchedAtUtc == point.FetchedAt && ledger.SourceTimelineSuccessAtUtc == state &&
                 (state.HasValue || (ledger.TimelineSnapshotCount == timeline.GetValueOrDefault(point.MatchId).Count &&
                     ledger.LatestTimelineDerivedAtUtc == timeline.GetValueOrDefault(point.MatchId).Latest))) continue;
             candidates.Add(point.MatchId);
             if (candidates.Count == batchSize) { consumed = i + 1; break; }
         }
-        if (candidates.Count > 0) await MaterializeMatchupSourceBatchAsync(patch, candidates, ct);
+        if (candidates.Count > 0) await MaterializeMatchupSourceBatchAsync(patch, candidates, laneFloor, ct);
         return consumed;
     }
 
     private async Task MaterializeMatchupSourceBatchAsync(
         string patch,
         IReadOnlyCollection<Guid> matchIds,
+        DateTime laneFloor,
         CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
         var now = DateTime.UtcNow;
         var sourceRows = await MatchupSources(patch).Where(match => matchIds.Contains(match.Id))
-            .Select(match => new { match.Id, match.FetchedAt }).ToDictionaryAsync(match => match.Id, match => match.FetchedAt, ct);
+            .Select(match => new { match.Id, match.FetchedAt, match.Duration }).ToDictionaryAsync(match => match.Id, ct);
         matchIds = sourceRows.Keys.ToArray();
         if (matchIds.Count == 0) return;
         var success = await _context.MatchTimelineFetchStates.IgnoreQueryFilters().AsNoTracking()
@@ -516,18 +532,21 @@ public partial class PrecomputedAnalyticsRefresher
         var timelineRows = await _context.MatchParticipantTimelineSnapshots
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(timeline => matchIds.Contains(timeline.MatchId) && timeline.MinuteMark == 15)
+            .Where(timeline => matchIds.Contains(timeline.MatchId))
+            .Where(MatchupLaneClock.ValidFrame)
             .Select(timeline => new
             {
                 timeline.MatchId,
                 timeline.ParticipantId,
+                timeline.MinuteMark,
+                timeline.FrameTimestampMs,
                 timeline.Gold,
                 timeline.Xp,
                 timeline.DerivedAtUtc
             })
             .ToListAsync(ct);
         var timelineByParticipant = timelineRows.ToDictionary(
-            timeline => (timeline.MatchId, timeline.ParticipantId));
+            timeline => (timeline.MatchId, timeline.ParticipantId, timeline.MinuteMark));
         var facts = new List<ChampionMatchupFact>(participants.Count);
 
         foreach (var matchParticipants in participants.GroupBy(participant => participant.MatchId))
@@ -540,13 +559,23 @@ public partial class PrecomputedAnalyticsRefresher
                 if (opponent == null)
                     continue;
 
-                var hasChampionTimeline = timelineByParticipant.TryGetValue(
-                    (champion.MatchId, champion.ParticipantId),
-                    out var championTimeline);
-                var hasOpponentTimeline = timelineByParticipant.TryGetValue(
-                    (opponent.MatchId, opponent.ParticipantId),
-                    out var opponentTimeline);
-                var hasTimeline = hasChampionTimeline && hasOpponentTimeline;
+                var gold = 0;
+                var xp = 0;
+                DateTime? captured = null;
+                if (sourceRows[champion.MatchId].Duration >= TimelineClock.LaneMs / 1000 &&
+                    champion.ParticipantId != opponent.ParticipantId)
+                {
+                    for (var mark = TimelineClock.LaneMinute; mark <= TimelineClock.LaneMinute + 1; mark++)
+                    {
+                        if (!timelineByParticipant.TryGetValue((champion.MatchId, champion.ParticipantId, mark), out var own) ||
+                            !timelineByParticipant.TryGetValue((opponent.MatchId, opponent.ParticipantId, mark), out var other) ||
+                            own.FrameTimestampMs != other.FrameTimestampMs) continue;
+                        gold = own.Gold - other.Gold;
+                        xp = own.Xp - other.Xp;
+                        captured = own.DerivedAtUtc;
+                        break;
+                    }
+                }
                 // Keep new facts and aggregates clustered in their large primary-key indexes.
                 facts.Add(new ChampionMatchupFact
                 {
@@ -559,10 +588,10 @@ public partial class PrecomputedAnalyticsRefresher
                     Role = champion.Role,
                     OpponentChampionId = opponent.ChampionId,
                     Win = champion.Win,
-                    HasTimeline = hasTimeline,
-                    GoldDiffAt15 = hasTimeline ? championTimeline!.Gold - opponentTimeline!.Gold : 0,
-                    XpDiffAt15 = hasTimeline ? championTimeline!.Xp - opponentTimeline!.Xp : 0,
-                    TimelineDerivedAtUtc = hasTimeline ? championTimeline!.DerivedAtUtc : null,
+                    HasTimeline = captured.HasValue,
+                    GoldDiffAt15 = gold,
+                    XpDiffAt15 = xp,
+                    TimelineDerivedAtUtc = captured,
                     CreatedAtUtc = now,
                     UpdatedAtUtc = now
                 });
@@ -575,8 +604,9 @@ public partial class PrecomputedAnalyticsRefresher
             var previous = (await _context.ChampionMatchupFacts.AsNoTracking().Where(fact => matchIds.Contains(fact.MatchId))
                 .ToListAsync(ct)).ToLookup(fact => fact.MatchId);
             var desired = facts.ToLookup(fact => fact.MatchId);
-            var changed = matchIds.Where(id => !previous[id].Select(MatchupFactEvidence).ToHashSet()
-                .SetEquals(desired[id].Select(MatchupFactEvidence))).ToArray();
+            var changed = matchIds.Where(id =>
+                previous[id].Any(fact => fact.HasTimeline && fact.UpdatedAtUtc < laneFloor) ||
+                !previous[id].Select(MatchupFactEvidence).ToHashSet().SetEquals(desired[id].Select(MatchupFactEvidence))).ToArray();
             await _context.ChampionMatchupFacts
                 .Where(fact => changed.Contains(fact.MatchId))
                 .ExecuteDeleteAsync(ct);
@@ -603,7 +633,7 @@ public partial class PrecomputedAnalyticsRefresher
                 source.LatestTimelineDerivedAtUtc = matchTimeline
                     .Select(timeline => (DateTime?)timeline.DerivedAtUtc)
                     .Max();
-                source.SourceFetchedAtUtc = sourceRows[matchId];
+                source.SourceFetchedAtUtc = sourceRows[matchId].FetchedAt;
                 source.SourceTimelineSuccessAtUtc = success.GetValueOrDefault(matchId);
                 source.ProcessedAtUtc = now;
             }
@@ -738,6 +768,7 @@ public partial class PrecomputedAnalyticsRefresher
     private async Task<bool> AggregateMatchupChampionPageAsync(ChampionMatchupSnapshot snapshot, int championId, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
+        var laneFloor = await MatchupLaneFloorAsync(snapshot.Patch, ct);
         var pageSize = Math.Clamp(_precomputedOptions.MatchupChampionFactPageSize, 1, 5000);
         var query = _context.ChampionMatchupFacts.AsNoTracking().Where(row => row.Patch == snapshot.Patch &&
             row.ChampionId == championId && row.UpdatedAtUtc <= snapshot.SourceCutoffUtc);
@@ -749,7 +780,8 @@ public partial class PrecomputedAnalyticsRefresher
             .Select(row => new
             {
                 row.UpdatedAtUtc, row.Id, row.SummonerId, row.Role, row.OpponentChampionId, row.Win,
-                row.HasTimeline, row.GoldDiffAt15, row.XpDiffAt15, row.TimelineDerivedAtUtc
+                HasTimeline = row.HasTimeline && row.UpdatedAtUtc >= laneFloor, row.GoldDiffAt15, row.XpDiffAt15,
+                TimelineDerivedAtUtc = row.HasTimeline && row.UpdatedAtUtc >= laneFloor ? row.TimelineDerivedAtUtc : null
             }).ToListAsync(ct);
         var summonerIds = facts.Select(row => row.SummonerId).Distinct().ToArray();
         var ranks = await _context.ChampionMatchupRankSnapshots.AsNoTracking()
@@ -831,6 +863,7 @@ public partial class PrecomputedAnalyticsRefresher
         var stopwatch = Stopwatch.StartNew();
         try
         {
+            var laneFloor = await MatchupLaneFloorAsync(snapshot.Patch, ct);
             var grouped = await (
                 from fact in _context.ChampionMatchupFacts.AsNoTracking()
                 where fact.Patch == snapshot.Patch &&
@@ -855,13 +888,13 @@ public partial class PrecomputedAnalyticsRefresher
                     groupRows.Key.OpponentChampionId,
                     Games = groupRows.Count(),
                     Wins = groupRows.Sum(row => row.Win ? 1 : 0),
-                    TimelineGames = groupRows.Sum(row => row.HasTimeline ? 1 : 0),
+                    TimelineGames = groupRows.Sum(row => row.HasTimeline && row.UpdatedAtUtc >= laneFloor ? 1 : 0),
                     SumGoldDiffAt15 = groupRows.Sum(row =>
-                        row.HasTimeline ? (long)row.GoldDiffAt15 : 0L),
+                        row.HasTimeline && row.UpdatedAtUtc >= laneFloor ? (long)row.GoldDiffAt15 : 0L),
                     SumXpDiffAt15 = groupRows.Sum(row =>
-                        row.HasTimeline ? (long)row.XpDiffAt15 : 0L),
+                        row.HasTimeline && row.UpdatedAtUtc >= laneFloor ? (long)row.XpDiffAt15 : 0L),
                     LatestTimelineAtUtc = groupRows
-                        .Where(row => row.TimelineDerivedAtUtc != null)
+                        .Where(row => row.HasTimeline && row.UpdatedAtUtc >= laneFloor)
                         .Max(row => row.TimelineDerivedAtUtc)
                 })
                 .ToListAsync(ct);

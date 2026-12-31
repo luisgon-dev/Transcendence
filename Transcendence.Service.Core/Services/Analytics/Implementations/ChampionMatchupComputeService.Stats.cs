@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.RiotApi;
 
@@ -55,7 +56,13 @@ public partial class ChampionMatchupComputeService
                 snapshot.Patch == scope.Patch &&
                 snapshot.IsActive &&
                 snapshot.Status == Data.Models.LoL.Analytics.ChampionMatchupSnapshotStatus.Ready)
-            .Select(snapshot => new { snapshot.Id, snapshot.SourceCutoffUtc })
+            .Select(snapshot => new
+            {
+                snapshot.Id, snapshot.SourceCutoffUtc,
+                Aligned = _context.Set<ChampionMatchupSourceScanCursor>().Any(clock =>
+                    clock.Patch == snapshot.Patch && clock.Scope == MatchupLaneClock.Scope &&
+                    clock.ScanUpperBoundUtc <= snapshot.SourceCutoffUtc)
+            })
             .FirstOrDefaultAsync(ct);
         if (snapshot is null && allowLegacyEmpty && !await _context.ChampionMatchupStats
                 .AsNoTracking().AnyAsync(stat => stat.Patch == scope.Patch && stat.SnapshotId == null, ct))
@@ -100,16 +107,19 @@ public partial class ChampionMatchupComputeService
         if (rolled.Count == 0 && !allowLegacyEmpty)
             return null;
 
+        // A legacy publication still supplies wins and games. Its minute labels
+        // alone cannot prove which frame was recorded, so withhold lane metrics.
+        var aligned = snapshot?.Aligned == true;
         var aggregates = rolled
             .Select(m => new MatchupAggregate(
                 m.OpponentChampionId,
                 m.Games,
                 m.Wins,
                 m.Games - m.Wins,
-                m.TimelineGames,
-                m.TimelineGames > 0 ? (double?)((double)m.SumGoldDiff / m.TimelineGames) : null,
-                m.TimelineGames > 0 ? (double?)((double)m.SumXpDiff / m.TimelineGames) : null,
-                m.LatestTimelineAtUtc))
+                aligned ? m.TimelineGames : 0,
+                aligned && m.TimelineGames > 0 ? (double?)((double)m.SumGoldDiff / m.TimelineGames) : null,
+                aligned && m.TimelineGames > 0 ? (double?)((double)m.SumXpDiff / m.TimelineGames) : null,
+                aligned ? m.LatestTimelineAtUtc : null))
             .ToList();
 
         return new(ChampionSectionState.Ready, snapshot?.SourceCutoffUtc,

@@ -379,9 +379,13 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             });
             db.MatchParticipantTimelineSnapshots.AddRange(
                 new MatchParticipantTimelineSnapshot { Match = corrected, MatchId = corrected.Id, ParticipantId = 1,
-                    MinuteMark = 15, Gold = 5500, Xp = 6300, DerivedAtUtc = capturedAt, FrameTimestampMs = 900_000 },
+                    MinuteMark = 15, Gold = 4100, Xp = 5100, DerivedAtUtc = capturedAt, FrameTimestampMs = 840_248 },
                 new MatchParticipantTimelineSnapshot { Match = corrected, MatchId = corrected.Id, ParticipantId = 6,
-                    MinuteMark = 15, Gold = 4500, Xp = 6000, DerivedAtUtc = capturedAt, FrameTimestampMs = 900_000 });
+                    MinuteMark = 15, Gold = 4300, Xp = 5600, DerivedAtUtc = capturedAt, FrameTimestampMs = 840_248 },
+                new MatchParticipantTimelineSnapshot { Match = corrected, MatchId = corrected.Id, ParticipantId = 1,
+                    MinuteMark = 16, Gold = 5500, Xp = 6300, DerivedAtUtc = capturedAt, FrameTimestampMs = 900_252 },
+                new MatchParticipantTimelineSnapshot { Match = corrected, MatchId = corrected.Id, ParticipantId = 6,
+                    MinuteMark = 16, Gold = 4500, Xp = 6000, DerivedAtUtc = capturedAt, FrameTimestampMs = 900_252 });
             AddMatch(db, patch, 7, DateTime.UtcNow);
             await db.SaveChangesAsync();
         }
@@ -425,6 +429,13 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             var ledger = await db.ChampionMatchupSourceMatches.SingleAsync(row => row.MatchId == correctedMatchId);
             ledger.SourceTimelineSuccessAtUtc.Should().NotBeNull();
             ledger.TimelineSnapshotCount.Should().Be(2);
+            var service = new ChampionMatchupComputeService(db);
+            var live = await service.ComputeMatchupsAsync(100, "TOP", null, null, patch, default);
+            var published = await service.ComputeMatchupsFromStatsAsync(100, "TOP", null, null, patch, default);
+            live.Should().BeEquivalentTo(published);
+            live.TimelineSampleSize.Should().Be(1);
+            live.AllMatchups.Single().AvgGoldDiffAt15.Should().Be(1000);
+            live.AllMatchups.Single().AvgXpDiffAt15.Should().Be(300);
             (await db.ChampionMatchupRankSnapshots.CountAsync(row => row.SnapshotId == second.Id)).Should().Be(14);
             (await db.ChampionMatchupSnapshots.CountAsync(row => row.Patch == patch && row.IsActive)).Should().Be(1);
         }

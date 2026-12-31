@@ -58,7 +58,6 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
     {
         var normalizedQueue = AnalyticsQueueCatalog.Normalize(queueFamily);
         var rankTierScope = AnalyticsScopeMath.ParseRankTierScope(rankTier);
-        const int minuteMark = 15;
         var normalizedRegion = AnalyticsRegionCatalog.NormalizeOrDefault(region);
         var regionFilter = AnalyticsRegionCatalog.NormalizeToFilter(region);
 
@@ -98,6 +97,7 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
             .Select(x => new
             {
                 x.Champion.MatchId,
+                x.Champion.Match.Duration,
                 x.Champion.Win,
                 OpponentChampionId = x.Opponent.ChampionId,
                 ChampionParticipantId = x.Champion.ParticipantId,
@@ -107,44 +107,50 @@ public partial class ChampionMatchupComputeService : IChampionMatchupComputeServ
         if (maxPairs is { } limit)
             lanePairsQuery = lanePairsQuery.Take(limit + 1);
 
-        var timelineSnapshotQuery = _context.MatchParticipantTimelineSnapshots
-            .AsNoTracking()
-            .Where(s => s.MinuteMark == minuteMark);
-
-        var matchupData = await (
-                from pair in lanePairsQuery
-                join championTimeline in timelineSnapshotQuery
-                    on new { pair.MatchId, ParticipantId = pair.ChampionParticipantId }
-                    equals new { championTimeline.MatchId, championTimeline.ParticipantId }
-                    into championTimelineRows
-                from championTimeline in championTimelineRows.DefaultIfEmpty()
-                join opponentTimeline in timelineSnapshotQuery
-                    on new { pair.MatchId, ParticipantId = pair.OpponentParticipantId }
-                    equals new { opponentTimeline.MatchId, opponentTimeline.ParticipantId }
-                    into opponentTimelineRows
-                from opponentTimeline in opponentTimelineRows.DefaultIfEmpty()
-                group new { pair, championTimeline, opponentTimeline } by pair.OpponentChampionId
-                into g
-                select new
-                {
-                    OpponentChampionId = g.Key,
-                    Games = g.Count(),
-                    Wins = g.Sum(x => x.pair.Win ? 1 : 0),
-                    Losses = g.Sum(x => x.pair.Win ? 0 : 1),
-                    TimelineGames = g.Count(x => x.championTimeline != null && x.opponentTimeline != null),
-                    AvgGoldDiffAt15 = g
-                        .Where(x => x.championTimeline != null && x.opponentTimeline != null)
-                        .Select(x => (double?)(x.championTimeline!.Gold - x.opponentTimeline!.Gold))
-                        .Average(),
-                    AvgXpDiffAt15 = g
-                        .Where(x => x.championTimeline != null && x.opponentTimeline != null)
-                        .Select(x => (double?)(x.championTimeline!.Xp - x.opponentTimeline!.Xp))
-                        .Average(),
-                    LatestTimelineAtUtc = g
-                        .Where(x => x.championTimeline != null && x.opponentTimeline != null)
-                        .Select(x => (DateTime?)x.championTimeline!.DerivedAtUtc)
-                        .Max()
-                })
+        // A previous collector kept 15:00.xxx under minute 16. Prefer the nominal
+        // pair when both are present. Each join uses the unique match/player/mark key.
+        var frames = _context.MatchParticipantTimelineSnapshots.IgnoreQueryFilters().AsNoTracking()
+            .Where(MatchupLaneClock.ValidFrame);
+        var nominal = frames.Where(frame => frame.MinuteMark == TimelineClock.LaneMinute);
+        var shifted = frames.Where(frame => frame.MinuteMark == TimelineClock.LaneMinute + 1);
+        var evidence =
+            from pair in lanePairsQuery
+            join own in nominal on new { pair.MatchId, ParticipantId = pair.ChampionParticipantId }
+                equals new { own.MatchId, own.ParticipantId } into ownRows
+            from own in ownRows.DefaultIfEmpty()
+            join other in nominal on new { pair.MatchId, ParticipantId = pair.OpponentParticipantId }
+                equals new { other.MatchId, other.ParticipantId } into otherRows
+            from other in otherRows.DefaultIfEmpty()
+            join lateOwn in shifted on new { pair.MatchId, ParticipantId = pair.ChampionParticipantId }
+                equals new { lateOwn.MatchId, lateOwn.ParticipantId } into lateOwnRows
+            from lateOwn in lateOwnRows.DefaultIfEmpty()
+            join lateOther in shifted on new { pair.MatchId, ParticipantId = pair.OpponentParticipantId }
+                equals new { lateOther.MatchId, lateOther.ParticipantId } into lateOtherRows
+            from lateOther in lateOtherRows.DefaultIfEmpty()
+            let eligible = pair.Duration >= TimelineClock.LaneMs / 1000 &&
+                pair.ChampionParticipantId != pair.OpponentParticipantId
+            let primary = eligible && own != null && other != null && own.FrameTimestampMs == other.FrameTimestampMs
+            let alternate = eligible && lateOwn != null && lateOther != null && lateOwn.FrameTimestampMs == lateOther.FrameTimestampMs
+            select new
+            {
+                pair.OpponentChampionId,
+                pair.Win,
+                Gold = primary ? own!.Gold - other!.Gold : alternate ? lateOwn!.Gold - lateOther!.Gold : (int?)null,
+                Xp = primary ? own!.Xp - other!.Xp : alternate ? lateOwn!.Xp - lateOther!.Xp : (int?)null,
+                DerivedAtUtc = primary ? own!.DerivedAtUtc : alternate ? lateOwn!.DerivedAtUtc : (DateTime?)null
+            };
+        var matchupData = await evidence.GroupBy(row => row.OpponentChampionId)
+            .Select(group => new
+            {
+                OpponentChampionId = group.Key,
+                Games = group.Count(),
+                Wins = group.Sum(row => row.Win ? 1 : 0),
+                Losses = group.Sum(row => row.Win ? 0 : 1),
+                TimelineGames = group.Count(row => row.DerivedAtUtc.HasValue),
+                AvgGoldDiffAt15 = group.Average(row => (double?)row.Gold),
+                AvgXpDiffAt15 = group.Average(row => (double?)row.Xp),
+                LatestTimelineAtUtc = group.Max(row => row.DerivedAtUtc)
+            })
             .ToListAsync(ct);
 
         if (maxPairs is { } inputLimit &&

@@ -10,6 +10,7 @@ export type DataAgeMetadata = {
 };
 
 export type RankInfo = {
+  observedAtUtc?: string | null;
   tier: string;
   division: string;
   leaguePoints: number;
@@ -92,6 +93,7 @@ export type SummonerProfileResponse = {
   profileIconId: number;
   soloRank?: RankInfo | null;
   flexRank?: RankInfo | null;
+  rankedFivesRank?: RankInfo | null;
   overviewStats?: ProfileOverviewStats | null;
   topChampions?: ProfileChampionStat[] | null;
   activeSeason?: ProfileSeasonMetadata | null;
@@ -343,7 +345,7 @@ export function normalizeInitialQueue(value?: string) {
   const label = formatQueueLabel(value);
   const family = ({
     "Ranked Solo/Duo": "RANKED_SOLO_DUO", "Ranked Flex": "RANKED_FLEX", "Normal (SR)": "NORMAL_SR",
-    ARAM: "ARAM", Clash: "CLASH", Arena: "ARENA", "Rotating Mode": "ROTATING",
+    "Ranked 5s": "RANKED_5S", ARAM: "ARAM", Clash: "CLASH", Arena: "ARENA", "Rotating Mode": "ROTATING",
     Custom: "CUSTOM", "Co-op vs AI": "BOT", Other: "OTHER"
   } as Record<string, string>)[label];
   return family ? `family:${family}` : "ALL";

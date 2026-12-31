@@ -75,6 +75,12 @@ describe("rankEmblemUrl", () => {
 });
 
 describe("rankToLadderPoints", () => {
+  it("uses the same LP baseline for every apex tier and skips incomplete divisions", () => {
+    expect(rankToLadderPoints("GRANDMASTER", "I", 820)).toBe(rankToLadderPoints("MASTER", null, 820));
+    expect(rankToLadderPoints("CHALLENGER", "I", 821)! - rankToLadderPoints("GRANDMASTER", "I", 820)!).toBe(1);
+    expect(rankToLadderPoints("MASTER", null, 0)! - rankToLadderPoints("DIAMOND", "I", 99)!).toBe(1);
+    expect(rankToLadderPoints("GOLD", null, 40)).toBeNull();
+  });
   it("stays monotonic across division and tier promotions", () => {
     expect(rankToLadderPoints("GOLD", "I", 90)).toBeLessThan(rankToLadderPoints("PLATINUM", "IV", 0)!);
     expect(rankToLadderPoints("PLATINUM", "IV", 80)).toBeLessThan(rankToLadderPoints("PLATINUM", "III", 0)!);

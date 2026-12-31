@@ -104,12 +104,14 @@ public class RankRepositoryTests
             SummonerLevel = 100,
             UpdatedAt = DateTime.UtcNow
         };
+        var savedAt = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc);
         var current = new Rank
         {
             Id = Guid.NewGuid(),
             QueueType = "RANKED_SOLO_5x5",
             Tier = "SILVER",
             RankNumber = "IV",
+            UpdatedAt = savedAt,
             LeaguePoints = 0,
             Wins = 5,
             Losses = 5,
@@ -129,6 +131,7 @@ public class RankRepositoryTests
             await Task.Delay(5);
         }
 
+        (await db.HistoricalRanks.MinAsync(hr => hr.DateRecorded)).Should().Be(savedAt);
         // The repeated state is only identical to an older snapshot, not the latest, so it is history.
         (await db.HistoricalRanks.OrderBy(hr => hr.DateRecorded).Select(hr => hr.Tier).ToListAsync())
             .Should().Equal("SILVER", "GOLD", "SILVER");

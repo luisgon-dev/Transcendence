@@ -171,6 +171,7 @@ export function SummonerProfileClient({
     const entries: Array<{ label: string; rank: RankInfo }> = [];
     if (lookup.profile?.soloRank) entries.push({ label: "Solo/Duo", rank: lookup.profile.soloRank });
     if (lookup.profile?.flexRank) entries.push({ label: "Flex", rank: lookup.profile.flexRank });
+    if (lookup.profile?.rankedFivesRank) entries.push({ label: "Ranked 5s", rank: lookup.profile.rankedFivesRank });
     return entries;
   }, [lookup.profile]);
   const unrankedQueues = useMemo(() => {

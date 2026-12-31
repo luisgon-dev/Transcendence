@@ -15568,6 +15568,11 @@
         ],
         "type": "object",
         "properties": {
+          "observedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
           "tier": {
             "type": "string"
           },
@@ -16421,6 +16426,14 @@
             "nullable": true
           },
           "flexRank": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RankInfo"
+              }
+            ],
+            "nullable": true
+          },
+          "rankedFivesRank": {
             "allOf": [
               {
                 "$ref": "#/components/schemas/RankInfo"

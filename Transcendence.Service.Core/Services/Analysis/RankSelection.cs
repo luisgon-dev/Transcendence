@@ -4,16 +4,12 @@ namespace Transcendence.Service.Core.Services.Analysis;
 
 internal static class RankSelection
 {
-    // Older imports use multiple queue spellings for the same ladder.
-    public static Rank? LatestSoloRank(this IEnumerable<Rank> ranks) =>
-        ranks.Where(r => string.Equals(r.QueueType, "RANKED_SOLO_5x5", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(r.QueueType, "RANKED_SOLO_5V5", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(r => r.UpdatedAt)
-            .ThenByDescending(r => r.Id)
-            .FirstOrDefault();
+    public static Rank? LatestSoloRank(this IEnumerable<Rank> ranks) => Latest(ranks, RankedQueues.Solo);
+    public static Rank? LatestFlexRank(this IEnumerable<Rank> ranks) => Latest(ranks, RankedQueues.Flex);
+    public static Rank? LatestFivesRank(this IEnumerable<Rank> ranks) => Latest(ranks, RankedQueues.Fives);
 
-    public static Rank? LatestFlexRank(this IEnumerable<Rank> ranks) =>
-        ranks.Where(r => r.QueueType?.StartsWith("RANKED_FLEX", StringComparison.OrdinalIgnoreCase) == true)
+    private static Rank? Latest(IEnumerable<Rank> ranks, IReadOnlyList<string> types) =>
+        ranks.Where(r => types.Contains(r.QueueType, StringComparer.OrdinalIgnoreCase))
             .OrderByDescending(r => r.UpdatedAt)
             .ThenByDescending(r => r.Id)
             .FirstOrDefault();

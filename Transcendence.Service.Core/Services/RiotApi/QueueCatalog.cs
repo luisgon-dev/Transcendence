@@ -8,6 +8,7 @@ public static class QueueCatalog
     public const string QueueFamilyAll = "ALL";
     public const string QueueFamilyRankedSoloDuo = "RANKED_SOLO_DUO";
     public const string QueueFamilyRankedFlex = "RANKED_FLEX";
+    public const string QueueFamilyRankedFives = "RANKED_5S";
     public const string QueueFamilyNormalSummonersRift = "NORMAL_SR";
     public const string QueueFamilyAram = "ARAM";
     public const string QueueFamilyClash = "CLASH";
@@ -20,20 +21,22 @@ public static class QueueCatalog
     // Riot queue IDs are authoritative. Swarm and ARAM Mayhem play under different rules
     // from Arena and standard ARAM. Keep those modes out of both statistical populations.
     // https://static.developer.riotgames.com/docs/lol/queues.json
+    // Ranked 5s and newer client modes are also in CommunityDragon's v1/queues.json.
     private static readonly Dictionary<string, int[]> Families = new()
     {
         [QueueFamilyRankedSoloDuo] = [RankedSoloDuoQueueId],
         [QueueFamilyRankedFlex] = [RankedFlexQueueId],
         [QueueFamilyNormalSummonersRift] = [400, 430, 480, 490],
         [QueueFamilyAram] = [450],
-        [QueueFamilyClash] = [700, 720],
+        [QueueFamilyClash] = [700, 720, 740],
+        [QueueFamilyRankedFives] = [710],
         [QueueFamilyArena] = [1700, 1710],
         [QueueFamilyRotating] =
         [
             76, 78, 83, 98, 100, 310, 313, 315, 317, 318, 325, 600, 610, 900, 920, 940, 1020, 1300,
-            1400, 1810, 1820, 1830, 1840, 1900, 2300, 2400
+            1400, 1810, 1820, 1830, 1840, 1900, 2300, 2400, 2410
         ],
-        [QueueFamilyBot] = [820, 830, 840, 850],
+        [QueueFamilyBot] = [800, 801, 810, 820, 830, 831, 832, 840, 841, 842, 850, 851, 852, 860, 870, 880, 890, 893],
         [QueueFamilyCustom] = [0]
     };
 
@@ -88,11 +91,20 @@ public static class QueueCatalog
             490 => "Quickplay",
             450 => "ARAM",
             700 => "Clash",
+            710 => "Ranked 5s",
             720 => "ARAM Clash",
+            740 => "ARURF Clash",
+            801 => "Co-op vs AI",
+            810 or 830 or 831 or 832 or 870 => "Intro bots",
+            820 or 840 or 841 or 842 or 880 or 893 => "Beginner bots",
+            800 or 850 or 851 or 852 or 890 => "Intermediate bots",
+            860 => "ARAM bots",
+            900 => "ARURF",
             1700 or 1710 => "Arena",
             1810 or 1820 or 1830 or 1840 => "Swarm",
             2300 => "Brawl",
             2400 => "ARAM Mayhem",
+            2410 => "ARAM Mayhem Tournament",
             _ => queueId.ToString()
         };
     }

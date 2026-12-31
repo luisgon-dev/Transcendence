@@ -108,7 +108,7 @@ public sealed class SummonerProfileService(
         var cacheStarted = Stopwatch.GetTimestamp();
         var built = false;
         var profile = await cache.GetOrCreateAsync(
-            $"summoner-profile:v3:{summoner.Id}:{summoner.UpdatedAt.Ticks}:{includePlayedWith}",
+            $"summoner-profile:v4:{summoner.Id}:{summoner.UpdatedAt.Ticks}:{includePlayedWith}",
             async cancel =>
             {
                 built = true;
@@ -140,6 +140,12 @@ public sealed class SummonerProfileService(
 
         var soloRank = summoner.Ranks.LatestSoloRank();
         var flexRank = summoner.Ranks.LatestFlexRank();
+        var fivesRank = summoner.Ranks.LatestFivesRank();
+        static RankInfo? MapRank(Rank? rank) => rank == null ? null : new RankInfo
+        {
+            Tier = rank.Tier, Division = rank.RankNumber, LeaguePoints = rank.LeaguePoints,
+            Wins = rank.Wins, Losses = rank.Losses, ObservedAtUtc = rank.UpdatedAt
+        };
 
         // These calls share a scoped DbContext and must remain sequential.
         var activeSeasonStats = await MeasureStageAsync("season", () => statsService.GetActiveSeasonProfileStatsAsync(summoner.Id, 5, 20, ct));
@@ -162,22 +168,9 @@ public sealed class SummonerProfileService(
             TagLine = summoner.TagLine ?? string.Empty,
             SummonerLevel = (int)summoner.SummonerLevel,
             ProfileIconId = summoner.ProfileIconId,
-            SoloRank = soloRank is null ? null : new RankInfo
-            {
-                Tier = soloRank.Tier,
-                Division = soloRank.RankNumber,
-                LeaguePoints = soloRank.LeaguePoints,
-                Wins = soloRank.Wins,
-                Losses = soloRank.Losses
-            },
-            FlexRank = flexRank is null ? null : new RankInfo
-            {
-                Tier = flexRank.Tier,
-                Division = flexRank.RankNumber,
-                LeaguePoints = flexRank.LeaguePoints,
-                Wins = flexRank.Wins,
-                Losses = flexRank.Losses
-            },
+            SoloRank = MapRank(soloRank),
+            FlexRank = MapRank(flexRank),
+            RankedFivesRank = MapRank(fivesRank),
             OverviewStats = overview.TotalMatches > 0 ? new ProfileOverviewStats
             {
                 TotalMatches = overview.TotalMatches,
@@ -239,7 +232,7 @@ public sealed class SummonerProfileService(
             ProfileAge = new DataAgeMetadata { FetchedAt = summoner.UpdatedAt },
             RankAge = new DataAgeMetadata
             {
-                FetchedAt = soloRank?.UpdatedAt ?? flexRank?.UpdatedAt ?? DateTime.UtcNow
+                FetchedAt = soloRank?.UpdatedAt ?? flexRank?.UpdatedAt ?? fivesRank?.UpdatedAt ?? summoner.UpdatedAt
             },
             StatsAge = mostRecentMatchDate.HasValue
                 ? new DataAgeMetadata

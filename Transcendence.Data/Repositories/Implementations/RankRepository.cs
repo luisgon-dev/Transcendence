@@ -82,7 +82,10 @@ public class RankRepository(TranscendenceContext context) : IRankRepository
                             Wins = existing.Wins,
                             Losses = existing.Losses,
                             Summoner = existing.Summoner,
-                            DateRecorded = DateTime.UtcNow
+                            // Preserve when this state was saved. Its replacement may arrive weeks later.
+                            DateRecorded = existing.UpdatedAt > DateTime.UnixEpoch && existing.UpdatedAt <= DateTime.UtcNow
+                                ? existing.UpdatedAt
+                                : DateTime.UtcNow
                         }, cancellationToken);
 
                     // Update current values

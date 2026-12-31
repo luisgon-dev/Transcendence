@@ -131,8 +131,8 @@ const DIVISION_RANK: Record<string, number> = {
 /**
  * Collapse a tier + division + LP into a single monotonic "ladder points" value
  * so rank progression can be plotted on a Sparkline (higher = better). Apex
- * tiers (Master+) have no divisions, so LP stacks directly on the tier band.
- * Returns null for an unknown/unranked tier.
+ * ranks (Master+) share one LP scale. A daily cutoff can change the emblem
+ * without any LP change. Do not invent a division for an incomplete check.
  */
 export function rankToLadderPoints(
   tier: string | null | undefined,
@@ -143,9 +143,11 @@ export function rankToLadderPoints(
   const tierIndex = TIER_LADDER_ORDER.indexOf(tier.toUpperCase());
   if (tierIndex < 0) return null;
 
-  const isApex = tierIndex >= TIER_LADDER_ORDER.indexOf("MASTER");
-  const divisionPoints = isApex ? 0 : (DIVISION_RANK[(division ?? "").toUpperCase()] ?? 0) * 100;
-  return tierIndex * 400 + divisionPoints + leaguePoints;
+  if (!Number.isFinite(leaguePoints)) return null;
+  const master = TIER_LADDER_ORDER.indexOf("MASTER");
+  if (tierIndex >= master) return master * 400 + leaguePoints;
+  const divisionRank = DIVISION_RANK[(division ?? "").toUpperCase()];
+  return divisionRank == null ? null : tierIndex * 400 + divisionRank * 100 + leaguePoints;
 }
 
 export function rankEmblemUrl(tier: string | null | undefined): string | null {

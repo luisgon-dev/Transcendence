@@ -177,7 +177,14 @@ public class SummonerStatsServiceTests
 
     [Theory]
     [InlineData(480, "NORMAL_SR", "Swiftplay")]
+    [InlineData(710, "RANKED_5S", "Ranked 5s")]
     [InlineData(720, "CLASH", "ARAM Clash")]
+    [InlineData(740, "CLASH", "ARURF Clash")]
+    [InlineData(860, "BOT", "ARAM bots")]
+    [InlineData(870, "BOT", "Intro bots")]
+    [InlineData(880, "BOT", "Beginner bots")]
+    [InlineData(890, "BOT", "Intermediate bots")]
+    [InlineData(2410, "ROTATING", "ARAM Mayhem Tournament")]
     [InlineData(1700, "ARENA", "Arena")]
     [InlineData(1710, "ARENA", "Arena")]
     [InlineData(1810, "ROTATING", "Swarm")]
@@ -201,12 +208,13 @@ public class SummonerStatsServiceTests
         {
             (1710, "1710", "ARENA"), (0, "1700", "CUSTOM"), (1810, "1810", "ARENA"),
             (0, "1840", "ARENA"), (2400, "2400", "OTHER"), (480, "480", "OTHER"),
+            (710, "710", "OTHER"), (890, "890", "OTHER"), (0, "870", "OTHER"),
             (0, "CHERRY", "ARENA"), (0, "0", "CUSTOM"), (55555, "55555", "OTHER")
         })
             harness.AddParticipant(summoner, id, family, type, 100000 + id, 1200, 6, 0, 4);
         await harness.Db.SaveChangesAsync();
 
-        foreach (var (family, count) in new[] { ("ARENA", 3), ("ROTATING", 3), ("NORMAL_SR", 1), ("OTHER", 1), ("CUSTOM", 1) })
+        foreach (var (family, count) in new[] { ("ARENA", 3), ("ROTATING", 3), ("NORMAL_SR", 1), ("OTHER", 1), ("CUSTOM", 1), ("RANKED_5S", 1), ("BOT", 2) })
         {
             var page = await harness.MatchHistory.GetRecentMatchesAsync(
                 summoner.Id, 1, 20, family, null, null, true, CancellationToken.None);

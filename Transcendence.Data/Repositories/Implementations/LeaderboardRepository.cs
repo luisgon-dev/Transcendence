@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Repositories.Interfaces;
 
@@ -18,12 +19,7 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
     {
         var safeLimit = Math.Clamp(limit, 1, 100);
         var ranks = db.Ranks.AsNoTracking();
-        var queueRanks = rankedFlex
-            ? ranks.Where(rank => rank.QueueType.StartsWith("RANKED_FLEX"))
-            : ranks.Where(rank =>
-                rank.QueueType == "RANKED_SOLO_5x5" ||
-                rank.QueueType == "RANKED_SOLO_5X5" ||
-                rank.QueueType == "RANKED_SOLO_5V5");
+        var queueRanks = ranks.InRankedLadder(rankedFlex);
 
         // A former high rank under a legacy queue spelling must not displace a newer observation.
         var ordered = queueRanks
@@ -134,12 +130,7 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
         var rankQuery = db.Ranks
             .AsNoTracking()
             .Where(rank => summonerIds.Contains(rank.SummonerId));
-        rankQuery = queueId == 440
-            ? rankQuery.Where(rank => rank.QueueType.StartsWith("RANKED_FLEX"))
-            : rankQuery.Where(rank =>
-                rank.QueueType == "RANKED_SOLO_5x5" ||
-                rank.QueueType == "RANKED_SOLO_5X5" ||
-                rank.QueueType == "RANKED_SOLO_5V5");
+        rankQuery = rankQuery.InRankedLadder(queueId == 440);
         var rankRows = await rankQuery.ToListAsync(ct);
         var ranks = rankRows
             .GroupBy(rank => rank.SummonerId)

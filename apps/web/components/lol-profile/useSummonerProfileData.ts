@@ -26,7 +26,7 @@ import { fetchAndConsumeWithTimeout } from "@/lib/fetchWithTimeout";
 import { LANE_ROLES } from "@/lib/roles";
 import { normalizeSearchText } from "@/lib/searchNormalization";
 import { acceptedOperation, operationFailure, operationRequestSignal, pollOperation } from "@/lib/operations";
-import { formatQueueLabel } from "@/lib/queues";
+import { historyQueueOptions } from "@/lib/queues";
 import {
   buildLolPublicSummonerByIdPath,
   buildLolPublicSummonerByRiotIdPath,
@@ -236,7 +236,7 @@ export function useRankHistory(
   initialRankHistory: RankHistoryEntry[] | null,
   refreshRevision = 0
 ) {
-  const [rankHistory, setRankHistory] = useState<RankHistoryEntry[] | null>(initialRankHistory);
+  const [history, setHistory] = useState({ summonerId, entries: initialRankHistory });
   const serverSummonerId = useRef(initialRankHistory && summonerId ? summonerId : null);
 
   useEffect(() => {
@@ -247,9 +247,9 @@ export function useRankHistory(
         const res = await fetch(buildLolPublicSummonerRankHistoryPath(summonerId), { cache: "no-store" });
         if (!res.ok || cancelled) return;
         const json = (await res.json().catch(() => null)) as RankHistoryEntry[] | null;
-        if (!cancelled && Array.isArray(json)) setRankHistory(json);
+        if (!cancelled && Array.isArray(json)) setHistory({ summonerId, entries: json });
       } catch {
-        // Rank progression is optional decoration.
+        // Keep any saved history for this player if the refresh fails.
       }
     })();
     return () => {
@@ -257,7 +257,7 @@ export function useRankHistory(
     };
   }, [summonerId, refreshRevision]);
 
-  return rankHistory;
+  return history.summonerId === summonerId ? history.entries : null;
 }
 
 export function useMatchHistory({
@@ -321,18 +321,10 @@ export function useMatchHistory({
   const [detailFailed, setDetailFailed] = useState<Record<string, boolean>>({});
   const detailRequests = useRef(new Map<string, AbortController>());
 
-  const queueOptions = useMemo<QueueOption[]>(() => {
-    const options = new Map<string, QueueOption>();
-    options.set("ALL", { value: "ALL", label: "All queues" });
-    for (const facet of loaded.history?.facets?.queues ?? []) {
-      const value = `family:${facet.queueFamily}`;
-      if (!options.has(value)) options.set(value, { value, label: formatQueueLabel(facet.queueFamily) });
-    }
-    if (!options.has(queue)) {
-      options.set(queue, { value: queue, label: formatQueueLabel(queue.split(":")[1]) });
-    }
-    return [...options.values()];
-  }, [loaded.history?.facets?.queues, queue]);
+  const queueOptions = useMemo<QueueOption[]>(
+    () => historyQueueOptions(loaded.history?.facets?.queues ?? [], queue),
+    [loaded.history?.facets?.queues, queue]
+  );
 
   const championOptions = useMemo(() => {
     const champions = championStatic?.champions ?? {};

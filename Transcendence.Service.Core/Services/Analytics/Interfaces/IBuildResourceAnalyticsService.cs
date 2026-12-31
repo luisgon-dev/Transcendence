@@ -1,4 +1,3 @@
-using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Models;
 
 namespace Transcendence.Service.Core.Services.Analytics.Interfaces;
@@ -28,14 +27,11 @@ public interface IBuildResourceAnalyticsService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Caches the all-region item/rune index and detail payloads for one generation version from the
-    /// stat rows the refresher holds in memory. Called by the refresher after each committed run.
+    /// Warm the published all-region index and detail pages from the committed counts.
     /// </summary>
     Task WarmGenerationAsync(
         Guid snapshotId,
         string patch,
         int processedMatchCount,
-        IReadOnlyCollection<BuildResourceStat> stats,
-        IReadOnlyCollection<BuildResourcePopulationStat> populations,
         CancellationToken ct = default);
 }

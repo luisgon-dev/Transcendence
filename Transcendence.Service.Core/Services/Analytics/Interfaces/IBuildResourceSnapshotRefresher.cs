@@ -13,6 +13,6 @@ public sealed record BuildResourceSnapshotRefreshResult(
     string Patch,
     bool FullRebuild,
     int ProcessedMatchCount,
-    int ResourceRows,
-    int PopulationRows,
+    int ResourceWrites,
+    int PopulationWrites,
     bool Deferred = false);

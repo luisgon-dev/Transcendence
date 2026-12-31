@@ -45,8 +45,8 @@ public sealed class BuildResourceSnapshotRefresher(
         var previousTimeout = context.Database.GetCommandTimeout();
         context.Database.SetCommandTimeout(Math.Clamp(options.CommandTimeoutSeconds, 5, 600));
         BuildResourceSnapshot? snapshot = null;
-        var resources = new Dictionary<ResourceKey, BuildResourceStat>();
-        var populations = new Dictionary<PopulationKey, BuildResourcePopulationStat>();
+        var resourceWrites = 0;
+        var populationWrites = 0;
         var newlyProcessed = 0;
         var fullRebuild = false;
         var completed = false;
@@ -102,23 +102,15 @@ public sealed class BuildResourceSnapshotRefresher(
             });
             fullRebuild = snapshot.Status == BuildResourceSnapshotStatus.Building;
             Guid? replayAfter = null;
-            var allowed = await Slice("build-atlas-counts", async token =>
+            var allowed = await Slice("build-atlas-catalog", async token =>
             {
                 if (fullRebuild && snapshot.ReplaySourceId.HasValue)
                     replayAfter = await context.BuildResourceProcessedMatches.AsNoTracking()
                         .Where(row => row.SnapshotId == snapshot.Id)
                         .OrderByDescending(row => row.MatchId).Select(row => (Guid?)row.MatchId)
                         .FirstOrDefaultAsync(token);
-                resources = (await context.BuildResourceStats.AsNoTracking().Where(row => row.SnapshotId == snapshot.Id)
-                        .ToListAsync(token))
-                    .ToDictionary(row => new ResourceKey(row.PlatformRegion, row.ResourceType, row.ResourceId, row.ChampionId, row.Role));
-                populations = (await context.BuildResourcePopulationStats.AsNoTracking().Where(row => row.SnapshotId == snapshot.Id)
-                        .ToListAsync(token))
-                    .ToDictionary(row => new PopulationKey(row.PlatformRegion, row.ChampionId, row.Role));
                 return await LoadAllowedResourcesAsync(normalizedPatch, token);
             });
-            var storedResources = resources.Keys.ToHashSet();
-            var storedPopulations = populations.Keys.ToHashSet();
             var batchSize = Math.Clamp(options.MatchBatchSize, 1, storageGate is null ? 2_000 : 100);
             for (var batch = 0; batch < Math.Clamp(options.MaxBatchesPerRun, 1, 500); batch++)
             {
@@ -128,19 +120,14 @@ public sealed class BuildResourceSnapshotRefresher(
                         ? await LoadReplayBatchAsync(source, normalizedPatch, replayAfter, batchSize, token)
                         : await LoadNextMatchBatchAsync(normalizedPatch, snapshot.Id, fullRebuild, batchSize, token);
                     if (matchIds.Count == 0) return 0;
-                    var touched = await CountBatchAsync(matchIds, normalizedPatch, allowed, snapshot.Id, resources, populations, token);
-                    var changes = new BuildResourceBatch(snapshot.Id, matchIds);
-                    foreach (var key in touched.Resources)
-                        (storedResources.Contains(key) ? changes.ChangedResources : changes.NewResources).Add(resources[key]);
-                    foreach (var key in touched.Populations)
-                        (storedPopulations.Contains(key) ? changes.ChangedPopulations : changes.NewPopulations).Add(populations[key]);
+                    var changes = await CountBatchAsync(matchIds, normalizedPatch, allowed, snapshot.Id, token);
                     await changes.CommitAsync(context, fullRebuild, token);
                     replayAfter = matchIds[^1];
-                    storedResources.UnionWith(touched.Resources);
-                    storedPopulations.UnionWith(touched.Populations);
+                    resourceWrites += changes.Resources.Count;
+                    populationWrites += changes.Populations.Count;
                     logger.LogInformation(
                         "Build Atlas snapshot {SnapshotId} patch {Patch}: committed {Processed} matches and {Changed} stat rows.",
-                        snapshot.Id, normalizedPatch, matchIds.Count, touched.Resources.Count + touched.Populations.Count);
+                        snapshot.Id, normalizedPatch, matchIds.Count, changes.Resources.Count + changes.Populations.Count);
                     return matchIds.Count;
                 });
                 if (written == 0)
@@ -161,16 +148,27 @@ public sealed class BuildResourceSnapshotRefresher(
                 try { await Slice("build-atlas-cleanup", async token => { await CleanupPayloadsBestEffortAsync(normalizedPatch, token); return true; }); }
                 catch (StorageMaintenanceDeferredException) { context.ChangeTracker.Clear(); }
             }
-            if (completed || !fullRebuild)
-                await WarmReadCacheAsync(snapshot.Id, normalizedPatch, resources.Values, populations.Values, ct);
+            if ((completed || !fullRebuild) && readCache is not null)
+            {
+                try
+                {
+                    await Slice("build-atlas-warm", async token =>
+                    {
+                        if (pressure is null || await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, token))
+                            await WarmReadCacheAsync(snapshot.Id, normalizedPatch, token);
+                        return true;
+                    });
+                }
+                catch (StorageMaintenanceDeferredException) { context.ChangeTracker.Clear(); }
+            }
 
-            return new(snapshot.Id, normalizedPatch, fullRebuild, newlyProcessed, storedResources.Count, storedPopulations.Count, !completed);
+            return new(snapshot.Id, normalizedPatch, fullRebuild, newlyProcessed, resourceWrites, populationWrites, !completed);
         }
         catch (StorageMaintenanceDeferredException deferred)
         {
             context.ChangeTracker.Clear();
             logger.LogInformation("Build Atlas patch {Patch} deferred at {Workload}; committed batches are retained.", normalizedPatch, deferred.Workload);
-            return new(snapshot?.Id ?? Guid.Empty, normalizedPatch, fullRebuild, newlyProcessed, 0, 0, true);
+            return new(snapshot?.Id ?? Guid.Empty, normalizedPatch, fullRebuild, newlyProcessed, resourceWrites, populationWrites, true);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -185,21 +183,20 @@ public sealed class BuildResourceSnapshotRefresher(
         }
     }
 
-    // Reads one batch's participants, items and runes and adds them to the given counts. Items and
+    // Build one page of increments. No counts from other pages are needed. Items and
     // runes are read 1,000 participants at a time: btree array lookups are costed per element, so a
     // whole batch (~5,000 ids) made the planner scan the 14 GB rune table (and the items) in full every
     // batch -- over half of prod's disk reads. At 1,000 ids, with the pinned participant cardinality,
-    // it walks the primary key instead. Returns the keys whose counts changed.
-    private async Task<TouchedKeys> CountBatchAsync(
+    // it walks the primary key instead.
+    private async Task<BuildResourceBatch> CountBatchAsync(
         List<Guid> matchIds,
         string patch,
         AllowedResources allowed,
         Guid snapshotId,
-        Dictionary<ResourceKey, BuildResourceStat> resources,
-        Dictionary<PopulationKey, BuildResourcePopulationStat> populations,
         CancellationToken ct)
     {
-        var touched = new TouchedKeys();
+        var batch = new BuildResourceBatch(snapshotId, matchIds);
+        var resources = new Dictionary<ResourceKey, BuildResourceStat>();
         // Every scanned game gets a receipt. Only eligible participants enter either denominator.
         var participants = await context.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
             .ForChampionAnalytics(QueueCatalog.QueueFamilyRankedSoloDuo)
@@ -213,7 +210,12 @@ public sealed class BuildResourceSnapshotRefresher(
                 Win = participant.Win
             })
             .ToListAsync(ct);
-        touched.Populations.UnionWith(ApplyPopulationRows(populations, snapshotId, participants));
+        foreach (var group in participants.GroupBy(p => new { p.Region, p.ChampionId, p.Role }))
+            batch.Populations.Add(new BuildResourcePopulationStat
+            {
+                Id = Guid.CreateVersion7(), SnapshotId = snapshotId, PlatformRegion = group.Key.Region,
+                ChampionId = group.Key.ChampionId, Role = group.Key.Role, Games = group.Count()
+            });
 
         var participantMap = participants.ToDictionary(participant => participant.Id);
         foreach (var chunk in participants.Select(participant => participant.Id).Chunk(ParticipantChunkSize))
@@ -233,8 +235,7 @@ public sealed class BuildResourceSnapshotRefresher(
                     })
                     .Distinct()
                     .ToListAsync(ct);
-                touched.Resources.UnionWith(
-                    ApplyResourceRows(resources, snapshotId, ItemType, itemUses, participantMap));
+                ApplyResourceRows(resources, snapshotId, ItemType, itemUses, participantMap);
             }
 
             if (allowed.RuneIds.Length > 0)
@@ -252,12 +253,12 @@ public sealed class BuildResourceSnapshotRefresher(
                     })
                     .Distinct()
                     .ToListAsync(ct);
-                touched.Resources.UnionWith(
-                    ApplyResourceRows(resources, snapshotId, RuneType, runeUses, participantMap));
+                ApplyResourceRows(resources, snapshotId, RuneType, runeUses, participantMap);
             }
         }
 
-        return touched;
+        batch.Resources.AddRange(resources.Values);
+        return batch;
     }
 
     private async Task<AllowedResources> LoadAllowedResourcesAsync(string patch, CancellationToken ct) =>
@@ -345,43 +346,13 @@ public sealed class BuildResourceSnapshotRefresher(
             .ToArray();
     }
 
-    private static IEnumerable<PopulationKey> ApplyPopulationRows(
-        Dictionary<PopulationKey, BuildResourcePopulationStat> rows,
-        Guid snapshotId,
-        IEnumerable<ParticipantRow> participants)
-    {
-        var changed = new List<PopulationKey>();
-        foreach (var group in participants.GroupBy(participant =>
-                     new PopulationKey(participant.Region, participant.ChampionId, participant.Role)))
-        {
-            if (!rows.TryGetValue(group.Key, out var row))
-            {
-                row = new BuildResourcePopulationStat
-                {
-                    Id = Guid.CreateVersion7(),
-                    SnapshotId = snapshotId,
-                    PlatformRegion = group.Key.Region,
-                    ChampionId = group.Key.ChampionId,
-                    Role = group.Key.Role
-                };
-                rows.Add(group.Key, row);
-            }
-
-            row.Games += group.Count();
-            changed.Add(group.Key);
-        }
-
-        return changed;
-    }
-
-    private static IEnumerable<ResourceKey> ApplyResourceRows(
+    private static void ApplyResourceRows(
         Dictionary<ResourceKey, BuildResourceStat> rows,
         Guid snapshotId,
         string resourceType,
         IEnumerable<ResourceUseRow> uses,
         IReadOnlyDictionary<Guid, ParticipantRow> participants)
     {
-        var changed = new List<ResourceKey>();
         var hydrated = uses
             .Where(use => participants.ContainsKey(use.ParticipantId))
             .Select(use => new { Use = use, Participant = participants[use.ParticipantId] });
@@ -409,24 +380,16 @@ public sealed class BuildResourceSnapshotRefresher(
 
             stat.Games += group.Count();
             stat.Wins += group.Count(row => row.Participant.Win);
-            changed.Add(group.Key);
         }
-
-        return changed;
     }
 
-    // Every run changes the generation version the read keys carry, so the item/rune pages would all
-    // start cold. The counts are already in memory here; caching the pages from them costs no table
-    // reads. Best effort: the generation is committed, and a failed warm only leaves reads to compute.
+    // Only committed generations are warmed. A deferral leaves reads to compute on a miss.
     private async Task WarmReadCacheAsync(
         Guid snapshotId,
         string patch,
-        IEnumerable<BuildResourceStat> resources,
-        IEnumerable<BuildResourcePopulationStat> populations,
         CancellationToken ct)
     {
-        if (readCache is null || pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
-            return;
+        if (readCache is null) return;
 
         try
         {
@@ -434,8 +397,7 @@ public sealed class BuildResourceSnapshotRefresher(
                 .Where(snapshot => snapshot.Id == snapshotId)
                 .Select(snapshot => snapshot.ProcessedMatchCount)
                 .SingleAsync(ct);
-            await readCache.WarmGenerationAsync(
-                snapshotId, patch, processedMatchCount, resources.ToList(), populations.ToList(), ct);
+            await readCache.WarmGenerationAsync(snapshotId, patch, processedMatchCount, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -587,15 +549,7 @@ public sealed class BuildResourceSnapshotRefresher(
         int ChampionId,
         string Role);
 
-    private readonly record struct PopulationKey(string Region, int ChampionId, string Role);
-
     private sealed record AllowedResources(int[] ItemIds, int[] RuneIds);
-
-    private sealed class TouchedKeys
-    {
-        public HashSet<ResourceKey> Resources { get; } = [];
-        public HashSet<PopulationKey> Populations { get; } = [];
-    }
 
     private sealed class ParticipantRow
     {

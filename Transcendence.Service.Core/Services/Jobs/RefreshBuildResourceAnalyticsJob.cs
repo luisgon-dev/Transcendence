@@ -104,15 +104,15 @@ public sealed class RefreshBuildResourceAnalyticsJob(
             var stopwatch = Stopwatch.StartNew();
             var result = await refresher.RefreshAsync(patch, forceFullRebuild, ct);
             logger.LogInformation(
-                "Build Atlas refresh patch {Patch} completed in {ElapsedMs}ms: snapshot={SnapshotId}, full={Full}, deferred={Deferred}, newMatches={Matches}, resourceRows={ResourceRows}, populationRows={PopulationRows}.",
+                "Build Atlas refresh patch {Patch} completed in {ElapsedMs}ms: snapshot={SnapshotId}, full={Full}, deferred={Deferred}, newMatches={Matches}, resourceWrites={ResourceWrites}, populationWrites={PopulationWrites}.",
                 patch,
                 stopwatch.ElapsedMilliseconds,
                 result.SnapshotId,
                 result.FullRebuild,
                 result.Deferred,
                 result.ProcessedMatchCount,
-                result.ResourceRows,
-                result.PopulationRows);
+                result.ResourceWrites,
+                result.PopulationWrites);
         }
         finally
         {

@@ -121,7 +121,11 @@ public sealed class AnalyticsPublicationService(TranscendenceContext db, HybridC
             ReleaseDate = p.ReleaseDate,
             DetectedAt = p.DetectedAt,
             IsActive = p.IsActive,
-            ComputedAtUtc = db.ChampionRoleTierStats.Any(x => x.Patch == p.Version && x.QueueFamily == queue)
+            // An unordered EXISTS can repeat a sequential scan for every unpublished patch.
+            // Probe the first key of the (Patch, QueueFamily, ChampionId, Role) index instead.
+            ComputedAtUtc = db.ChampionRoleTierStats
+                .Where(x => x.Patch == p.Version && x.QueueFamily == queue)
+                .OrderBy(x => x.ChampionId).Select(x => (int?)x.ChampionId).FirstOrDefault() != null
                 && (!requireMasterPlus || db.ScopeMatchCountStats.Any(x => x.Patch == p.Version &&
                     x.QueueFamily == queue && x.PlatformRegion == AnalyticsRegionCatalog.GlobalRegionCode &&
                     x.RankScope == RankTierCatalog.MasterPlusScope))

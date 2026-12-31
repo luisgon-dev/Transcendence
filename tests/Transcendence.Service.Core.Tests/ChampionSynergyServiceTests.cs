@@ -46,7 +46,7 @@ public sealed class ChampionSynergyServiceTests
                 Patch = "16.14",
                 QueueId = 420,
                 QueueFamily = "RANKED_SOLO_DUO",
-                Status = FetchStatus.Success,
+                Status = FetchStatus.Success, Duration = 1800, EndOfGameResult = "GameComplete",
                 PlatformRegion = "NA1"
             };
             db.Matches.Add(match);
@@ -55,6 +55,11 @@ public sealed class ChampionSynergyServiceTests
             AddParticipant(db, match, index * 10 + 2, 64, "JUNGLE", 100, focalWin);
             AddParticipant(db, match, index * 10 + 3, 40, "UTILITY", 100, focalWin);
             AddParticipant(db, match, index * 10 + 4, 120, "JUNGLE", 200, !focalWin);
+            AddParticipant(db, match, index * 10 + 5, 121, "JUNGLE", 100, !focalWin);
+            AddParticipant(db, match, index * 10 + 6, 0, "JUNGLE", 100, focalWin);
+            AddParticipant(db, match, index * 10 + 7, 122, "JUNGLE", 100, focalWin);
+            db.MatchParticipants.Local.Single(p => p.MatchId == match.Id && p.ChampionId == 122)
+                .GameEndedInEarlySurrender = true;
         }
         await db.SaveChangesAsync();
 
@@ -128,7 +133,7 @@ public sealed class ChampionSynergyServiceTests
                 Patch = "16.14",
                 QueueId = 420,
                 QueueFamily = "RANKED_SOLO_DUO",
-                Status = FetchStatus.Success,
+                Status = FetchStatus.Success, Duration = 1800, EndOfGameResult = "GameComplete",
                 PlatformRegion = "NA1"
             };
             db.Matches.Add(match);

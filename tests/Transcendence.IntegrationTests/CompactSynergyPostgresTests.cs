@@ -32,10 +32,11 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
         foreach (var region in new[] { "NA1", "EUW1" })
         foreach (var queue in new[] { 420, 440 })
         foreach (var tier in new[] { "EMERALD", "GOLD" })
-        for (var game = 0; game < 6; game++)
+        for (var game = 0; game < 9; game++)
         {
             var match = new Match { Id = Guid.NewGuid(), MatchId = $"{region}_{Guid.NewGuid():N}", Patch = patch,
-                PlatformRegion = region, QueueId = queue, QueueType = queue.ToString(), Status = FetchStatus.Success };
+                PlatformRegion = region, QueueId = queue, QueueType = queue.ToString(), Status = FetchStatus.Success,
+                Duration = game == 6 ? 299 : 1800, EndOfGameResult = game == 7 ? "Abort" : "GameComplete" };
             if (game == 0 && queue == 420) match.QueueId = 0; // legacy queue type
             if (game == 0 && queue == 440) { match.QueueId = 0; match.QueueType = ""; match.QueueFamily = "RANKED_FLEX"; }
             if (game == 1 && queue == 420) match.QueueFamily = "RANKED_FLEX"; // stale family must not duplicate a ranked game
@@ -48,7 +49,8 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
                     QueueType = queue == 420 ? "RANKED_SOLO_5x5" : "RANKED_FLEX_SR" });
                 db.MatchParticipants.Add(new MatchParticipant { Id = Guid.NewGuid(), MatchId = match.Id, Match = match, Summoner = summoner,
                     SummonerId = summoner.Id, ParticipantId = participant + 1, ChampionId = champions[participant % 5] + (participant < 5 ? 0 : 1000),
-                    TeamPosition = roles[participant % 5], TeamId = participant < 5 ? 100 : 200, Win = (game < 4) == (participant < 5) });
+                    GameEndedInEarlySurrender = game == 8, TeamPosition = roles[participant % 5],
+                    TeamId = participant < 5 ? 100 : 200, Win = (game < 4) == (participant < 5) });
             }
         }
         await db.SaveChangesAsync();
@@ -73,9 +75,12 @@ public sealed class CompactSynergyPostgresTests(PostgresIntegrationFixture fixtu
         (await db.AnalyticsResponseSnapshots.AnyAsync(row => row.Feature == ChampionSynergyFactMaterializer.CoverageFeature && row.Patch == patch))
             .Should().BeFalse();
         (await materializer.RefreshAsync(CancellationToken.None)).Should().Be(20);
-        (await materializer.RefreshAsync(CancellationToken.None)).Should().Be(8);
+        (await materializer.RefreshAsync(CancellationToken.None)).Should().Be(20);
+        (await materializer.RefreshAsync(CancellationToken.None)).Should().Be(12);
         (await materializer.RefreshAsync(CancellationToken.None)).Should().Be(0);
-        (await db.ChampionSynergySourceMatches.CountAsync(row => row.Patch == patch)).Should().Be(48);
+        (await db.ChampionSynergySourceMatches.CountAsync(row => row.Patch == patch)).Should().Be(72, "ineligible games must still advance the source ledger");
+        (await db.ChampionSynergyFacts.Where(f => f.Patch == patch).Select(f => f.MatchId).Distinct().CountAsync())
+            .Should().Be(48, "only completed games with eligible participants contribute");
         (await db.AnalyticsResponseSnapshots.AnyAsync(row => row.Feature == ChampionSynergyFactMaterializer.CoverageFeature && row.Patch == patch))
             .Should().BeTrue("only complete coverage enables the facts read path");
         (await db.ChampionSynergyFacts.Where(f => f.Patch == patch && f.QueueFamily == "RANKED_FLEX")

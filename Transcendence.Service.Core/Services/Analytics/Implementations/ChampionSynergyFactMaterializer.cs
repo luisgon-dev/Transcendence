@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -132,7 +133,8 @@ public sealed class ChampionSynergyFactMaterializer(
         }
         var ids = matches.Select(match => match.Id).ToList();
         var participants = await db.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
-            .Where(participant => ids.Contains(participant.MatchId))
+            .FromCompletedChampionGames(requireLane: true)
+            .Where(participant => ids.Contains(participant.MatchId) && (participant.TeamId == 100 || participant.TeamId == 200))
             .Select(participant => new
             {
                 participant.MatchId, participant.ParticipantId, participant.SummonerId,
@@ -150,7 +152,7 @@ public sealed class ChampionSynergyFactMaterializer(
                 continue;
 
             var team = participants.Where(participant => participant.MatchId == match.Id).ToList();
-            foreach (var focal in team.Where(participant => !string.IsNullOrWhiteSpace(participant.TeamPosition)))
+            foreach (var focal in team)
             {
                 ChampionSynergyFact Fact(int partnerId, int partnerChampion, string partnerRole) => new()
                 {
@@ -161,7 +163,7 @@ public sealed class ChampionSynergyFactMaterializer(
                     PartnerChampionId = partnerChampion, PartnerRole = partnerRole
                 };
                 db.ChampionSynergyFacts.Add(Fact(0, 0, ""));
-                foreach (var partner in team.Where(participant => participant.TeamId == focal.TeamId &&
+                foreach (var partner in team.Where(participant => participant.TeamId == focal.TeamId && participant.Win == focal.Win &&
                              participant.ParticipantId != focal.ParticipantId &&
                              participant.ChampionId != focal.ChampionId &&
                              IsPair(focal.TeamPosition!, participant.TeamPosition)))
@@ -193,7 +195,7 @@ public sealed class ChampionSynergyFactMaterializer(
     {
         "BOTTOM" => partnerRole == "UTILITY",
         "UTILITY" => partnerRole == "BOTTOM",
-        "JUNGLE" => !string.IsNullOrEmpty(partnerRole) && partnerRole != "JUNGLE",
+        "JUNGLE" => partnerRole is "TOP" or "MIDDLE" or "BOTTOM" or "UTILITY",
         "TOP" or "MIDDLE" => partnerRole == "JUNGLE",
         _ => false
     };

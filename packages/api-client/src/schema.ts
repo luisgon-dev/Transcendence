@@ -7825,8 +7825,9 @@ export interface components {
             items: number[];
             runes: components["schemas"]["MatchRuneSummaryDto"];
             runesDetail: components["schemas"]["MatchRuneDetailDto"];
-            performance: components["schemas"]["MatchPerformanceSummary"];
+            performance?: components["schemas"]["MatchPerformanceSummary"] | null;
             earlyEnd: boolean;
+            summaryOnly: boolean;
         };
         RecentMatchSummaryDtoPagedResultDto: {
             items: components["schemas"]["RecentMatchSummaryDto"][];

@@ -11,7 +11,7 @@ type TestOverrides = {
   historyError?: string | null;
   visibleMatches?: MatchSummary[];
   onQueueChange?: (value: string) => void;
-  onNextPage?: () => void;
+  onPageChange?: (page: number) => void;
   onToggleExpanded?: (matchId: string) => void;
   expansion?: Partial<React.ComponentProps<typeof MatchHistorySection>["expansion"]>;
 };
@@ -87,8 +87,7 @@ function props(overrides: TestOverrides = {}): React.ComponentProps<typeof Match
       historyError: overrides.historyError ?? null,
       visibleMatches: overrides.visibleMatches ?? [],
       onRetry: vi.fn(),
-      onPreviousPage: vi.fn(),
-      onNextPage: overrides.onNextPage ?? vi.fn()
+      onPageChange: overrides.onPageChange ?? vi.fn()
     },
     expansion: {
       expandedMatchId: null,
@@ -142,7 +141,22 @@ describe("MatchHistorySection", () => {
     expect(screen.getByText("5.00")).toBeTruthy();
     expect(screen.getByText(/1 early ending excluded/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(state.pageState.onNextPage).toHaveBeenCalledOnce();
+    expect(state.pageState.onPageChange).toHaveBeenCalledWith(2);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Jump to match page" }), "4");
+    expect(state.pageState.onPageChange).toHaveBeenCalledWith(4);
+  });
+
+  it("keeps historical summaries readable without fictitious scores, slots or a details button", () => {
+    render(<MatchHistorySection {...props({ visibleMatches: [{ ...MATCH, summaryOnly: true, items: [] }] })} />);
+    expect(screen.getByText("Summary only")).toBeTruthy();
+    expect(screen.getByText(/no items, runes or team scoreboard/)).toBeTruthy();
+    expect(screen.getByText("8.4 CS/min")).toBeTruthy();
+    expect(screen.getByText("54.0k dmg")).toBeTruthy();
+    expect(screen.queryByText("MVP")).toBeNull();
+    expect(screen.queryByText("Details")).toBeNull();
+    expect(screen.queryByLabelText("Item build preview")).toBeNull();
+    expect(screen.queryByLabelText("Rune preview")).toBeNull();
+    expect(screen.getByLabelText("Summoner spells")).toBeTruthy();
   });
 
   it("flags early endings and omits the team award", () => {

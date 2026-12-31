@@ -84,8 +84,7 @@ export type MatchHistoryPageState = {
   historyError: string | null;
   visibleMatches: MatchSummary[];
   onRetry(): void;
-  onPreviousPage(): void;
-  onNextPage(): void;
+  onPageChange(page: number): void;
 };
 
 export type MatchHistoryExpansion = {
@@ -139,10 +138,11 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
   const subStyleMeta = runeStatic?.styleById[String(match.runesDetail?.subStyleId ?? 0)];
   const spellIds = [match.summonerSpell1Id, match.summonerSpell2Id];
   const itemSlots = Array.from({ length: 7 }, (_, idx) => match.items[idx] ?? 0);
-  const relativeTime = formatRelativeTime(match.matchDate);
+  const relativeTime = formatRelativeTime(match.matchDate, { dateAfterDays: 30 });
   const exactDateTime = formatDateTimeMs(match.matchDate);
   const matchMetaId = `match-meta-${match.matchId}`;
   const matchPanelId = `match-panel-${match.matchId}`;
+  const Summary = match.summaryOnly ? "div" : "button";
 
   return (
     <div
@@ -150,11 +150,11 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
         match.earlyEnd ? "border-border" : match.win ? "match-card-shell--win border-win/28" : "match-card-shell--loss border-loss/28"
       } rounded-card border`}
     >
-      <button
+      <Summary
         className="match-card-summary relative z-10 block w-full min-w-0 max-w-full px-4 py-3 text-left focus-visible:outline-none md:px-5 md:py-3.5"
-        onClick={() => void onToggleExpanded(match.matchId)}
-        aria-expanded={expanded}
-        aria-controls={matchPanelId}
+        onClick={match.summaryOnly ? undefined : () => void onToggleExpanded(match.matchId)}
+        aria-expanded={match.summaryOnly ? undefined : expanded}
+        aria-controls={match.summaryOnly ? undefined : matchPanelId}
         aria-describedby={matchMetaId}
       >
         <div className="match-snapshot-grid">
@@ -187,7 +187,7 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
                   <div className="h-12 w-12 rounded-control border border-border/60 bg-surface/60" />
                 )}
 
-                <div className="grid grid-cols-2 items-center gap-1.5">
+                <div className="flex items-center gap-1.5">
                   <div className="flex flex-col gap-1" role="group" aria-label="Summoner spells">
                     {spellIds.map((spellId, spellIdx) => {
                       const spellMeta = spellStatic?.spells[String(spellId)];
@@ -211,38 +211,40 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
                     })}
                   </div>
 
-                  <div className="flex flex-col items-center gap-1" role="group" aria-label="Rune preview">
-                    {primaryRuneMeta ? (
-                      <Image
-                        src={runeIconUrl(primaryRuneMeta.icon)}
-                        alt={primaryRuneMeta.name}
-                        title={primaryRuneMeta.name}
-                        width={22}
-                        height={22}
-                        className="rounded-full border border-border/40 bg-surface-2/70 p-0.5"
-                      />
-                    ) : (
-                      <span
-                        className="h-[22px] w-[22px] rounded-full border border-border/40 bg-surface-2/70"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {subStyleMeta ? (
-                      <Image
-                        src={runeIconUrl(subStyleMeta.icon)}
-                        alt={subStyleMeta.name}
-                        title={subStyleMeta.name}
-                        width={18}
-                        height={18}
-                        className="rounded-full border border-border/30 bg-surface-2/70 p-0.5"
-                      />
-                    ) : (
-                      <span
-                        className="h-[18px] w-[18px] rounded-full border border-border/30 bg-surface-2/70"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </div>
+                  {!match.summaryOnly ? (
+                    <div className="flex flex-col items-center gap-1" role="group" aria-label="Rune preview">
+                      {primaryRuneMeta ? (
+                        <Image
+                          src={runeIconUrl(primaryRuneMeta.icon)}
+                          alt={primaryRuneMeta.name}
+                          title={primaryRuneMeta.name}
+                          width={22}
+                          height={22}
+                          className="rounded-full border border-border/40 bg-surface-2/70 p-0.5"
+                        />
+                      ) : (
+                        <span
+                          className="h-[22px] w-[22px] rounded-full border border-border/40 bg-surface-2/70"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {subStyleMeta ? (
+                        <Image
+                          src={runeIconUrl(subStyleMeta.icon)}
+                          alt={subStyleMeta.name}
+                          title={subStyleMeta.name}
+                          width={18}
+                          height={18}
+                          className="rounded-full border border-border/30 bg-surface-2/70 p-0.5"
+                        />
+                      ) : (
+                        <span
+                          className="h-[18px] w-[18px] rounded-full border border-border/30 bg-surface-2/70"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -251,7 +253,7 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
                 <p className="mt-1 truncate type-caption text-muted">
                   {roleLabel}
                   <span className="px-1.5" aria-hidden="true">·</span>
-                  <time id={matchMetaId} title={exactDateTime} aria-label={`${relativeTime}; ${exactDateTime}`}>
+                  <time id={matchMetaId} title={exactDateTime} aria-label={`${relativeTime}, ${exactDateTime}`}>
                     {relativeTime}
                   </time>
                 </p>
@@ -260,43 +262,45 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
           </div>
 
           <div className="match-snapshot-loadout min-w-0">
-            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Item build preview">
-              {itemSlots.map((itemId, itemIdx) => {
-                const itemMeta = itemStatic?.items[String(itemId)];
-                return (
-                  <span
-                    key={`${match.matchId}-item-slot-${itemIdx}`}
-                    className={cn(
-                      "inline-flex shrink-0",
-                      itemIdx === 6 && "ml-1 border-l border-border/65 pl-2"
-                    )}
-                  >
-                    {!itemId ? (
-                      <span
-                        className="h-7 w-7 rounded border border-border/35 bg-surface/55"
-                        aria-hidden="true"
-                      />
-                    ) : itemStatic ? (
-                      <Image
-                        src={itemIconUrl(itemStatic.version, itemId)}
-                        alt={itemDisplayName(itemMeta)}
-                        title={itemDisplayName(itemMeta)}
-                        width={28}
-                        height={28}
-                        className="rounded border border-border/35"
-                      />
-                    ) : (
-                      <span
-                        className="h-7 w-7 rounded border border-border/35 bg-surface/55"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </span>
-                );
-              })}
-            </div>
+            {!match.summaryOnly ? (
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Item build preview">
+                {itemSlots.map((itemId, itemIdx) => {
+                  const itemMeta = itemStatic?.items[String(itemId)];
+                  return (
+                    <span
+                      key={`${match.matchId}-item-slot-${itemIdx}`}
+                      className={cn(
+                        "inline-flex shrink-0",
+                        itemIdx === 6 && "ml-1 border-l border-border/65 pl-2"
+                      )}
+                    >
+                      {!itemId ? (
+                        <span
+                          className="h-7 w-7 rounded border border-border/35 bg-surface/55"
+                          aria-hidden="true"
+                        />
+                      ) : itemStatic ? (
+                        <Image
+                          src={itemIconUrl(itemStatic.version, itemId)}
+                          alt={itemDisplayName(itemMeta)}
+                          title={itemDisplayName(itemMeta)}
+                          width={28}
+                          height={28}
+                          className="rounded border border-border/35"
+                        />
+                      ) : (
+                        <span
+                          className="h-7 w-7 rounded border border-border/35 bg-surface/55"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : null}
 
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 type-caption text-muted">
+            <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 type-caption text-muted", !match.summaryOnly && "mt-2")}>
               <span className="tabular-nums">{formatCompactNumber(match.damageToChamps)} dmg</span>
               <span className="tabular-nums">{match.visionScore} vision</span>
               <span className="tabular-nums">
@@ -307,7 +311,7 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
 
           <div className="match-snapshot-stats">
             <div className="flex flex-col items-start gap-2 @min-[36rem]:items-end">
-              {!match.earlyEnd ? <PerformanceIndicator performance={match.performance} compact /> : null}
+              {!match.summaryOnly && !match.earlyEnd ? <PerformanceIndicator performance={match.performance} compact /> : null}
               <p className="text-xl font-semibold leading-tight tracking-tight text-fg tabular-nums">
                 <span>{match.kills}</span>
                 <span className="text-muted"> / </span>
@@ -319,20 +323,24 @@ const MatchHistoryCard = memo(function MatchHistoryCard({
                 {matchKdaRatio(match).toFixed(2)} KDA
               </p>
             </div>
-            <span className="flex items-center justify-end gap-1.5 type-overline text-muted">
-              {expanded ? "Collapse" : "Details"}
-              <ChevronRightIcon
-                className={cn(
-                  "size-3 shrink-0 transition-transform duration-150",
-                  expanded && "rotate-90"
-                )}
-              />
-            </span>
+            {match.summaryOnly ? (
+              <span className="type-caption text-muted">Summary only</span>
+            ) : (
+              <span className="flex items-center justify-end gap-1.5 type-overline text-muted">
+                {expanded ? "Collapse" : "Details"}
+                <ChevronRightIcon
+                  className={cn(
+                    "size-3 shrink-0 transition-transform duration-150",
+                    expanded && "rotate-90"
+                  )}
+                />
+              </span>
+            )}
           </div>
         </div>
-      </button>
+      </Summary>
 
-      {expanded ? (
+      {expanded && !match.summaryOnly ? (
         <div id={matchPanelId} className="overflow-hidden">
           <div className="mt-4 border-t border-border/55 px-4 pt-4 md:px-5">
             {!match.earlyEnd && (match.queueId === 420 || (match.queueId === 0 && match.queueType === "420")) ? (
@@ -426,19 +434,19 @@ export function MatchHistorySection({
     historyError,
     visibleMatches,
     onRetry,
-    onPreviousPage,
-    onNextPage
+    onPageChange
   },
   expansion: { expandedMatchId, details, detailBusy, detailFailed, onToggleExpanded, onRetryDetail },
 }: MatchHistorySectionProps) {
   const filtered = queue !== "ALL" || role !== "ALL" || championFilter.trim() || sort !== "DATE_DESC";
-  function goToPage(change: () => void) {
-    change();
+  function goToPage(target: number) {
+    if (target === page || target < 1 || !history || target > history.totalPages) return;
+    onPageChange(target);
     document.getElementById("history")?.focus({ preventScroll: true });
     document.getElementById("history")?.scrollIntoView?.({ block: "start" });
   }
   return (
-    <section id="history" tabIndex={-1} aria-label="Match history" className="flex min-w-0 max-w-full flex-col gap-5">
+    <section id="history" tabIndex={-1} aria-label="Match history" className="flex min-w-0 max-w-full flex-col gap-5 rounded-panel focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
       <Card className="profile-section-card min-w-0 max-w-full rounded-panel p-3 sm:p-5 md:p-6">
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-x-2">
@@ -447,9 +455,17 @@ export function MatchHistorySection({
               <p role="status" className="type-caption tabular-nums text-muted">
                 {historyBusy ? "Loading matches…" : history ? (
                   <>{formatGames(history.totalCount)} stored {history.totalCount === 1 ? "game" : "games"}
-                    {history.totalPages > 1 ? ` · Page ${history.page} of ${history.totalPages}` : ""}</>
+                    <span className="sr-only"> · Page {history.page} of {history.totalPages || 1}</span></>
                 ) : null}
               </p>
+              {history && history.totalPages > 1 ? (
+                <select aria-label="Jump to match page" value={page} onChange={e => goToPage(Number(e.target.value))}
+                  className="min-h-11 max-w-full rounded-control border border-border bg-surface px-2 text-sm tabular-nums text-fg focus-visible:outline-2 focus-visible:outline-primary">
+                  {Array.from({ length: history.totalPages }, (_, i) => (
+                    <option key={i} value={i + 1}>Page {i + 1} of {history.totalPages}</option>
+                  ))}
+                </select>
+              ) : null}
             </div>
             {filtered ? (
               <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={onReset}>Reset filters</Button>
@@ -492,6 +508,9 @@ export function MatchHistorySection({
           {championHint ? <p role="status" className="text-sm text-muted">{championHint}</p> : null}
           {history?.totals && !historyBusy && !historyError && history.totalCount > 0 ? (
             <HistoryTotals totals={history.totals} />
+          ) : null}
+          {visibleMatches.some(match => match.summaryOnly) ? (
+            <p className="type-caption text-muted">Games marked “Summary only” have player stats but no items, runes or team scoreboard.</p>
           ) : null}
         </div>
 
@@ -542,10 +561,10 @@ export function MatchHistorySection({
         {history && history.totalPages > 1 ? (
           <nav className="mt-5 flex items-center justify-between gap-2" aria-label="Match pages">
             <Button size="sm" variant="outline" disabled={page <= 1 || historyBusy}
-              onClick={() => goToPage(onPreviousPage)}>Previous</Button>
+              onClick={() => goToPage(page - 1)}>Previous</Button>
             <span className="text-sm tabular-nums text-muted">{history.page} / {history.totalPages}</span>
             <Button size="sm" variant="outline" disabled={page >= history.totalPages || historyBusy}
-              onClick={() => goToPage(onNextPage)}>Next</Button>
+              onClick={() => goToPage(page + 1)}>Next</Button>
           </nav>
         ) : null}
       </Card>

@@ -1015,6 +1015,11 @@ reader used it. Live-game snapshot JSON is a separate, actively read table and r
 Summoner analysis is split by read concern. `ISummonerStatsService` owns summoner-scoped aggregates
 (overview, champions, roles, rank/mastery/social summaries, and active-season state), while
 `ISummonerMatchHistoryService` owns paged match history plus immutable match detail/timeline rendering.
+The latest date, queue and champion filters, totals and paged history use the same player-scoped
+query. It combines successful retained participants with `SummonerMatchFacts` that have no matching
+retained Riot match ID for that player. Overlap is resolved before filters. The database orders and
+pages the combined set. Only retained rows on the requested page load teammates, items and runes.
+The `stats:recent:v4` and `stats:latest-match-date:v2` keys share the summoner invalidation tag.
 The WebAPI controller and profile facade inject only the surfaces they consume. All-time and season
 fallback aggregates share the same optional `(startMatchDateMs, endMatchDateMs)` query path, preventing
 the two scopes from drifting while keeping the aggregation server-side.

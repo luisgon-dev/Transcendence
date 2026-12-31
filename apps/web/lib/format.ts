@@ -88,7 +88,9 @@ export function plural(count: number | null | undefined, noun: string): string {
   return count === 1 ? noun : `${noun}s`;
 }
 
-export function formatRelativeTime(timestamp: number | null | undefined): string {
+const calendarDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+export function formatRelativeTime(timestamp: number | null | undefined, { dateAfterDays }: { dateAfterDays?: number } = {}): string {
   if (timestamp == null || !Number.isFinite(timestamp)) return "";
   const now = Date.now();
   const diffMs = now - timestamp;
@@ -102,6 +104,7 @@ export function formatRelativeTime(timestamp: number | null | undefined): string
   if (hours < 24) return `${hours}h ago`;
 
   const days = Math.floor(hours / 24);
+  if (dateAfterDays && days >= dateAfterDays && Math.abs(timestamp) <= 8.64e15) return calendarDay.format(timestamp);
   if (days < 30) return `${days}d ago`;
 
   return `${Math.floor(days / 30)}mo ago`;

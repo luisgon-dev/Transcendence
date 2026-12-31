@@ -398,7 +398,7 @@ export function useMatchHistory({
 
   useEffect(() => {
     if (!history || !expandedMatchId) return;
-    if (visibleMatches.some((match) => match.matchId === expandedMatchId)) return;
+    if (visibleMatches.some((match) => match.matchId === expandedMatchId && !match.summaryOnly)) return;
     setExpandedMatchId(null);
   }, [expandedMatchId, history, visibleMatches]);
 
@@ -471,7 +471,6 @@ export function useMatchHistory({
     setQueue: (value: string) => { setQueue(value); setPage(1); },
     setChampionFilter: (value: string) => { setChampionFilter(value); setPage(1); },
     setSort: (value: MatchSortOption) => { setSort(value); setPage(1); },
-    previousPage: () => setPage((value) => Math.max(1, value - 1)),
-    nextPage: () => setPage((value) => value + 1)
+    setPage
   };
 }

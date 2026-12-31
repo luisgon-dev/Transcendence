@@ -15602,11 +15602,11 @@
           "kills",
           "matchDate",
           "matchId",
-          "performance",
           "queueId",
           "queueType",
           "runes",
           "runesDetail",
+          "summaryOnly",
           "summonerSpell1Id",
           "summonerSpell2Id",
           "visionScore",
@@ -15701,9 +15701,13 @@
               {
                 "$ref": "#/components/schemas/MatchPerformanceSummary"
               }
-            ]
+            ],
+            "nullable": true
           },
           "earlyEnd": {
+            "type": "boolean"
+          },
+          "summaryOnly": {
             "type": "boolean"
           }
         },

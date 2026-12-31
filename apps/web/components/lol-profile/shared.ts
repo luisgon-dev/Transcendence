@@ -187,6 +187,7 @@ export type MatchSummary = {
   runesDetail: MatchRuneDetail;
   performance?: MatchPerformance | null;
   earlyEnd?: boolean;
+  summaryOnly?: boolean;
 };
 
 export type MatchHistoryTotals = components["schemas"]["MatchHistoryTotals"];

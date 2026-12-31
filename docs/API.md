@@ -116,13 +116,19 @@ Profile responses include additional season/history metadata:
 - `totals` contains wins, losses, earlyEnds, kills, deaths, assists, damageToChamps, creepScore
   and durationSeconds for the entire filtered history. Games flagged by Riot for early surrender
   or remake appear in the list with `earlyEnd=true` and count toward `totalCount` and `earlyEnds`
-  only. Farm and duration omit records with no positive duration. History covers retained matches
-  and may have a different scope and time span from ranked season statistics.
-- Match summaries and match detail participants return seven inventory slots in their recorded
+  only. Farm and duration omit records with no positive duration. History includes both successful
+  retained games and older player summaries from every stored season. For each Riot match ID the
+  retained player row takes precedence before filtering, sorting and paging. Ranked season
+  statistics apply their own eligibility criteria.
+- `summaryOnly=true` means only the player's stored summary is available. It includes spells,
+  champion, role, game outcome and player statistics. The response has no team-relative
+  `performance`, `items` is empty and rune fields have no selections. Do not request a scoreboard
+  or infer that the player bought no items.
+- Detailed match rows and match detail participants return seven inventory slots in their recorded
   positions. Zero marks an empty slot. The trinket remains at index six.
 - Responses include stable `facets.queues` and `facets.championIds` collected across the summoner's
   full stored history, independent of the current page and active filters.
-- Each match includes `performance`, a team-relative impact readout:
+- Detailed matches include a team-relative `performance` score.
   - `score` is a deterministic `1.0` to `10.0` weighted percentile score within that match and team
   - `teamRank` / `teamSize` make the comparison scope explicit
   - `label` is `MVP` for the top-ranked player on the winning team, `ACE` for the top-ranked player on

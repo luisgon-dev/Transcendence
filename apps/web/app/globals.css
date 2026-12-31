@@ -583,7 +583,7 @@ body::before {
   .match-card-shell--loss {
     background: color-mix(in oklab, var(--t-loss) 5%, var(--t-surface));
   }
-  .match-card-shell:hover {
+  .match-card-shell:has(> button):hover {
     transform: translateY(-1px);
     border-color: var(--t-border-strong);
     box-shadow: var(--shadow-card);

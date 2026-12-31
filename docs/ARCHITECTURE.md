@@ -780,6 +780,8 @@ The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. 
   completed Ranked Solo/Duo games and no early surrender. One-trick evidence must meet the 30-of-50
   rule and be evaluated since the requested patch began. The scope includes all of these accounts'
   picks. A reviewed pro retains independent membership when their one-trick evidence expires.
+  The playrate worker applies the same patch eligibility query before taking a page of
+  pending players. Expired flags may hold a queue position but consume no refresh slots.
   Snapshots and cache keys are versioned. The projection stores the platform alongside champion
   counts and falls back to the live query until older rows are rebuilt. The build window counts
   distinct accounts and observations before applying the latest-25 and top-ten display limits.

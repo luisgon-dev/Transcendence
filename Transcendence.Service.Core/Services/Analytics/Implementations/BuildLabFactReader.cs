@@ -93,30 +93,54 @@ public sealed class BuildLabFactReader(TranscendenceContext db, ResearchClickHou
         return cells;
     }
 
-    private async Task<List<BuildLabReadCell>> ReadPatchCellsAsync(string patch, int champion, string role, int opponent,
+    private Task<List<BuildLabReadCell>> ReadPatchCellsAsync(string patch, int champion, string role, int opponent,
+        string region, long[] prefixes, BuildLabFamily[] families, CancellationToken ct) =>
+        ReadPatchCellsCoreAsync(patch, champion, role, opponent, region, prefixes, families, ct);
+
+    private async Task<List<BuildLabReadCell>> ReadPatchCellsCoreAsync(string patch, int champion, string role, int opponent,
         string region, long[] prefixes, BuildLabFamily[] families, CancellationToken ct)
     {
-        var result = await store.ExecuteAsync("""
-            SELECT Patch, scope.1 AS OpponentChampionId, scope.2 AS Region, d.PrefixHash AS PrefixHash, d.Family AS Family,
-                d.Stage AS Stage, d.ActionKey AS ActionKey, d.GoldBucket AS GoldBucket,
-                count() AS Games, sum(d.Win) AS Wins, sum(d.TimingSeconds) AS TimingSecondsSum
-            FROM (
-                SELECT Patch, Region AS SourceRegion, arrayJoin(Decisions) AS d
-                FROM research.match_decisions_v1 FINAL
-                WHERE Patch={patch:String} AND ChampionId={champion:Int32}
-            )
-            ARRAY JOIN arrayConcat([(0,'ALL')],
-                if(d.Narrow AND d.Opponent>0 AND d.Opponent={opponent:Int32}, [(d.Opponent,'ALL')], []),
-                if(d.Narrow AND SourceRegion!='' AND SourceRegion={region:String} AND {region:String}!='ALL',
-                    [(0, SourceRegion)], [])) AS scope
-            WHERE d.Role={role:String} AND d.PrefixHash IN {prefixes:Array(Int64)} AND d.Family IN {families:Array(Int16)}
-            GROUP BY Patch, scope, d.PrefixHash, d.Family, d.Stage, d.ActionKey, d.GoldBucket FORMAT JSONEachRow
-            """, ct, new Dictionary<string, string>
-            {
-                ["patch"] = patch, ["champion"] = champion.ToString(CultureInfo.InvariantCulture),
-                ["role"] = role, ["opponent"] = opponent.ToString(CultureInfo.InvariantCulture), ["region"] = region,
-                ["prefixes"] = "[" + string.Join(',', prefixes) + "]", ["families"] = "[" + string.Join(',', families.Select(f => (short)f)) + "]"
-            });
+        // Columnar ARRAY JOIN skips decoding unused tuple fields (Region, Narrow, Opponent on global
+        // reads) and avoids the arrayConcat + second ARRAY JOIN explosion when no narrow scope is asked.
+        var sql = opponent == 0 && region == "ALL"
+            ? """
+              SELECT Patch, 0 AS OpponentChampionId, 'ALL' AS Region, prefix AS PrefixHash, kind AS Family,
+                  slot AS Stage, action AS ActionKey, bucket AS GoldBucket,
+                  count() AS Games, sum(won) AS Wins, sum(seconds) AS TimingSecondsSum
+              FROM research.match_decisions_v1 FINAL
+              ARRAY JOIN Decisions.Role AS role, Decisions.PrefixHash AS prefix, Decisions.Family AS kind,
+                  Decisions.Stage AS slot, Decisions.ActionKey AS action, Decisions.GoldBucket AS bucket,
+                  Decisions.Win AS won, Decisions.TimingSeconds AS seconds
+              WHERE Patch={patch:String} AND ChampionId={champion:Int32}
+                  AND role={role:String} AND prefix IN {prefixes:Array(Int64)} AND kind IN {families:Array(Int16)}
+              GROUP BY Patch, prefix, kind, slot, action, bucket FORMAT JSONEachRow
+              """
+            : """
+              SELECT Patch, scope.1 AS OpponentChampionId, scope.2 AS Region, prefix AS PrefixHash, kind AS Family,
+                  slot AS Stage, action AS ActionKey, bucket AS GoldBucket,
+                  count() AS Games, sum(won) AS Wins, sum(seconds) AS TimingSecondsSum
+              FROM (
+                  SELECT Patch, Region AS SourceRegion, role, op, prefix, kind, slot, action, bucket, won, seconds, narrow
+                  FROM research.match_decisions_v1 FINAL
+                  ARRAY JOIN Decisions.Role AS role, Decisions.Opponent AS op, Decisions.PrefixHash AS prefix,
+                      Decisions.Family AS kind, Decisions.Stage AS slot, Decisions.ActionKey AS action,
+                      Decisions.GoldBucket AS bucket, Decisions.Win AS won, Decisions.TimingSeconds AS seconds,
+                      Decisions.Narrow AS narrow
+                  WHERE Patch={patch:String} AND ChampionId={champion:Int32}
+                      AND role={role:String} AND prefix IN {prefixes:Array(Int64)} AND kind IN {families:Array(Int16)}
+              )
+              ARRAY JOIN arrayConcat([(0,'ALL')],
+                  if(narrow AND op>0 AND op={opponent:Int32}, [(op,'ALL')], []),
+                  if(narrow AND SourceRegion!='' AND SourceRegion={region:String} AND {region:String}!='ALL',
+                      [(0, SourceRegion)], [])) AS scope
+              GROUP BY Patch, scope, prefix, kind, slot, action, bucket FORMAT JSONEachRow
+              """;
+        var result = await store.ExecuteAsync(sql, ct, new Dictionary<string, string>
+        {
+            ["patch"] = patch, ["champion"] = champion.ToString(CultureInfo.InvariantCulture),
+            ["role"] = role, ["opponent"] = opponent.ToString(CultureInfo.InvariantCulture), ["region"] = region,
+            ["prefixes"] = "[" + string.Join(',', prefixes) + "]", ["families"] = "[" + string.Join(',', families.Select(f => (short)f)) + "]"
+        });
         return ResearchClickHouse.ReadRows<BuildLabReadCell>(result);
     }
 

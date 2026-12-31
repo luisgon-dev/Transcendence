@@ -81,6 +81,76 @@ public class ChampionMatchupStatsEquivalenceTests
     }
 
     [Fact]
+    public async Task Matchups_OnlyUseOneMatchedClockSecondPerPair_InBothPaths()
+    {
+        await using var ctx = await SeededAsync();
+        var db = ctx.Db;
+        foreach (var id in new[] { "shift", "both", "early", "flagged", "stale", "future", "mismatch", "bad", "partial" })
+        {
+            SeedLanePair(db, id, 501, "EMERALD", "TOP", win: true, opponent: 502,
+                (cg: 5500, cx: 6000, og: 5100, ox: 5900, at: T0));
+            var match = db.Matches.Local.Single(row => row.MatchId == id);
+            var frames = db.MatchParticipantTimelineSnapshots.Local.Where(frame => frame.MatchId == match.Id).ToList();
+            var own = frames.Single(frame => frame.ParticipantId == 1);
+            if (id == "early") match.Duration = 899;
+            if (id == "flagged") own.QualityFlags = "PRIOR_FRAME|SHORT_GAME";
+            if (id == "bad") own.Xp = -1;
+            if (id == "mismatch") own.FrameTimestampMs = 900_010;
+            if (id is "shift" or "stale" or "partial") frames.ForEach(frame => frame.FrameTimestampMs = 840_248);
+            if (id == "future") frames.ForEach(frame => frame.FrameTimestampMs = 901_000);
+            if (id is not ("shift" or "both" or "partial")) continue;
+            foreach (var frame in frames)
+            {
+                if (id == "partial" && frame.ParticipantId == 2) continue;
+                var alternate = NewSnapshot(match, frame.ParticipantId, frame.ParticipantId == 1 ? 5100 : 5300,
+                    frame.ParticipantId == 1 ? 6400 : 6100, id == "shift" ? T0.AddMinutes(1) : T0.AddHours(1));
+                alternate.MinuteMark = 16;
+                alternate.FrameTimestampMs = 900_999;
+                db.MatchParticipantTimelineSnapshots.Add(alternate);
+            }
+        }
+        await db.SaveChangesAsync();
+        await Refresher(db).RefreshMatchupsAsync(Patch, default);
+        var service = Service(db);
+        var raw = await service.ComputeMatchupsAsync(501, "TOP", null, null, Patch, default);
+        var stored = await service.ComputeMatchupsFromStatsAsync(501, "TOP", null, null, Patch, default);
+        stored.Should().BeEquivalentTo(raw);
+        var row = stored.AllMatchups.Should().ContainSingle().Which;
+        row.Games.Should().Be(9);
+        row.Wins.Should().Be(9);
+        row.TimelineGames.Should().Be(2);
+        row.AvgGoldDiffAt15.Should().Be(100);
+        row.AvgXpDiffAt15.Should().Be(200);
+        stored.TimelineDataFreshnessUtc.Should().Be(T0.AddMinutes(1));
+    }
+
+    [Fact]
+    public async Task Matchups_LegacyGenerationsKeepWinsAndRequireANewClockBeforePublishingLeads()
+    {
+        await using var ctx = await SeededAsync();
+        var db = ctx.Db;
+        var service = Service(db);
+        await Refresher(db).RefreshMatchupsAsync(Patch, default);
+        var original = await service.ComputeMatchupsFromStatsAsync(100, "MIDDLE", null, null, Patch, default);
+        var originalIds = await db.ChampionMatchupFacts.Select(f => f.Id).ToArrayAsync();
+        db.ChangeTracker.Clear();
+        await db.Set<ChampionMatchupSourceScanCursor>().Where(c => c.Scope == MatchupLaneClock.Scope).ExecuteDeleteAsync();
+        var legacy = await service.ComputeMatchupsFromStatsAsync(100, "MIDDLE", null, null, Patch, default);
+        legacy.AllMatchups.Select(x => (x.Games, x.Wins)).Should().Equal(original.AllMatchups.Select(x => (x.Games, x.Wins)));
+        legacy.TimelineSampleSize.Should().Be(0);
+        legacy.TimelineDataFreshnessUtc.Should().BeNull();
+        legacy.AllMatchups.Should().OnlyContain(x => x.AvgGoldDiffAt15 == null && x.AvgXpDiffAt15 == null);
+        // Even unchanged observed values need one recheck before a new publication.
+        await Refresher(db).RefreshMatchupsAsync(Patch, default);
+        var verified = await service.ComputeMatchupsFromStatsAsync(100, "MIDDLE", null, null, Patch, default);
+        verified.Should().BeEquivalentTo(original);
+        var repairedIds = await db.ChampionMatchupFacts.Select(f => f.Id).ToArrayAsync();
+        repairedIds.Except(originalIds).Should().HaveCount(16);
+        await Refresher(db).RefreshMatchupsAsync(Patch, default);
+        (await db.ChampionMatchupFacts.Select(f => f.Id).ToArrayAsync()).Should().BeEquivalentTo(repairedIds);
+    }
+
+    [Fact]
     public async Task Matchups_SingleChampionTimeout_RetriesOnceWithALongerBudget()
     {
         var timeouts = new TimeoutFirstMatchupAggregation();

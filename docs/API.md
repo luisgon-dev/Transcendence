@@ -494,7 +494,7 @@ not outrank supported pairings. The same `synergies` payload is included by the 
 Additional analytics fields:
 - Tier list and champion winrate surfaces include queue-scoped `banRate`.
 - Champion winrate rows include `roleRank` and `rolePopulation` when resolvable.
-- Matchups include `allMatchups[]` in addition to `counters[]` and `favorableMatchups[]`. Each row reports `games`, `wins`, `losses` and `winRate` for the requested champion. The champion’s average lead at minute 15 (`avgGoldDiffAt15` and `avgXpDiffAt15`) uses only the `timelineGames` with snapshots for both opponents. Zero paired snapshots means no lead estimate. Older persisted rows may omit the count.
+- Matchups include `allMatchups[]` in addition to `counters[]` and `favorableMatchups[]`. Each row reports `games`, `wins`, `losses` and `winRate` for the requested champion. The average lead at 15:00 (`avgGoldDiffAt15` and `avgXpDiffAt15`) uses only the `timelineGames` with nonnegative values for both opponents at the same recorded millisecond in 900000–900999. Games shorter than 900 seconds and frames marked `SHORT_GAME` supply no lane evidence. Missing or unverified pairs leave game outcomes intact. Zero verified pairs means both averages and timeline freshness are null.
 - Newly computed timeline totals and coverage use the opponents included in `allMatchups` after applying the adaptive minimum. Older stored results without per-row counts can still carry totals from before that filter.
 - Matchup responses include timeline quality metadata:
   - `timelineCoverageRatio`

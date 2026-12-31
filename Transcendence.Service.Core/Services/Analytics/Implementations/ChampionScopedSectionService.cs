@@ -27,7 +27,8 @@ public sealed class ChampionScopedSectionService(
     internal const string BuildOutput = "profile-build-result-v1";
     internal const string DefaultBuildSample = "profile-build-sample-v1";
     internal const string MatchupDemand = "profile-matchup-demand-v1";
-    internal const string MatchupOutput = "profile-matchup-result-v1";
+    private const string LegacyMatchupOutput = "profile-matchup-result-v1";
+    internal const string MatchupOutput = "profile-matchup-result-v2";
 
     internal const int PendingLimit = 96;
     internal const int OutputLimitPerSection = 256;
@@ -402,7 +403,8 @@ public sealed class ChampionScopedSectionService(
 
         await DeleteOldestAsync(Demands.Where(row => row.ComputedAtUtc <= now - DemandLifetime), PendingLimit, ct);
         var results = db.AnalyticsResponseSnapshots
-            .Where(row => row.Feature == BuildOutput || row.Feature == DefaultBuildSample || row.Feature == MatchupOutput);
+            .Where(row => row.Feature == BuildOutput || row.Feature == DefaultBuildSample ||
+                          row.Feature == MatchupOutput || row.Feature == LegacyMatchupOutput);
         await DeleteOldestAsync(results.Where(row => row.ComputedAtUtc <= now - ResultLifetime), 32, ct);
         await transaction.CommitAsync(ct);
     }

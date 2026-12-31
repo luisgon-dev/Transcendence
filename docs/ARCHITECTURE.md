@@ -446,6 +446,16 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
   patch, as does an error that leaves the commit outcome uncertain.
   New matchup facts and aggregates use UUIDv7 to keep successive inserts close together in
   PostgreSQL primary-key indexes. Existing IDs and the timestamp-plus-ID cursor stay valid.
+- Matchup computation reads minute marks 15 and 16. It requires a matched pair from the
+  15:00 clock second, preferring mark 15. Older collectors recorded 15:00.xxx under mark 16.
+  The patch lock protects a per-patch `LANE_15_V2` cursor. Its fixed scan upper bound marks
+  the start of clock validation. Both the SQL and paged rollups retain game counts and accept
+  lane evidence only from facts updated since that bound. Pre-cutover generations still serve
+  outcomes with no verified lane sample. Normal source pages revisit earlier timeline-bearing
+  ledgers within the existing pressure limits. Rechecking a previously counted pair stamps
+  the new evidence once, including when the values match by coincidence. Archived outcomes
+  remain usable even when the original frames have left the raw store. Scoped matchup results
+  use v2 and the direct read cache uses v3.
 - Champion analytics use HybridCache (L1 in-memory 1h / L2 Redis 24h via `AnalyticsCacheOptions`). Cache keys vary by champion × role × rankTier × region × patch, so the pre-warm set must match what the frontend actually requests or real reads cold-compute (3–6s) on every miss.
 - `RefreshChampionAnalyticsJob` pre-warms win-rate/build/matchup (and, bounded, pro-build) aggregates for the top champions per role **at the page-default tier** — `Jobs:RefreshChampionAnalytics:PreWarmRankTier` (default `EMERALD_PLUS`), the same tier the champion page reads — instead of the all-ranks key the page never requests by default. Win rates are warmed with no role filter (the profile endpoint reads the full by-role table to resolve the most-played lane).
 - Pro-builds pre-warming is gated by `PreWarmProBuilds` and bounded separately by `ProBuildChampionsPerRoleToPreWarm` (default 8, lower than the standard `ChampionsPerRoleToPreWarm`) because the pro-builds compute is heavier; it warms the role-scoped (most-played-lane) default that the pro-builds page lands on.

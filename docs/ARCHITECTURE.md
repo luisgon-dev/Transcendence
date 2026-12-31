@@ -457,6 +457,9 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - Matchup generation pauses between rank or champion batches under hard pressure. A successful
   tick keeps cached entries when the active generation is unchanged. Promotion invalidates the
   patch, as does an error that leaves the commit outcome uncertain.
+  Global Solo/Duo matchup reads and warmers resolve the active Ready generation ID before
+  each cache lookup or write. A promotion changes both keys immediately, including when
+  the first publication replaces a cached fallback. In-progress generations stay invisible.
   New matchup facts and aggregates use UUIDv7 to keep successive inserts close together in
   PostgreSQL primary-key indexes. Existing IDs and the timestamp-plus-ID cursor stay valid.
 - Matchup computation reads minute marks 15 and 16. It requires a matched pair from the

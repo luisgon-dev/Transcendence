@@ -10,6 +10,7 @@ describe("site navigation", () => {
   it("exposes the current section, respects the Build Lab flag and returns focus on Escape", async () => {
     const user = userEvent.setup();
     const { rerender } = render(<SiteHeaderClient>Account</SiteHeaderClient>);
+    expect(screen.getByRole("link", { name: /Transcendence League of Legends home/i }).getAttribute("href")).toBe("/");
     const trigger = screen.getByRole("button", { name: /Menu/ });
     await user.click(trigger);
     const menu = within(await screen.findByRole("navigation", { name: "All tools" }));

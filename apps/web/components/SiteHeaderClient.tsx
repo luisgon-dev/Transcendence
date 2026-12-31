@@ -72,17 +72,17 @@ export function SiteHeaderClient({
       <div className="mx-auto flex w-full max-w-[1440px] items-center gap-1 px-3 py-2 sm:gap-2 sm:px-6 sm:py-3 xl:gap-4">
         <Link
           href="/"
-          aria-label="Transcendence home"
           className="group -ml-1 mr-auto inline-flex min-h-11 min-w-0 items-center gap-2 rounded-md px-1 py-1 touch-manipulation focus-visible:ring-2 focus-visible:ring-primary sm:gap-3"
         >
           <BrandMark className="h-9 w-9 shrink-0 transition group-hover:scale-105" />
-          <div className="hidden min-w-0 gap-0.5 min-[360px]:grid">
+          <div className="sr-only min-w-0 gap-0.5 min-[360px]:not-sr-only min-[360px]:grid">
             <span className="type-wordmark truncate text-fg">Transcendence</span>
-            <span className="type-overline hidden items-center gap-2 text-muted sm:inline-flex">
-              <span className="hidden xl:inline">League of Legends</span>
+            <span className="type-overline sr-only items-center gap-2 text-muted sm:not-sr-only sm:inline-flex">
+              <span className="sr-only xl:not-sr-only">League of Legends</span>
               {patch ? <span className="type-tabular text-fg/70">Patch {patch}</span> : null}
             </span>
           </div>
+          <span className="sr-only">home</span>
         </Link>
 
         <nav aria-label="Primary" className="hidden shrink-0 items-center lg:flex">

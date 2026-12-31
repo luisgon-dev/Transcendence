@@ -9,6 +9,7 @@ import { BuildSummary, RecommendedBuild, StageList, stageNote, type Lookups, typ
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { championHref } from "@/lib/championLinks";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Select } from "@/components/ui/Select";
 import {
@@ -42,6 +43,7 @@ import {
 } from "@/lib/staticData";
 
 type ChampionOption = { championId: number; slug: string; name: string };
+const LOAD_ERROR = "The stats service didn’t return results. Your filters and build are still here.";
 // Full labels from sm up; a phone splits the control three ways and the long ones would wrap.
 const MODE_LABELS: Record<BuildLabMode, { short: string; full: string }> = {
   supported: { short: "Supported", full: "Best supported" },
@@ -104,16 +106,26 @@ export function BuildLab({
   runes: RuneLookup;
   spellVersion: string;
   spells: SpellLookup;
-  initialResponse: BuildLabResponse;
+  initialResponse: BuildLabResponse | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { state, issues: linkIssues } = useMemo(() => readBuildLabUrl(searchParams), [searchParams]);
-  const [response, setResponse] = useState(initialResponse);
-  const [loading, setLoading] = useState(false);
-  const [requestError, setRequestError] = useState<string | null>(null);
+  const query = buildLabRequestQuery(state).toString();
+  const [attempt, setAttempt] = useState(0);
+  const key = `${championId}:${attempt}:${query}`;
+  // The server already fetched the initial URL. A different set of filters must never
+  // display its recommendation, even for the render before an effect begins.
+  const [result, setResult] = useState(() => ({
+    key, body: initialResponse, error: initialResponse ? null : LOAD_ERROR
+  }));
+  const loading = key !== result.key;
+  const response = loading ? null : result.body;
   const [selectionError, setSelectionError] = useState<string | null>(null);
-  const role = state.role ?? normalizeBuildLabRole(response.context.role);
+  const role = state.role ?? normalizeBuildLabRole(response?.context.role);
+  const opponent = champions.find((entry) => entry.championId === state.opponentChampionId);
+  const coverage = response?.coverage;
+  const optionsCoverage = result.body?.coverage ?? initialResponse?.coverage;
   const lookups: Lookups = { items, runes, spells, itemVersion, spellVersion };
 
   const championOptions = useMemo(
@@ -129,41 +141,27 @@ export function BuildLab({
     ],
     [championId, champions]
   );
-  const regionOptions = useMemo(
-    () => buildLabRegionOptions(response.coverage.includedRegions, state.region),
-    [response.coverage.includedRegions, state.region]
-  );
-  // The request depends only on what conditions a decision, so a terminal pick does not refetch.
-  const requestKey = buildLabRequestQuery(state).toString();
+  const regionOptions = buildLabRegionOptions(optionsCoverage?.includedRegions ?? [], state.region);
 
   useEffect(() => {
+    if (!loading) return;
     const controller = new AbortController();
-    setLoading(true);
-    setRequestError(null);
-    fetch(`/api/trn/public/lol/analytics/build-lab/${championId}?${requestKey}`, {
-      cache: "no-store",
-      signal: controller.signal
-    })
-      .then(async (result) => {
-        if (!result.ok) {
-          throw new Error(
-            (await problemDetail(result)) ?? "Couldn't update results for these filters."
-          );
-        }
-        return (await result.json()) as BuildLabResponse;
-      })
-      .then((body) => {
-        if (!controller.signal.aborted) setResponse(body);
-      })
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        setRequestError(error instanceof Error ? error.message : "Couldn't load Build Lab. Try again shortly.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    async function read() {
+      try {
+        const res = await fetch(`/api/trn/public/lol/analytics/build-lab/${championId}?${query}`, {
+          cache: "no-store",
+          signal: controller.signal
+        });
+        const body = res.ok ? (await res.json()) as BuildLabResponse | null : null;
+        const error = body ? null : (res.status === 400 && await problemDetail(res)) || LOAD_ERROR;
+        if (!controller.signal.aborted) setResult({ key, body, error });
+      } catch {
+        if (!controller.signal.aborted) setResult({ key, body: null, error: LOAD_ERROR });
+      }
+    }
+    void read();
     return () => controller.abort();
-  }, [championId, requestKey]);
+  }, [championId, key, loading, query]);
 
   // Incremental selection uses replace: locking six items must not bury the previous page under six
   // history entries. Only the champion switch (a different route) pushes.
@@ -181,16 +179,15 @@ export function BuildLab({
     updateState(result.state);
   }
 
-  const stages = response.stages;
-  const coverage = response.coverage;
+  const patches = optionsCoverage?.includedPatches ?? [];
   const patchOptions = [
     { value: "recent", label: "Recent patches" },
-    ...coverage.includedPatches.map((patch) => ({ value: patch, label: patch })),
-    ...(state.patch && !coverage.includedPatches.includes(state.patch)
+    ...patches.map((patch) => ({ value: patch, label: patch })),
+    ...(state.patch && !patches.includes(state.patch)
       ? [{ value: state.patch, label: state.patch }]
       : [])
   ];
-  const pooled = !state.patch && coverage.includedPatches.length > 1;
+  const pooled = (coverage?.includedPatches.length ?? 0) > 1;
 
   return (
     // min-w-0: a grid item defaults to min-width:auto, which let a wide child widen the whole page.
@@ -273,7 +270,8 @@ export function BuildLab({
               onValueChange={(value) =>
                 updateState({
                   ...state,
-                  opponentChampionId: value === "none" ? undefined : Number(value)
+                opponentChampionId: value === "none" ? undefined : Number(value),
+                region: undefined
                 })
               }
               ariaLabel="Lane opponent"
@@ -283,10 +281,10 @@ export function BuildLab({
           <label className="grid min-w-0 gap-1.5">
             <span className="type-kicker text-muted">Region</span>
             <Select
-              value={state.region ?? "ALL"}
+              value={state.opponentChampionId ? "ALL" : state.region ?? "ALL"}
               options={regionOptions}
               onValueChange={(region) =>
-                updateState({ ...state, region: region === "ALL" ? undefined : region })
+                updateState({ ...state, region: region === "ALL" ? undefined : region, opponentChampionId: undefined })
               }
               ariaLabel="Region"
               className="w-full"
@@ -305,6 +303,9 @@ export function BuildLab({
             />
           </label>
         </div>
+        {state.opponentChampionId ? (
+          <p className="text-xs text-muted">Matchup results use all regions. Choosing a region clears the lane opponent.</p>
+        ) : null}
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <SegmentedControl
             value={state.section}
@@ -336,26 +337,20 @@ export function BuildLab({
       </section>
 
       <section className="overflow-hidden rounded-card border border-border/60 bg-surface">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border/50 px-4 py-3">
-          <span className="type-kicker text-fg/70" aria-live="polite">
-            {loading ? "Updating results…" : buildLabRegionLabel(response.context.requestedRegion)}
-          </span>
-          <span className="text-xs text-muted">
-            {coverage.includedPatches.length === 0
-              ? "No patches counted yet"
-              : pooled
-                ? `Patches ${coverage.includedPatches.join(", ")} · older games count less only where the patch changed them`
-                : `Patch ${coverage.includedPatches[0]}`}
-          </span>
-          <span className="text-xs text-muted">
-            {formatCompactCount(coverage.countedMatches)} games · all tracked ranks
-          </span>
-          {coverage.lastCountedAtUtc ? (
-            <span className="text-xs text-muted">
-              Updated {formatCountedAt(coverage.lastCountedAtUtc)}
+        {response && coverage ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-border/50 px-4 py-3 text-xs text-muted">
+            <span className="type-kicker text-fg/80">
+              {opponent ? `vs. ${opponent.name} · ` : ""}{buildLabRegionLabel(response.context.requestedRegion)}
             </span>
-          ) : null}
-        </div>
+            {coverage.includedPatches.length > 0 ? (
+              <span>{pooled ? `Patches ${coverage.includedPatches.join(", ")}` : `Patch ${coverage.includedPatches[0]}`}</span>
+            ) : null}
+            <span>All tracked ranks</span>
+            {coverage.lastCountedAtUtc ? (
+              <span className="sm:ml-auto">Updated {formatCountedAt(coverage.lastCountedAtUtc)}</span>
+            ) : null}
+          </div>
+        ) : null}
 
         {linkIssues.length > 0 ? (
           <div
@@ -368,7 +363,7 @@ export function BuildLab({
           </div>
         ) : null}
 
-        {response.available && response.summary ? (
+        {response?.available && response.summary ? (
           <RecommendedBuild
             summary={response.summary}
             lookups={lookups}
@@ -405,10 +400,17 @@ export function BuildLab({
           </p>
         ) : null}
 
-        {requestError ? (
+        {loading ? (
+          <div className="grid min-h-48 content-start gap-3 p-4" role="status">
+            <span className="text-sm text-muted">Updating {championName} {SECTION_LABELS[state.section].toLowerCase()}…</span>
+            <Skeleton className="h-14 w-full rounded-control" />
+            <Skeleton className="h-14 w-full rounded-control" />
+          </div>
+        ) : !response ? (
           <EmptyState
-            title="Couldn’t update Build Lab"
-            description={requestError}
+            title="Couldn’t load Build Lab"
+            description={result.error ?? LOAD_ERROR}
+            action={<Button size="sm" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>}
             className="m-4"
           />
         ) : !response.available ? (
@@ -439,7 +441,7 @@ export function BuildLab({
           />
         ) : (
           <div className="divide-y divide-border/50">
-            {stages.map((stage) => {
+            {response.stages.map((stage) => {
               const note = stageNote(stage, response);
               return (
                 <section key={`${stage.family}-${stage.stage}`} aria-labelledby={`stage-${stage.family}-${stage.stage}`}>
@@ -460,7 +462,7 @@ export function BuildLab({
                           {note}
                         </span>
                       ) : null}
-                      {formatCompactCount(stage.games)} games · {formatPercent(stage.winRate)} win rate
+                      {stage.games.toLocaleString("en-US", { maximumFractionDigits: 2 })} {pooled ? "weighted games" : "games"} · {formatPercent(stage.winRate)} win rate
                     </span>
                   </div>
                   <StageList
@@ -476,11 +478,15 @@ export function BuildLab({
         )}
       </section>
 
-      <p className="max-w-3xl text-xs leading-5 text-muted">
-        Adjusted win rate compares choices made at similar gold leads or deficits. Choices marked “Few games”
-        have a wider range of likely win rates. Matchup and region results draw on a wider pool of games
-        until they have enough of their own.
-      </p>
+      <div className="grid gap-1.5 text-xs leading-relaxed text-muted">
+        <p>Adjusted win rate compares choices at similar gold leads or deficits. “Few games” marks less certain estimates.</p>
+        {pooled ? (
+          <p>Game counts are weighted. Older games count less when a patch changed this champion or choice.</p>
+        ) : null}
+        {coverage && coverage.countedMatches > 0 ? (
+          <p>The full dataset covers {formatCompactCount(coverage.countedMatches)} games across all champions and regions. Each step shows its own sample.</p>
+        ) : null}
+      </div>
     </div>
   );
 }

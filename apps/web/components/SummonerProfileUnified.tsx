@@ -301,8 +301,7 @@ export function SummonerProfileClient({
                   historyError: matches.historyError,
                   visibleMatches: matches.visibleMatches,
                   onRetry: matches.retryHistory,
-                  onPreviousPage: matches.previousPage,
-                  onNextPage: matches.nextPage
+                  onPageChange: matches.setPage
                 }}
                 expansion={{
                   expandedMatchId: matches.expandedMatchId,

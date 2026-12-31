@@ -154,8 +154,9 @@ public record RecentMatchSummary(
     IReadOnlyList<int> Items,  // 7 item IDs (6 items + trinket), 0 for empty slots
     MatchRuneSummary Runes,
     MatchRuneDetail RunesDetail,
-    MatchPerformanceSummary Performance,
-    bool EarlyEnd = false
+    MatchPerformanceSummary? Performance,
+    bool EarlyEnd = false,
+    bool SummaryOnly = false
 );
 
 /// <summary>

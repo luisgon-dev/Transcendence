@@ -77,6 +77,53 @@ public sealed class RecentMatchLoadoutRouteTests(PostgresIntegrationFixture fixt
     }
 
     [Fact]
+    public async Task RecentRoute_IncludesCompactSummariesWithoutDuplicatingRetainedDetailsOrInventingPerformance()
+    {
+        using var client = fixture.Factory.CreateClient();
+        var id = await SeedAsync(1);
+        await using var db = CreateContext();
+        var retained = await db.MatchParticipants.Include(p => p.Match).SingleAsync(p => p.SummonerId == id);
+        retained.TeamPosition = "BOTTOM";
+        var key = Guid.NewGuid().ToString("N");
+        SummonerMatchFact Summary(string matchId, int queue, int champion, long played) => new()
+        {
+            SummonerId = id, MatchId = matchId, SeasonKey = "2024", QueueId = queue, QueueType = queue.ToString(),
+            QueueFamily = "OTHER", ChampionId = champion, MatchDate = played, TeamPosition = "TOP",
+            Kills = 10, Assists = 13, Deaths = 3, TotalMinionsKilled = 140, DurationSeconds = 1200,
+            TotalDamageDealtToChampions = 35000, SummonerSpell1Id = 4, SummonerSpell2Id = 12
+        };
+        var older = Summary($"NA1_{key}_old", 480, 222, 10);
+        var newer = Summary($"NA1_{key}_new", 420, 103, 200000);
+        newer.GameEndedInEarlySurrender = true;
+        db.SummonerMatchFacts.AddRange(
+            Summary(retained.Match.MatchId, 450, 999, 500000), older, newer);
+        await db.SaveChangesAsync();
+
+        var route = $"/api/lol/summoners/{id}/matches/recent?pageSize=1";
+        var page = await GetAsync(client, route);
+        page["totalCount"]!.GetValue<int>().Should().Be(3);
+        page["items"]![0]!["matchId"]!.GetValue<string>().Should().Be(newer.MatchId);
+        page["totals"]!["earlyEnds"]!.GetValue<int>().Should().Be(1);
+        page["totals"]!["kills"]!.GetValue<long>().Should().Be(10);
+        page["facets"]!["championIds"]!.AsArray().Select(x => x!.GetValue<int>()).Should().Equal(103, 222, 266);
+        var full = (await GetAsync(client, route + "&page=2"))["items"]![0]!;
+        full["matchId"]!.GetValue<string>().Should().Be(retained.Match.MatchId);
+        full["performance"].Should().NotBeNull();
+        full["items"]!.AsArray().Should().HaveCount(7);
+        var summary = (await GetAsync(client, route + "&page=3"))["items"]![0]!;
+        summary["matchId"]!.GetValue<string>().Should().Be(older.MatchId);
+        summary["summaryOnly"]!.GetValue<bool>().Should().BeTrue();
+        summary["performance"].Should().BeNull();
+        summary["items"]!.AsArray().Should().BeEmpty();
+        summary["csPerMin"]!.GetValue<double>().Should().Be(7);
+        var filtered = await GetAsync(client, route + "&queueFamily=NORMAL_SR&role=TOP&sort=DMG_DESC");
+        filtered["totalCount"]!.GetValue<int>().Should().Be(1);
+        filtered["items"]![0]!["matchId"]!.GetValue<string>().Should().Be(older.MatchId);
+        (await GetAsync(client, route + "&queueIds=450"))["totalCount"]!.GetValue<int>().Should().Be(0);
+        (await GetAsync(client, route + "&championId=999"))["totalCount"]!.GetValue<int>().Should().Be(0);
+    }
+
+    [Fact]
     public async Task RecentRoute_ReusesLoadoutsAfterResponseInvalidation_AndAcrossFilters()
     {
         var recorder = new LoadoutReadRecorder();

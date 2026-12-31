@@ -61,11 +61,19 @@ SELECT gen_random_uuid(), '99.1', 'RANKED_SOLO_DUO', 'ALL', scope, role, champio
 FROM grade_rows
 ON CONFLICT DO NOTHING;
 
+-- Rolling qualification includes games before this patch. Account 2 overlaps both groups.
+-- Account 4 has an old flag and must never change the current cohort.
 INSERT INTO "TrackedProSummoners" (
-  "Id", "Puuid", "PlatformRegion", "IsActive", "IsPro", "IsHighEloOtp", "Source", "CreatedAtUtc", "UpdatedAtUtc"
+  "Id", "Puuid", "PlatformRegion", "IsActive", "IsPro", "IsHighEloOtp", "Source", "CreatedAtUtc", "UpdatedAtUtc",
+  "OtpChampionId", "OtpGames", "OtpSampleSize", "OtpEvaluatedAtUtc"
 )
 SELECT gen_random_uuid(), "Puuid", "PlatformRegion", true,
-       "Puuid" IN ('perf-puuid-1','perf-puuid-2'), "Puuid" IN ('perf-puuid-2','perf-puuid-3'),
-       'release-stage', now(), now()
-FROM "Summoners" WHERE "Puuid" IN ('perf-puuid-1','perf-puuid-2','perf-puuid-3')
+       "Puuid" IN ('perf-puuid-1','perf-puuid-2'), "Puuid" <> 'perf-puuid-1',
+       'release-stage', now(), now(),
+       CASE WHEN "Puuid" <> 'perf-puuid-1' THEN 157 END,
+       CASE WHEN "Puuid" <> 'perf-puuid-1' THEN 30 END,
+       CASE WHEN "Puuid" <> 'perf-puuid-1' THEN 50 END,
+       CASE WHEN "Puuid" = 'perf-puuid-4' THEN now() - interval '14 days'
+            WHEN "Puuid" <> 'perf-puuid-1' THEN now() END
+FROM "Summoners" WHERE "Puuid" IN ('perf-puuid-1','perf-puuid-2','perf-puuid-3','perf-puuid-4')
 ON CONFLICT DO NOTHING;

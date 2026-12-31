@@ -841,18 +841,11 @@ body::before {
   .font-display,
   .font-heading { font-family: var(--font-display); }
 
-  /* The one allowed motion: a gentle staggered reveal on data load. Applied per
-     item with an inline animation-delay. Auto-disabled by the reduced-motion
-     block below (it zeroes animation-duration globally). */
+  /* Keep numbers at full contrast throughout the staggered motion, including
+     the delay when the next lane or tier has already entered the viewport. */
   @keyframes reveal-up {
-    from {
-      opacity: 0;
-      transform: translateY(8px);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
+    from { transform: translateY(8px); }
+    to { transform: none; }
   }
   .reveal-up {
     animation: reveal-up 380ms var(--ease-out-expo) both;

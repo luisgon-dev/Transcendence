@@ -3,11 +3,14 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Moq;
 using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Tests.Support;
 
@@ -84,6 +87,79 @@ public class ChampionBuildSnapshotTests
         aram.Role.Should().Be("ALL");
         aram.Builds.Should().NotBeEmpty();
         aram.Builds.Sum(build => build.Games).Should().BeLessThan(30, "Solo/Duo snapshots must not bleed into ARAM");
+    }
+
+    [Fact]
+    public async Task RefreshBuilds_AlternatesUnpublishedSmallPairsWithStaleRefreshesAndDrainsSmallBeforeNonOverdueLarge()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new SqliteCompatibleTranscendenceContext(
+            new DbContextOptionsBuilder<TranscendenceContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = DateTime.UtcNow;
+        var sourceStamp = now.AddMinutes(-30);
+        db.Patches.Add(new Patch { Version = Patch, ReleaseDate = now.AddDays(-10), DetectedAt = now.AddDays(-10), IsActive = true });
+        db.ChampionRoleTierStats.AddRange(
+            new ChampionRoleTierStat { Patch = Patch, ChampionId = 1, Role = "TOP", Games = 50, PlatformRegion = "NA1", RankTier = "EMERALD", ComputedAtUtc = sourceStamp },
+            new ChampionRoleTierStat { Patch = Patch, ChampionId = 2, Role = "TOP", Games = 50, PlatformRegion = "NA1", RankTier = "EMERALD", ComputedAtUtc = sourceStamp },
+            new ChampionRoleTierStat { Patch = Patch, ChampionId = 3, Role = "TOP", Games = 50, PlatformRegion = "NA1", RankTier = "EMERALD", ComputedAtUtc = sourceStamp },
+            new ChampionRoleTierStat { Patch = Patch, ChampionId = 4, Role = "BOTTOM", Games = 4000, PlatformRegion = "NA1", RankTier = "EMERALD", ComputedAtUtc = sourceStamp });
+        db.Set<ChampionBuildRefreshScope>().AddRange(
+            // Sentinel matching ChampionRoleTierStats.ComputedAtUtc so discovery does not reset seeded scopes.
+            new ChampionBuildRefreshScope { Patch = Patch, ChampionId = 0, Role = "", CompletedAtUtc = sourceStamp },
+            // Stale published pair (oldest AttemptedAtUtc) that previously starved retried unpublished pairs.
+            new ChampionBuildRefreshScope { Patch = Patch, ChampionId = 1, Role = "TOP", EligibleGames = 50, AttemptedAtUtc = now.AddHours(-8), PublishedRevision = Guid.NewGuid(), CompletedAtUtc = now.AddHours(-8) },
+            // Unpublished eligible pair that failed 3 minutes ago.
+            new ChampionBuildRefreshScope { Patch = Patch, ChampionId = 2, Role = "TOP", EligibleGames = 50, AttemptedAtUtc = now.AddMinutes(-3), PublishedRevision = Guid.Empty, CompletedAtUtc = null },
+            // Most recently attempted small pair was published => next run prefers unpublished pair 2 first.
+            new ChampionBuildRefreshScope { Patch = Patch, ChampionId = 3, Role = "TOP", EligibleGames = 50, AttemptedAtUtc = now.AddMinutes(-1), PublishedRevision = Guid.NewGuid(), CompletedAtUtc = now.AddMinutes(-1) },
+            // Large pair attempted 2 minutes ago (not overdue) => drains after small pairs.
+            new ChampionBuildRefreshScope { Patch = Patch, ChampionId = 4, Role = "BOTTOM", EligibleGames = 4000, AttemptedAtUtc = now.AddMinutes(-2), PublishedRevision = Guid.NewGuid(), CompletedAtUtc = now.AddHours(-8) });
+        await db.SaveChangesAsync();
+
+        var order = new List<int>();
+        var builds = new Mock<IChampionBuildComputeService>();
+        builds.Setup(x => x.ComputeBuildsAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), Patch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int id, string role, string? rank, string? _, string p, CancellationToken _) =>
+            {
+                if (rank == "EMERALD_PLUS") order.Add(id);
+                return new ChampionBuildsResponse(id, role, rank ?? "ALL", "ALL", p, [], []);
+            });
+        var refresher = new PrecomputedAnalyticsRefresher(db, builds.Object, ProService(db), Options.Create(new TieringOptions()),
+            NullLogger<PrecomputedAnalyticsRefresher>.Instance, precomputedOptions: Options.Create(new PrecomputedAnalyticsOptions { BuildPairsPerRun = 8, BuildLargePairGames = 2500 }));
+
+        // Pair 2 (unpublished, retried 3m ago) runs before stale published pair 1 because lastSmall (pair 3) was published.
+        await refresher.RefreshBuildsAsync(Patch, CancellationToken.None);
+        order.Should().Equal(2, 1);
+
+        // Now pair 2 is the last attempted small pair (unpublished) and large pair 4 is due and overdue (7h since last attempt).
+        order.Clear();
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 1)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddHours(-8)).SetProperty(x => x.CompletedAtUtc, now.AddHours(-8)));
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 2)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddMinutes(-3)).SetProperty(x => x.PublishedRevision, Guid.Empty).SetProperty(x => x.CompletedAtUtc, (DateTime?)null));
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 3)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddMinutes(-5)).SetProperty(x => x.CompletedAtUtc, now.AddMinutes(-5)));
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 4)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddHours(-7)).SetProperty(x => x.CompletedAtUtc, now.AddHours(-7)));
+        await refresher.RefreshBuildsAsync(Patch, CancellationToken.None);
+        // Large pair 4 is overdue -> runs first; lastSmall was unpublished pair 2 -> stale published pair 1 beats pair 2.
+        order.Should().Equal(4, 1, 2);
+
+        // Non-overdue large pair (attempted ~3m ago, still incomplete) drains AFTER small pairs.
+        order.Clear();
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 1)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddHours(-8)).SetProperty(x => x.CompletedAtUtc, now.AddHours(-8)));
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 2)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddMinutes(-3)).SetProperty(x => x.PublishedRevision, Guid.Empty).SetProperty(x => x.CompletedAtUtc, (DateTime?)null));
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 3)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddMinutes(-5)).SetProperty(x => x.CompletedAtUtc, now.AddMinutes(-5)));
+        await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == Patch && s.ChampionId == 4)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AttemptedAtUtc, now.AddMinutes(-3)).SetProperty(x => x.CompletedAtUtc, (DateTime?)null));
+        await refresher.RefreshBuildsAsync(Patch, CancellationToken.None);
+        order.Should().Equal(1, 2, 4);
     }
 
     private static ChampionBuildComputeService Service(TranscendenceContext db) =>

@@ -1,3 +1,6 @@
+using System.IO.Compression;
+using System.Text.Json;
+using Transcendence.Service.Core.Services.Analytics;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +23,101 @@ public sealed class ChampionScopedSectionHostTests(PostgresIntegrationFixture fi
     private static readonly CancellationToken Ct = CancellationToken.None;
     private const string Flex = "RANKED_FLEX";
     private const string Solo = "RANKED_SOLO_DUO";
+
+    [Fact]
+    public async Task Build_checkpoint_checks_legacy_bytes_before_reuse_and_still_detects_every_source_change()
+    {
+        var scope = new ChampionSectionScope("997.83", Solo, "NA1", "DIAMOND", "BOTTOM", 222).Normalize()!;
+        await using var host = fixture.Factory.Services.CreateAsyncScope();
+        var db = host.ServiceProvider.GetRequiredService<TranscendenceContext>();
+        AddGame(db, scope, 101, 3031);
+        await db.SaveChangesAsync();
+        var player = db.MatchParticipants.Local.Single(p => p.ChampionId == scope.ChampionId);
+        var ids = new[] { player.Id };
+        var source = new ChampionBuildInputSource(db, scope.Patch, scope.ChampionId, scope.Role!);
+        var work = new ChampionBuildWork { Id = Guid.NewGuid(), ChampionId = scope.ChampionId, Patch = scope.Patch, Role = scope.Role!, Buckets = 1 };
+        var owner = new ChampionBuildRefreshScope { Patch = work.Patch, ChampionId = work.ChampionId, Role = work.Role,
+            AttemptId = Guid.NewGuid(), AttemptedAtUtc = DateTime.UtcNow, EligibleGames = 1 };
+        try
+        {
+            // Simulate a participant predating the token migration. The original page
+            // contract hashes the ordered slot tuple, then hashes the row digests.
+            await db.Database.ExecuteSqlAsync($"UPDATE \"MatchParticipants\" SET \"LoadoutRevision\"=NULL WHERE \"Id\"={player.Id}");
+            var legacy = await db.Database.SqlQuery<string>($"""
+                SELECT 'v1.' || encode(sha256(convert_to(encode(sha256(convert_to(jsonb_build_array(
+                    p."Id",p."MatchId",p."ParticipantId",p."Win",p."SummonerSpell1Id",p."SummonerSpell2Id",
+                    'NA1',ARRAY['DIAMOND'],'(0,3031)',NULL,NULL,NULL,NULL,NULL)::text,'UTF8')),'hex'),'UTF8')),'hex') AS "Value"
+                FROM "MatchParticipants" p WHERE p."Id" = {player.Id}
+                """).SingleAsync();
+            var (revision, inputs) = await source.CaptureAsync(ids, Ct);
+            revision.Should().StartWith("v2.");
+            (await source.UpgradeAsync(ids, legacy, Ct)).Should().Be(revision);
+            (await source.VerifyAsync(ids, revision, Ct)).Should().BeTrue();
+            (await source.VerifyAsync([player.Id, Guid.NewGuid()], revision, Ct)).Should().BeFalse();
+            var bytes = await CompressAsync(inputs);
+            db.AddRange(work, owner, new ChampionBuildWorkPage
+            {
+                WorkId = work.Id, Bucket = 0, Number = 0, Members = player.Id.ToByteArray(), Revision = legacy, Inputs = bytes
+            });
+            await db.SaveChangesAsync();
+            var checkpoint = new ChampionBuildCheckpoint(db, owner, owner.AttemptId, null, null,
+                AnalyticsProjectionMode.Backfill, null, null, retainPublishedInputs: true);
+            var pages = db.Set<ChampionBuildWorkPage>().AsNoTracking().Where(p => p.WorkId == work.Id);
+            (await checkpoint.AdvanceAsync(1, TimeSpan.Zero, (_, _) => throw new InvalidOperationException("Upgrade only"), Ct)).Should().Be(0);
+            var upgraded = await pages.SingleAsync();
+            upgraded.Revision.Should().Be(revision);
+            upgraded.Inputs.Should().Equal(bytes);
+
+            await db.MatchParticipantItems.Where(i => i.MatchParticipantId == player.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(i => i.ItemId, 3078));
+            (await source.UpgradeAsync(ids, legacy, Ct)).Should().BeNull();
+            (await source.VerifyAsync(ids, revision, Ct)).Should().BeFalse();
+            await pages.ExecuteUpdateAsync(set => set.SetProperty(p => p.Revision, legacy));
+            await checkpoint.AdvanceAsync(1, TimeSpan.Zero, (_, _) => throw new InvalidOperationException("Recheck only"), Ct);
+            var invalid = await pages.SingleAsync();
+            invalid.Inputs.Should().BeNull();
+            invalid.Revision.Should().BeNull();
+            (await checkpoint.AdvanceAsync(1, TimeSpan.MaxValue, (fresh, _) =>
+            {
+                fresh.Single().Participant.Items.Should().Equal(3078);
+                return Task.FromResult(2);
+            }, Ct)).Should().Be(2);
+
+            var saved = (await pages.SingleAsync()).Revision!;
+            db.MatchParticipantRunes.Add(new MatchParticipantRune { MatchParticipantId = player.Id, RuneId = 8005, StyleId = 8000, PatchVersion = scope.Patch });
+            await db.SaveChangesAsync();
+            (await source.VerifyAsync(ids, saved, Ct)).Should().BeFalse();
+            saved = (await source.CaptureAsync(ids, Ct)).Revision;
+            db.MatchParticipantItemPurchases.Add(new MatchParticipantItemPurchase
+                { Match = player.Match, ParticipantId = 1, ItemId = 3078, TimestampMs = 588000 });
+            await db.SaveChangesAsync();
+            (await source.VerifyAsync(ids, saved, Ct)).Should().BeFalse();
+            saved = (await source.CaptureAsync(ids, Ct)).Revision;
+            db.MatchParticipantSkillOrders.Add(new MatchParticipantSkillOrder
+                { Match = player.Match, ParticipantId = 1, Sequence = "Q,E,W", FirstThree = "QEW", MaxOrder = "Q>W>E" });
+            await db.SaveChangesAsync();
+            (await source.VerifyAsync(ids, saved, Ct)).Should().BeFalse();
+            saved = (await source.CaptureAsync(ids, Ct)).Revision;
+            await db.Ranks.Where(r => r.SummonerId == player.SummonerId).ExecuteUpdateAsync(set => set.SetProperty(r => r.Tier, "GOLD"));
+            (await source.VerifyAsync(ids, saved, Ct)).Should().BeFalse();
+        }
+        finally
+        {
+            var summonerIds = db.MatchParticipants.Local.Select(p => p.SummonerId).ToArray();
+            await db.Set<ChampionBuildWork>().Where(w => w.Id == work.Id).ExecuteDeleteAsync();
+            await db.Set<ChampionBuildRefreshScope>().Where(s => s.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Matches.Where(row => row.Patch == scope.Patch).ExecuteDeleteAsync();
+            await db.Summoners.Where(s => summonerIds.Contains(s.Id)).ExecuteDeleteAsync();
+        }
+
+        static async Task<byte[]> CompressAsync(List<ChampionBuildInput> inputs)
+        {
+            using var encoded = new MemoryStream();
+            await using (var compressor = new BrotliStream(encoded, CompressionLevel.Fastest, true))
+                await JsonSerializer.SerializeAsync(compressor, inputs);
+            return encoded.ToArray();
+        }
+    }
 
     [Fact]
     public async Task Default_build_fills_one_page_from_eligible_players_within_the_bounded_window()

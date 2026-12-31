@@ -6334,6 +6334,7 @@ export interface components {
             winRate: number;
             /** Format: double */
             pickRate: number;
+            readonly isLowSample: boolean;
         };
         ChampionBuildsResponse: {
             /** Format: int32 */
@@ -6356,6 +6357,8 @@ export interface components {
             sampledGames?: number | null;
             /** Format: int32 */
             openingGames?: number | null;
+            /** Format: int32 */
+            eligibleGames?: number | null;
         };
         ChampionBuildsResponseChampionScopedSection: {
             state: components["schemas"]["ChampionSectionState"];

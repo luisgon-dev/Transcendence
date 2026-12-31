@@ -20,9 +20,8 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
 {
     private const string WinRateCacheKeyPrefix = "analytics:champion:winrates:";
     private const string TierListCacheKeyPrefix = "analytics:tierlist:v5:";
-    // v2: ordered, timing-aware sectioned builds (Build Analysis Overhaul). Bumped so stale
-    // pre-overhaul payloads are not served from cache.
-    private const string BuildsCacheKeyPrefix = "analytics:builds:v2:";
+    // Only grouped inventory items support a variant's record. The full denominator is separate.
+    private const string BuildsCacheKeyPrefix = "analytics:builds:v3:";
     private const string ProBuildsCacheKeyPrefix = "analytics:probuilds:v3:";
     private const string ProPlayrateCacheKeyPrefix = "analytics:proplayrate:v2:";
     private const string ProRosterCacheKeyPrefix = "analytics:proroster:";
@@ -544,8 +543,12 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
             AnalyticsCacheOptions,
             tags,
             cancellationToken: ct);
-        var sampleSize = response.Builds.Sum(x => Math.Max(0, x.Games));
-        return response with { Sample = BuildSampleMetadata(sampleSize, patchContext) };
+        var builds = BuildSnapshotSerialization.Normalize(response);
+        return builds with
+        {
+            Sample = builds.EligibleGames is { } games ? BuildSampleMetadata(games, patchContext)
+                : builds.Builds.Count == 0 ? BuildSampleMetadata(0, patchContext) : null
+        };
     }
 
     public async Task<ChampionProBuildsResponse> GetProBuildsAsync(

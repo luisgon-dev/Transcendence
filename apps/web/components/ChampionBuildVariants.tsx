@@ -1,7 +1,8 @@
 import type { components } from "@transcendence/api-client";
 import { ItemBuildDisplay } from "@/components/ItemBuildDisplay";
 import { RuneTreeDisplay } from "@/components/RuneTreeDisplay";
-import { WinRateText } from "@/components/WinRateText";
+import { ObservedBuildRecord } from "@/components/ObservedBuildRecord";
+import { formatGames, formatPercent } from "@/lib/format";
 import type { ItemMap, RuneStaticData } from "@/lib/staticData";
 
 type ChampionBuildRow = NonNullable<
@@ -28,13 +29,9 @@ export function ChevronGlyph() {
   );
 }
 
-/**
- * The descriptive observed build variants. Recommended is open (and alternatives collapse) on the
- * legacy path; when the adjusted recommendation is live the whole list sits behind one disclosure,
- * so nothing auto-expands.
- */
 export function BuildVariants({
   rows,
+  eligibleGames,
   itemVersion,
   items,
   runeTrees,
@@ -43,6 +40,7 @@ export function BuildVariants({
   openFirst
 }: {
   rows: ChampionBuildRow[];
+  eligibleGames?: number | null;
   itemVersion: string;
   items: ItemLookup;
   runeTrees: RuneStaticData["trees"];
@@ -53,34 +51,39 @@ export function BuildVariants({
   return (
     <div className="grid gap-4">
       <p className="type-note text-muted">
-        The recommended build has the most observed wins. A higher win rate may come from fewer games.
+        Each group shares the items and runes shown. Groups are ordered by total wins.
+        {eligibleGames != null && eligibleGames > 0
+          ? " Pick share is based on " + formatGames(eligibleGames) + (eligibleGames === 1 ? " game" : " games") + " with completed items."
+          : ""}
       </p>
       {rows.map((b, idx) => (
         <details
-          key={`${b.primaryStyleId ?? 0}-${b.subStyleId ?? 0}-${(b.coreItems ?? []).join("-")}-${(b.items ?? []).join("-")}`}
+          key={[b.primaryStyleId, b.subStyleId, b.items, b.primaryRunes, b.subRunes, b.statShards].join("|")}
           open={openFirst && idx === 0}
           className="group rounded-lg border border-border/60 bg-surface-2/40"
         >
           <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 [&::-webkit-details-marker]:hidden">
             <span className="flex items-center gap-2 text-sm font-semibold text-fg">
               <ChevronGlyph />
-              {idx === 0 ? "Recommended build" : `Alternative ${idx}`}
+              Group {idx + 1}
             </span>
-            <span className="text-xs text-muted">
-              <WinRateText value={b.winRate} decimals={1} games={b.games} />
-            </span>
+            <ObservedBuildRecord build={b} />
           </summary>
 
           <div className="border-t border-border/40 p-3">
-            {/* Items: Core + Situational */}
+            {b.pickRate != null && b.pickRate > 0 ? (
+              <p className="mb-2 text-xs tabular-nums text-muted">
+                {formatGames(b.games)} {b.games === 1 ? "game" : "games"} · {b.pickRate < 0.001 ? "<0.1%" :
+                  formatPercent(b.pickRate, { decimals: 1, input: "ratio" })} pick share
+              </p>
+            ) : null}
             <ItemBuildDisplay
-              allItems={b.items ?? []}
-              coreItems={b.coreItems ?? []}
-              situationalItems={b.situationalItems ?? []}
+              label="Shared items"
+              allItems={b.items}
+              coreItems={[]}
+              situationalItems={[]}
               version={itemVersion}
               items={items}
-              winRate={b.winRate}
-              games={b.games}
             />
 
             {/* Runes */}

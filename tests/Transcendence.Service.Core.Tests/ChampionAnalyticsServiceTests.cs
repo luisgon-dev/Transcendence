@@ -353,6 +353,35 @@ public class ChampionAnalyticsServiceTests
     }
 
     [Fact]
+    public async Task BuildSampleUsesAllEligibleInventoriesAndRestoresOnlyObservedGroupItems()
+    {
+        await using var harness = await Harness.CreateAsync();
+        harness.SetActivePatch("15.1", DateTime.UtcNow.AddHours(-300));
+        await harness.Db.SaveChangesAsync();
+        var legacy = new ChampionBuildsResponse(54, "TOP", "EMERALD_PLUS", "ALL", "15.1", [3100, 4645],
+        [
+            new([3100, 3157], [3100, 4645], [3157], 0, 0, [], [], [], 32, 0.5, 0.16),
+            new([3078, 3157], [3100, 4645], [3078, 3157], 0, 0, [], [], [], 5, 0.6, 0.025)
+        ]);
+        harness.BuildService.Setup(x => x.ComputeBuildsFromStatsAsync(54, "TOP", "EMERALD_PLUS", "ALL",
+                "RANKED_SOLO_DUO", "15.1", It.IsAny<CancellationToken>())).ReturnsAsync(legacy);
+        var result = await harness.Service.GetBuildsAsync(54, "TOP", "EMERALD_PLUS", null, null, default);
+        result.EligibleGames.Should().Be(200);
+        result.Sample!.SampleSize.Should().Be(200);
+        result.Builds[0].Items.Should().Equal(3100);
+        result.Builds[0].CoreItems.Should().Equal(3100);
+        result.Builds[0].SituationalItems.Should().BeEmpty();
+        result.Builds[0].IsLowSample.Should().BeFalse();
+        result.Builds[1].CoreItems.Should().BeEmpty();
+        result.Builds[1].Items.Should().Equal(3078, 3157);
+        result.Builds[1].IsLowSample.Should().BeTrue();
+        legacy.Builds[0].Items.Should().Equal(3100, 3157);
+        foreach (var share in new[] { 0, 0.03, 0.02667 })
+            BuildSnapshotSerialization.Normalize(legacy with { Builds = [legacy.Builds[0], legacy.Builds[1] with { PickRate = share }] })
+                .EligibleGames.Should().BeNull();
+    }
+
+    [Fact]
     public async Task MissingProAndMatchupSnapshotsNeverTriggerRawAggregationDuringWarming()
     {
         await using var harness = await Harness.CreateAsync();

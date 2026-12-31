@@ -76,6 +76,8 @@ public sealed class ChampionScopedSectionService(
         var sample = ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(DefaultBuildSample), now);
         var build = Latest(publishedBuild,
             ReadOutput<ChampionBuildsResponse>(rows.GetValueOrDefault(BuildOutput), now)) ?? sample;
+        if (build?.Data is { EligibleGames: null } stored)
+            build = build with { Data = BuildSnapshotSerialization.Normalize(stored) };
         if (build?.Data is { OpeningGames: null } legacy && sample?.Data is { OpeningGames: > 0 } replay)
             build = build with { Data = legacy with { StartingItems = replay.StartingItems, OpeningGames = replay.OpeningGames } };
         var hasRoles = includeMatchups && AnalyticsQueueCatalog.HasRoles(normalized.QueueFamily);

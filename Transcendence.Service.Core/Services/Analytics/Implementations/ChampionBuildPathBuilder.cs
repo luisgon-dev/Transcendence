@@ -66,23 +66,12 @@ internal sealed class ChampionBuildPathBuilder
         return filtered;
     }
 
-    /// <summary>
-    /// Builds the grouping key for a completed build. Collapses builds that share the same core
-    /// legendaries (the first <see cref="BuildGroupingCoreSlots"/> items that are global-core) so a
-    /// differing situational slot does not fragment the group. Builds with no detectable core items
-    /// fall back to their full item set so they still group by exact match rather than collapsing
-    /// into a single empty-key bucket.
-    /// </summary>
-    internal static string BuildGroupingKey(IReadOnlyList<int> sortedBuildItems, IReadOnlyCollection<int> globalCoreItems)
+    // A group's evidence covers only its key. Without any global core items the whole
+    // sorted inventory defines the key. The timeline owns purchase order and later slots.
+    internal static List<int> GroupItems(IReadOnlyList<int> sortedItems, IReadOnlyCollection<int> globalCoreItems)
     {
-        var coreItems = sortedBuildItems
-            .Where(globalCoreItems.Contains)
-            .Take(BuildGroupingCoreSlots)
-            .ToList();
-
-        return coreItems.Count > 0
-            ? string.Join(",", coreItems)
-            : string.Join(",", sortedBuildItems);
+        var shared = sortedItems.Where(globalCoreItems.Contains).Take(BuildGroupingCoreSlots).ToList();
+        return shared.Count > 0 ? shared : [.. sortedItems];
     }
 
     internal readonly record struct BuildPurchaseRow(

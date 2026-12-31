@@ -618,7 +618,7 @@ async function ChampionSections({
                   recommendation={activeQueue === "solo" ? extra?.recommendation : null}
                   championName={champName}
                   showBuildLab={Boolean(buildLabHref)}
-                  observedItems={builds?.coreBuildPath?.length ? builds.coreBuildPath.map(step => step.itemId) : buildRows[0]?.items}
+                  observedItems={builds?.coreBuildPath?.length ? builds.coreBuildPath.map(step => step.itemId) : globalCoreItems}
                   sampledGames={builds?.sampledGames}
                   skillOrder={builds?.skillOrder}
                   championId={championId}
@@ -742,6 +742,7 @@ async function ChampionSections({
                     {globalCoreItems.length > 0 && !extra?.recommendation?.available ? (
                       <ItemBuildDisplay
                         allItems={[]}
+                        label="Items in at least 70% of eligible games"
                         coreItems={globalCoreItems}
                         situationalItems={[]}
                         version={itemVersion}
@@ -754,13 +755,14 @@ async function ChampionSections({
                         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 [&::-webkit-details-marker]:hidden">
                           <span className="flex items-center gap-2 text-sm font-semibold text-fg">
                             <ChevronGlyph />
-                            Builds seen in ranked · {buildRows.length}
+                            Item and rune groups · {buildRows.length}
                           </span>
-                          <span className="type-note text-muted">Raw win rates</span>
+                          <span className="type-note text-muted">Observed results</span>
                         </summary>
                         <div className="border-t border-border/40 p-3">
                           <BuildVariants
                             rows={buildRows}
+                            eligibleGames={builds.eligibleGames}
                             itemVersion={itemVersion}
                             items={items}
                             runeTrees={runeTrees}
@@ -773,6 +775,7 @@ async function ChampionSections({
                     ) : (
                       <BuildVariants
                         rows={buildRows}
+                        eligibleGames={builds.eligibleGames}
                         itemVersion={itemVersion}
                         items={items}
                         runeTrees={runeTrees}

@@ -9850,6 +9850,7 @@
         "required": [
           "coreItems",
           "games",
+          "isLowSample",
           "items",
           "pickRate",
           "primaryRunes",
@@ -9923,6 +9924,10 @@
           "pickRate": {
             "type": "number",
             "format": "double"
+          },
+          "isLowSample": {
+            "type": "boolean",
+            "readOnly": true
           }
         },
         "additionalProperties": false
@@ -10029,6 +10034,11 @@
             "nullable": true
           },
           "openingGames": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "eligibleGames": {
             "type": "integer",
             "format": "int32",
             "nullable": true

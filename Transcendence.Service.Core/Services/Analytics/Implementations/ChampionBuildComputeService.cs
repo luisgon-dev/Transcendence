@@ -19,7 +19,6 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 public sealed class ChampionBuildComputeService : IChampionBuildComputeService
 {
     private const double CoreItemThreshold = 0.70;
-    private const int MinBuildSampleSize = 30;
     private const double ItemMetadataCoverageFallbackThreshold = 0.90;
 
     private readonly TranscendenceContext _context;
@@ -208,7 +207,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
         var effectiveMinimumGames = AnalyticsScopeMath.ResolveEffectiveSampleSize(minimumGamesRequired, buildEligibleMatches.Count, floor: 3);
         if (buildEligibleMatches.Count < effectiveMinimumGames)
             return new ChampionBuildsResponse(championId, effectiveRole, rankToken, normalizedRegion, patch,
-                new List<int>(), new List<ChampionBuildDto>(), QueueFamily: normalizedQueue);
+                [], [], QueueFamily: normalizedQueue, EligibleGames: buildEligibleMatches.Count);
 
         // Step 2: Calculate global core items from completed build-impact items.
         var totalGames = buildEligibleMatches.Count;
@@ -233,61 +232,29 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             .Select(rv => new { rv.RuneId, rv.RunePathId, rv.Slot })
             .ToDictionaryAsync(rv => rv.RuneId, rv => new RuneSelectionMetadata(rv.RunePathId, rv.Slot), token), ct);
 
-        // Step 4: Group by build (items + runes as key)
-        var effectiveBuildSampleSize = AnalyticsScopeMath.ResolveEffectiveSampleSize(MinBuildSampleSize, totalGames, floor: 2);
-        var buildGroups = buildEligibleMatches
-            .Select(m => new
+        // Step 4: Aggregate exactly the items and rune page that identify each group.
+        var minimum = AnalyticsScopeMath.ResolveEffectiveSampleSize(ChampionBuildDto.MinimumSupportedGames, totalGames, floor: 2);
+        var groups = buildEligibleMatches.Select(m => new
             {
                 m.Win,
-                // Group on the first N core legendaries, not the full 6-item set (see BuildGroupingKey).
-                ItemKey = ChampionBuildPathBuilder.BuildGroupingKey(m.Items, globalCoreItems),
-                // Build rune structure
-                RuneInfo = ChampionBuildPathBuilder.BuildRuneInfo(m.Runes, runeMetadata),
-                Items = m.Items
+                Items = ChampionBuildPathBuilder.GroupItems(m.Items, globalCoreItems),
+                RuneInfo = ChampionBuildPathBuilder.BuildRuneInfo(m.Runes, runeMetadata)
             })
-            .GroupBy(m => new { m.ItemKey, m.RuneInfo.Key })
+            .GroupBy(m => (Items: string.Join(",", m.Items), Runes: m.RuneInfo.Key))
             .Select(g => new
             {
-                Items = g.First().Items,
-                RuneInfo = g.First().RuneInfo,
-                Games = g.Count(),
-                Wins = g.Sum(x => x.Win ? 1 : 0),
-                WinRate = (double)g.Sum(x => x.Win ? 1 : 0) / g.Count()
+                g.Key, g.First().Items, g.First().RuneInfo, Games = g.Count(), Wins = g.Count(m => m.Win)
             })
-            .Where(b => b.Games >= effectiveBuildSampleSize)
-            .OrderByDescending(b => b.Games * b.WinRate) // Score: popularity * success
-            .Take(3)
             .ToList();
+        var supported = groups.Any(g => g.Games >= minimum);
+        var buildGroups = groups.Where(g => !supported || g.Games >= minimum)
+            .OrderByDescending(g => g.Wins).ThenByDescending(g => g.Games)
+            .ThenBy(g => g.Key.Items, StringComparer.Ordinal).ThenBy(g => g.Key.Runes, StringComparer.Ordinal)
+            .Take(3);
 
-        if (buildGroups.Count == 0)
-        {
-            buildGroups = buildEligibleMatches
-                .Select(m => new
-                {
-                    m.Win,
-                    ItemKey = ChampionBuildPathBuilder.BuildGroupingKey(m.Items, globalCoreItems),
-                    RuneInfo = ChampionBuildPathBuilder.BuildRuneInfo(m.Runes, runeMetadata),
-                    Items = m.Items
-                })
-                .GroupBy(m => new { m.ItemKey, m.RuneInfo.Key })
-                .Select(g => new
-                {
-                    Items = g.First().Items,
-                    RuneInfo = g.First().RuneInfo,
-                    Games = g.Count(),
-                    Wins = g.Sum(x => x.Win ? 1 : 0),
-                    WinRate = (double)g.Sum(x => x.Win ? 1 : 0) / g.Count()
-                })
-                .Where(b => b.Games >= 1)
-                .OrderByDescending(b => b.Games * b.WinRate)
-                .Take(3)
-                .ToList();
-        }
-
-        // Step 5: Map to DTOs
         var builds = buildGroups.Select(build => new ChampionBuildDto(
             build.Items,
-            globalCoreItems,
+            build.Items.Where(globalCoreItems.Contains).ToList(),
             build.Items.Where(i => !globalCoreItems.Contains(i)).ToList(),
             build.RuneInfo.PrimaryStyleId,
             build.RuneInfo.SubStyleId,
@@ -295,7 +262,7 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             build.RuneInfo.SubRunes,
             build.RuneInfo.StatShards,
             build.Games,
-            build.WinRate,
+            (double)build.Wins / build.Games,
             totalGames > 0 ? (double)build.Games / totalGames : 0
         )).ToList();
 
@@ -322,7 +289,8 @@ public sealed class ChampionBuildComputeService : IChampionBuildComputeService
             CoreBuildPath: sections.CoreBuildPath,
             SituationalSlots: sections.SituationalSlots,
             QueueFamily: normalizedQueue,
-            OpeningGames: openingGames
+            OpeningGames: openingGames,
+            EligibleGames: totalGames
         );
     }
 

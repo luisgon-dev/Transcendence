@@ -3,6 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useEffect, useState } from "react";
+import { ObservedBuildRecord } from "@/components/ObservedBuildRecord";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { BuildSummary, StageList, stageNote, type Lookups } from "@/components/BuildLabResults";
@@ -134,17 +135,17 @@ export function DraftBuildPanel({ candidate, draft, onClose }: { candidate: Draf
       </div>)}</div>
     </div> : null}
     {current ? <div className="border-t border-border p-4 sm:p-5">
-      <h3 className="type-section">Rank-scoped complete builds</h3>
-      <p className="mt-1 text-xs text-muted">Published observed builds for {rankTierDisplayLabel(current.rankTier)} · {current.region}. Raw win rates are not gold-adjusted.</p>
+      <h3 className="type-section">Item and rune groups</h3>
+      <p className="mt-1 text-xs text-muted">{rankTierDisplayLabel(current.rankTier)} · {current.region}. Games in each group share these items and runes.</p>
       {current.rankedBuilds.data?.builds.length ? <div className="mt-3 divide-y divide-border/55">
         {current.rankedBuilds.data.builds.map((build, index) => <div key={index} className="grid gap-3 py-3 sm:grid-cols-[minmax(0,1fr)_150px]">
           <div className="flex flex-wrap gap-1.5">{build.items.map((id, i) => <span key={`${i}:${id}`} className="inline-flex items-center gap-1 rounded-control border border-border px-1.5 py-1 text-xs">
             {metadata.items ? <Image src={itemIconUrl(metadata.items.version, id)} width={23} height={23} alt="" className="rounded-sm" /> : null}
             {metadata.items?.items[String(id)]?.name ?? `Item ${id}`}
-          </span>)}</div><p className="text-sm tabular-nums">{formatPercent(build.winRate)} <span className="text-xs text-muted">· {build.games.toLocaleString()} games</span></p>
+          </span>)}</div><ObservedBuildRecord build={build} />
           <p className="text-xs text-muted sm:col-span-2">Runes: {[...build.primaryRunes, ...build.subRunes].map(id => lookups.runes[String(id)]?.name ?? `Rune ${id}`).join(" · ")}</p>
         </div>)}
-      </div> : <p className="mt-3 text-sm text-muted">{current.rankedBuilds.state === "Preparing" ? "This exact ranked scope is being prepared. Retry later." : "No supported complete builds are published for this scope yet."}</p>}
+      </div> : <p className="mt-3 text-sm text-muted">{current.rankedBuilds.state === "Preparing" ? "This exact ranked scope is being prepared. Retry later." : "No item and rune groups are published for these filters yet."}</p>}
     </div> : null}
   </section>;
 }

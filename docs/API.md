@@ -479,10 +479,11 @@ payload. Roleless queues return an empty pairing set. In `/profile` the field is
 
 `GET /api/lol/analytics/champions/{championId}/builds` includes full rune setup per build:
 
-- `builds[]` is ordered by `games × winRate` (observed wins), balancing sample support and results rather than sorting by raw win rate alone. A later variant can therefore have a higher rate on fewer games.
+- `builds[]` contains up to three groups ordered by observed wins, with games and stable group keys breaking ties on new results. `isLowSample` marks groups with fewer than 30 games. The site presents their win and loss counts without a win-rate recommendation.
 - `primaryStyleId`, `subStyleId`
 - `primaryRunes` (4), `subRunes` (2), `statShards` (3)
-- Each build (and each build-path variant below) carries `games`, `winRate`, and `pickRate`. `pickRate` is the share of scoped games using that variant (0–1): main `builds[]` vs the champion+role+scope total; build-path sections vs their own section denominator. It is additive and defaults to `0` for snapshots computed before the field existed (clients hide a `0` pick rate); real values populate on the next analytics refresh.
+- Every group has `games`, `winRate` and `pickRate`. The denominator for group pick share and the builds endpoint's sample is `eligibleGames`, the number of scoped inventories with at least one completed item. It can be smaller than `sampledGames`, the number of participants examined. Older snapshots recover this total only when all stored ratios agree on an integer. An unknown denominator remains null. Build-path percentages use each stage's own population.
+- `globalCoreItems` are items present in at least 70% of eligible inventories. For each variant, `items` lists the grouping key in ID order, up to four such items actually in the group (`coreItems`), or the complete sorted inventory (`situationalItems`) when there are none. Groups also match on the rune page and shards. Only the timeline path reports purchase order.
 - Build item lists include only completed, build-impact items (no components, trinkets, wards, or consumables).
 - If patch item metadata is temporarily incomplete, the service uses a legacy exclusion fallback so builds still render while metadata refresh catches up.
 - The response also carries a sectioned, timeline-derived build path (all optional — `null`/empty when timeline data has not been ingested for the champion/patch):

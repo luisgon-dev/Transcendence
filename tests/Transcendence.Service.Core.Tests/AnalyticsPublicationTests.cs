@@ -278,6 +278,30 @@ public class AnalyticsPublicationTests
     }
 
     [Fact]
+    public async Task BoardHistory_ProbesTheRoleIndexAndSkipsGradeOnlyAndWrongQueuePatches()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var db = harness.Db;
+        AddPatch(db, "16.11", -42, false);
+        AddPublication(db, "16.11", Solo, 70);
+        AddPatch(db, "16.12", -28, false);
+        db.ChampionScopeGradeStats.Add(Grade("16.12", Solo, "ALL", 5));
+        AddPatch(db, "16.13", -14, false);
+        AddPublication(db, "16.13", Aram, 60, "ALL");
+        db.ChampionScopeGradeStats.Add(Grade("16.13", Solo, "ALL", 60));
+        AddPatch(db, "16.14", 0, true);
+        AddPublication(db, "16.14", Solo, 80);
+        await db.SaveChangesAsync();
+
+        var board = await harness.Publication.ResolveBoardAsync(Solo, null, default);
+        board.Selection.EffectivePatch.Should().Be("16.14");
+        board.Previous!.Patch.Should().Be("16.11");
+        harness.Guard.LastRead.Should().MatchRegex(@"ORDER BY [^\r\n]*""ChampionId""\s+LIMIT 1");
+        (await harness.Publication.GetPatchOptionsAsync(Solo, default))
+            .Select(p => p.Patch).Should().Equal("16.14", "16.11");
+    }
+
+    [Fact]
     public async Task PublishedPatchOptions_BoundTheHistoryAndOmitUnpublishedPatches()
     {
         await using var harness = await Harness.CreateAsync();
@@ -454,12 +478,14 @@ public class AnalyticsPublicationTests
     private sealed class NoRawAnalytics : DbCommandInterceptor
     {
         public int ReadCount { get; private set; }
+        public string LastRead { get; private set; } = "";
 
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
             CancellationToken cancellationToken = default)
         {
             ReadCount++;
+            LastRead = command.CommandText;
             command.CommandText.Should().NotContain("\"Matches\"").And.NotContain("\"MatchParticipants\"")
                 .And.NotContain("\"Summoners\"").And.NotContain("\"Ranks\"");
             return ValueTask.FromResult(result);

@@ -695,9 +695,11 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
 
     // ---- shared helpers for the stats path ----
 
-    private Task<bool> HasStatsAsync(string patch, string queueFamily, CancellationToken ct) =>
-        _context.ChampionRoleTierStats.AsNoTracking()
-            .AnyAsync(x => x.Patch == patch && x.QueueFamily == queueFamily, ct);
+    // Match the ordered index probe used by AnalyticsPublicationService, including for empty queues.
+    private async Task<bool> HasStatsAsync(string patch, string queueFamily, CancellationToken ct) =>
+        await _context.ChampionRoleTierStats.AsNoTracking()
+            .Where(x => x.Patch == patch && x.QueueFamily == queueFamily)
+            .OrderBy(x => x.ChampionId).Select(x => (int?)x.ChampionId).FirstOrDefaultAsync(ct) != null;
 
     /// <summary>Applies the region (null = ALL → sum every platform) + tier-scope (null = all tiers) filters.</summary>
     private static IQueryable<ChampionRoleTierStat> ApplyStatScope(

@@ -719,8 +719,11 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   Older archives can contain a Solo/Duo fact and a spurious Flex copy of the same participant and
   partner. Flex reads exclude the copy by compact key even after raw deletion. Flex uses the v3 key
   to avoid reuse of a mixed result. Solo/Duo cache and snapshot keys stay unchanged.
-  The five-minute default-profile job refreshes expired
-  synergy snapshots in an isolated per-champion DI scope.
+  With compact coverage, the five-minute profile job shares one rank query across up to four
+  champions and their visible lanes for the selected rank. The job groups by champion and lane
+  before computing baselines, writes only expired or missing snapshots and records progress after
+  publication. Without compact coverage, each raw fallback reads just one default lane under
+  the backfill pressure gate.
 - Direct matchup reads and newly captured facts require one eligible player on each side
   in the same lane. Both need a valid champion, a consistent outcome and distinct player
   and champion IDs. Remakes, early surrenders and ambiguous lanes do not contribute.

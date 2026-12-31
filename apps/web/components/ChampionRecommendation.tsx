@@ -1,6 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { CopySetup } from "@/components/CopySetup";
+import { ExportItemSet } from "@/components/ExportItemSet";
+import { buildRiotItemSet, riotItemSetFilename } from "@/lib/riotItemSet";
 import { roleDisplayLabel } from "@/lib/roles";
 import { formatDurationSeconds, formatGames } from "@/lib/format";
 
@@ -146,11 +148,24 @@ export function ChampionRecommendation({
 
   if (!summary) {
     if (!observedItems?.length && !skillOrder && !recommendation) return null;
+    const observedItemSet = buildRiotItemSet({
+      championId,
+      title: [title, patch ? `Patch ${patch}` : ""].filter(Boolean).join(" · "),
+      coreIds: observedItems
+    });
     return (
       <section id="setup" className="scroll-mt-20 rounded-card border border-border/65 bg-surface p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="type-section">Observed setup</h2>
-          {labHref ? <Link href={labHref} className="text-sm font-semibold text-primary hover:underline">Explore in Build Lab</Link> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {observedItemSet ? (
+              <ExportItemSet
+                itemSet={observedItemSet}
+                filename={riotItemSetFilename(championName, championId, role)}
+              />
+            ) : null}
+            {labHref ? <Link href={labHref} className="text-sm font-semibold text-primary hover:underline">Explore in Build Lab</Link> : null}
+          </div>
         </div>
         <p className="my-2 text-sm text-muted">{rank}{sample}</p>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -206,6 +221,14 @@ export function ChampionRecommendation({
     pointPathText(skillOrder?.pointPath)
   ].filter(Boolean).join("\n");
 
+  const itemSet = buildRiotItemSet({
+    championId,
+    title: [title, patchLabel].filter(Boolean).join(" · "),
+    starterIds: summary.starter?.actionIds,
+    bootsIds: summary.boots?.actionIds,
+    coreIds: summary.items.flatMap(option => option.actionIds)
+  });
+
   return (
     <section id="setup" className="scroll-mt-20 rounded-card border border-border/65 bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-4 py-3">
@@ -215,7 +238,15 @@ export function ChampionRecommendation({
             <span>All tracked ranks</span><span>{patchLabel}</span><span>{regionLabel}</span>
           </p>
         </div>
-        <CopySetup key={copy} text={copy} />
+        <div className="flex flex-wrap items-start gap-2">
+          {itemSet ? (
+            <ExportItemSet
+              itemSet={itemSet}
+              filename={riotItemSetFilename(championName, championId, role)}
+            />
+          ) : null}
+          <CopySetup key={copy} text={copy} />
+        </div>
         {scopeNote ? <p className="w-full text-xs text-muted">{scopeNote}</p> : null}
       </div>
       <div className="grid divide-y divide-border/50 lg:grid-cols-[1.15fr_1fr_1fr] lg:divide-x lg:divide-y-0">

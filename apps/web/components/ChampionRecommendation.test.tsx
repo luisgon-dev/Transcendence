@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ChampionRecommendation, type ChampionRecommendationSummary } from "./ChampionRecommendation";
 import type { BuildLabOption } from "@/lib/buildLab";
@@ -162,5 +162,34 @@ describe("ChampionRecommendation", () => {
     expect(screen.getByRole("link", { name: "Explore in Build Lab" }).getAttribute("href")).toBe(
       "/lol/builds/103?role=MIDDLE&patch=26.14&region=NA1"
     );
+  });
+
+  it("exports a Riot Client item set JSON from the recommended setup and falls back to copyable JSON on error", async () => {
+    const createSpy = vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+      throw new Error("blob unavailable");
+    });
+    try {
+      renderRecommendation(summary({ summary: {
+        ...summary().summary!,
+        starter: option({ actionIds: [1056, 2003, 2003], games: 400 }),
+        boots: option({ actionIds: [3020], games: 300 })
+      } }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Export item set" }));
+      const box = await screen.findByRole("textbox", { name: "Select and copy your item set JSON" });
+      const parsed = JSON.parse((box as HTMLTextAreaElement).value);
+      expect(parsed).toEqual({
+        title: "Ahri · Mid · Patches 26.14, 26.13",
+        associatedMaps: [11],
+        associatedChampions: [103],
+        blocks: [
+          { type: "Starting Items", items: [{ id: "1056", count: 1 }, { id: "2003", count: 2 }] },
+          { type: "Boots", items: [{ id: "3020", count: 1 }] },
+          { type: "Core Build", items: [{ id: "6672", count: 1 }, { id: "3031", count: 1 }] }
+        ]
+      });
+    } finally {
+      createSpy.mockRestore();
+    }
   });
 });

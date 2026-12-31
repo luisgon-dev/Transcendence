@@ -670,7 +670,11 @@ performs `VACUUM FULL`, a hot-table rewrite, a global Docker prune, or an implic
   then keeps only actionable Bottom/Utility and Jungle/lane pairings. Results are filtered by the
   same rank, region, queue, and patch scopes as the champion page and ranked by Wilson lower-bound
   lift over the focal baseline. On fully materialized patches one grouped read computes the baseline
-  and partners against the same rank snapshot. The five-minute default-profile job refreshes expired
+  and partners against the same rank snapshot. A numeric queue ID takes priority over a stale family.
+  Older archives can contain a Solo/Duo fact and a spurious Flex copy of the same participant and
+  partner. Flex reads exclude the copy by compact key even after raw deletion. Flex uses the v3 key
+  to avoid reuse of a mixed result. Solo/Duo cache and snapshot keys stay unchanged.
+  The five-minute default-profile job refreshes expired
   synergy snapshots in an isolated per-champion DI scope.
 - Matchup aggregation and its resumable page query share a covering index ordered by patch,
   champion, update time and fact ID. Both fact tables trigger vacuum after 25,000 inserts to keep

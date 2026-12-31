@@ -140,14 +140,16 @@ public sealed class ChampionSynergyFactMaterializer(
             }).ToListAsync(ct);
         foreach (var match in matches)
         {
+            // Preserve the source ledger even when a stale family admitted a non-ranked match.
+            db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch
+            {
+                MatchId = match.Id, Patch = patch, MaterializedAtUtc = DateTime.UtcNow
+            });
+            var queue = QueueCatalog.StoredQueueFamily(match.QueueId, match.QueueType, match.QueueFamily);
+            if (queue is not (QueueCatalog.QueueFamilyRankedSoloDuo or QueueCatalog.QueueFamilyRankedFlex))
+                continue;
+
             var team = participants.Where(participant => participant.MatchId == match.Id).ToList();
-            var queues = new List<string>();
-            if (match.QueueId == 420 || (match.QueueId == 0 && match.QueueType == "420"))
-                queues.Add(QueueCatalog.QueueFamilyRankedSoloDuo);
-            if (match.QueueFamily == QueueCatalog.QueueFamilyRankedFlex || match.QueueId == 440 ||
-                (match.QueueId == 0 && match.QueueType == "440"))
-                queues.Add(QueueCatalog.QueueFamilyRankedFlex);
-            foreach (var queue in queues)
             foreach (var focal in team.Where(participant => !string.IsNullOrWhiteSpace(participant.TeamPosition)))
             {
                 ChampionSynergyFact Fact(int partnerId, int partnerChampion, string partnerRole) => new()
@@ -165,10 +167,6 @@ public sealed class ChampionSynergyFactMaterializer(
                              IsPair(focal.TeamPosition!, participant.TeamPosition)))
                     db.ChampionSynergyFacts.Add(Fact(partner.ParticipantId, partner.ChampionId, partner.TeamPosition!));
             }
-            db.ChampionSynergySourceMatches.Add(new ChampionSynergySourceMatch
-            {
-                MatchId = match.Id, Patch = patch, MaterializedAtUtc = DateTime.UtcNow
-            });
         }
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();

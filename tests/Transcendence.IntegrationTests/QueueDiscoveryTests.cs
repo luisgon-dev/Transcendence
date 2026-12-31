@@ -11,6 +11,34 @@ namespace Transcendence.IntegrationTests;
 public sealed class QueueDiscoveryTests(PostgresIntegrationFixture fixture)
 {
     [Fact]
+    public async Task SecondListingUsesRecentLocalAccountsAndPrefersCurrentFlexRanks()
+    {
+        await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()
+            .UseNpgsql(fixture.ConnectionString).Options);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var now = DateTime.UtcNow;
+        var platform = "XX1";
+        var players = Enumerable.Range(0, 6).Select(i => new Summoner
+        {
+            Id = Guid.NewGuid(), PlatformRegion = i == 0 ? "KR" : platform, Puuid = Guid.NewGuid().ToString("N"),
+            UpdatedAt = i == 1 ? now.AddDays(-12) : now, GameName = $"sample{i}", TagLine = "TEST"
+        }).ToArray();
+        db.Summoners.AddRange(players);
+        for (var i = 0; i < players.Length; i++)
+            db.Ranks.Add(new Rank
+            {
+                Id = Guid.NewGuid(), SummonerId = players[i].Id, Tier = "GOLD", QueueType = i == 2 ? "RANKED_SOLO_5x5" : "RANKED_FLEX_SR",
+                UpdatedAt = i == 3 ? now.AddDays(-30) : now
+            });
+        await db.SaveChangesAsync();
+
+        var result = await RecentQueueSample.FindLocalAsync(db, platform, 440, players[4].Puuid, now.AddDays(-7), default);
+        result.Should().Be(players[5].Puuid);
+        (await RecentQueueSample.FindLocalAsync(db, platform, 2400, players[4].Puuid, now.AddDays(-7), default)).Should().BeNull();
+        await tx.RollbackAsync();
+    }
+
+    [Fact]
     public async Task SampleBoundsTheLocalMatchWindowBeforeReadingPlayers()
     {
         await using var db = new TranscendenceContext(new DbContextOptionsBuilder<TranscendenceContext>()

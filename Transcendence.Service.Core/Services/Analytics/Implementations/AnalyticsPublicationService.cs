@@ -96,6 +96,24 @@ public sealed class AnalyticsPublicationService(TranscendenceContext db, HybridC
         return options;
     }
 
+    public async Task<AnalyticsPublication> ResolveBoardAsync(
+        string? queueFamily, string? requestedPatch, CancellationToken ct, string? rankTier = null)
+    {
+        var current = await ResolveAsync(queueFamily, requestedPatch, ct, rankTier);
+        if (current.Selection.EffectivePatch is not { } patch || current.EffectivePatchReleasedAtUtc is not { } release)
+            return current;
+
+        var queue = AnalyticsQueueCatalog.Normalize(queueFamily);
+        var published = ReadPatches(queue, RankTierCatalog.NormalizeScopeToken(rankTier) == RankTierCatalog.MasterPlusScope);
+        var earlier = EarlierPatches(published, new PatchPublication { Version = patch, ReleaseDate = release });
+        var previous = await earlier.Where(p => p.ComputedAtUtc != null)
+            .OrderByDescending(p => p.ReleaseDate).ThenByDescending(p => p.Version)
+            .Select(p => new { p.Version, p.ComputedAtUtc }).FirstOrDefaultAsync(ct);
+        return previous?.ComputedAtUtc is { } stamp
+            ? current with { Previous = new PriorBoardPublication(previous.Version, stamp) }
+            : current;
+    }
+
     private IQueryable<PatchPublication> ReadPatches(string queue, bool requireMasterPlus) =>
         db.Patches.AsNoTracking().Select(p => new PatchPublication
         {

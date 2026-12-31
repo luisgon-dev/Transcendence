@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
+using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Service.Core.Services.RiotApi;
 
@@ -29,6 +30,30 @@ internal static class RecentQueueSample
             .Distinct()
             .ToListAsync(ct);
         return players.Count == 0 ? null : players[Random.Shared.Next(players.Count)];
+    }
+
+    // Sample the region's recent accounts, including players outside the ranked maintenance
+    // ladder. Bound the indexed account read before consulting any Flex standings.
+    internal static async Task<string?> FindLocalAsync(TranscendenceContext db, string platform, int queueId,
+        string firstPlayer, DateTime since, CancellationToken ct)
+    {
+        if (!IsSupported(queueId)) return null;
+        var recent = await db.Summoners.AsNoTracking()
+            .Where(s => s.PlatformRegion == platform && s.UpdatedAt >= since)
+            .OrderByDescending(s => s.UpdatedAt).Take(128)
+            .Select(s => new { s.Id, s.Puuid }).ToListAsync(ct);
+        var eligible = recent.Where(s => !string.IsNullOrWhiteSpace(s.Puuid) && s.Puuid != firstPlayer).ToList();
+        if (eligible.Count == 0) return null;
+        if (queueId == QueueCatalog.RankedFlexQueueId)
+        {
+            var ids = eligible.Select(s => s.Id).ToArray();
+            var known = await db.Ranks.AsNoTracking().InRankedLadder(true)
+                .Where(r => ids.Contains(r.SummonerId) && r.UpdatedAt >= since)
+                .Select(r => r.SummonerId).ToHashSetAsync(ct);
+            if (known.Count > 0) eligible.RemoveAll(s => !known.Contains(s.Id));
+        }
+
+        return eligible[Random.Shared.Next(eligible.Count)].Puuid;
     }
 
     // Keep the match id page and detail budget fixed even when a patch lasts several weeks.

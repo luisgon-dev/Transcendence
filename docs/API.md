@@ -369,7 +369,8 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
   - `patchPhase` (`bootstrap`, `provisional`, `maturing`, `steady`)
   - `isProvisional`
 - `low_sample` and `no_data` are expected during early patch windows while ingestion ramps up.
-- Tier-list entries carry `movement` / `previousTier` for persisted global grades (`all`, `EMERALD_PLUS`, `MASTER_PLUS`). Specific regions and exact ranks derive grades from the materialized counts and omit movement. Movement compares adjacent patches with grades for the same scope.
+- Tier lists compare the selected board to the last earlier published patch for that queue using the same rank, region, role and visibility filters. `previousPatch` identifies that patch when it has entries in scope. Each comparable pick has `previous` with its rank, grade, games and win, pick and ban rates. Both ranks are one-based positions on their respective filtered boards. Rates are ratios.
+- `movement` describes the grade change from `previousTier`, independently of rank. `NEW` requires an eligible prior board with no record of this pick. Missing or hidden comparisons, lane changes and low samples have null movement. Reserve `SAME` for equal comparable grades.
 
 `queue` query semantics across tier list, patch options, champion profile, win rates, builds, and matchups:
 - `solo` (or omitted): Ranked Solo/Duo (`RANKED_SOLO_DUO`)
@@ -390,6 +391,7 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
 - `strengthScore` is the signed win-rate difference from `roleBaseline`, shrunk toward zero with an empirical-Bayes prior. `metaScore` weights that difference by pick share and adds a bounded popularity adjustment scaled by sample confidence. Bans contribute only to the separate `contestedScore` because they have no assigned lane.
 - Absolute cutoffs on `metaScore` determine the numeric `tier` and string `grade` (S/A/B/C/D). A tier can be empty. The API orders by grade, then descending meta score, descending `games` and ascending champion ID. One-based `rank` follows the selected filters.
 - Picks below the adaptive game minimum have `isLowSample=true` and grade B. Use `includeLowSample=true` to show them.
+- Newly refreshed champion rates and tier boards count successful completed games with a recorded champion and no early-surrender flag for the participant. Solo/Duo and Flex also require at least five minutes and a valid lane. The same participants define match and ban denominators. Older publications can retain their original counts until refreshed.
 - Picks with enough games but less than 0.3% of role picks have `isOffMeta=true`. Use `includeOffMeta=true` to show them. Both flags default to false. Set both to true for the full board.
 - `totalEntryCount`, `lowSampleCount`, `offMetaCount` and `sample` describe the full scope. The two hidden counts are disjoint. `confidence` always describes the default board. It is `RESOLVED` for multiple grades, `FLAT` for a single grade and `INSUFFICIENT` when no pick qualifies.
 

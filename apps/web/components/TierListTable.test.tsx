@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { UITierListEntry } from "@/lib/tierlist";
 
+import { TierPatchChanges } from "./TierPatchChanges";
 import { TierListTable } from "./TierListTable";
 
 const entries: (UITierListEntry & { rank: number })[] = [
@@ -72,7 +73,56 @@ const defaultBoard = {
   minGames: 500
 };
 
+describe("TierPatchChanges", () => {
+  const scope = "rankTier=EMERALD_PLUS&patch=16.14&region=NA1&includeLowSample=true";
+  const props = {
+    ...defaultBoard, patch: "16.14", previousPatch: "16.13", scope, showRoles: true,
+    entries: [
+      { ...entries[0], previous: { rank: 4, grade: "A", winRate: 0.56, pickRate: 0.09, banRate: 0.05, games: 1050 } },
+      { ...entries[1], previous: { rank: 1, grade: "B", winRate: 0.46, pickRate: 0.06, banRate: 0.05, games: 730 } },
+      entries[2]
+    ]
+  };
+
+  it("compares both samples, sorts by the chosen metric and preserves the cohort on navigation", async () => {
+    const user = userEvent.setup();
+    render(<TierPatchChanges {...props} />);
+    expect(screen.getByText(/2 comparable/)).toBeTruthy();
+    const first = () => within(screen.getAllByRole("row")[1]);
+    expect(first().getByText("Ahri")).toBeTruthy();
+    expect(first().getAllByText("+3").length).toBeGreaterThan(0);
+    expect(first().getByText("1,050")).toBeTruthy();
+    expect(first().getByRole("link").getAttribute("href")).toBe(
+      "/lol/champions/103?rankTier=EMERALD_PLUS&patch=16.14&region=NA1&role=MIDDLE"
+    );
+    expect(screen.getByRole("link", { name: "Back to tiers" }).getAttribute("href")).toBe(`/lol/tierlist?${scope}`);
+    await user.click(screen.getByRole("button", { name: "Win rate" }));
+    expect(first().getByText("Garen")).toBeTruthy();
+    expect(first().getAllByText("+3 pp").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: /Rises first/ }));
+    expect(first().getAllByText("−2 pp").length).toBeGreaterThan(0);
+    await user.type(screen.getByRole("searchbox"), "demacia");
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    expect(first().getByText("Garen")).toBeTruthy();
+    expect(screen.queryByText("Teemo")).toBeNull();
+  });
+
+  it("returns to a usable board when the selected patch has no earlier data", () => {
+    render(<TierPatchChanges {...props} previousPatch={null} />);
+    expect(screen.getByRole("status").textContent).toContain("no earlier published board");
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to tiers" })).toBeTruthy();
+  });
+});
+
 describe("TierListTable", () => {
+  it("links to the exact patch and filters when comparison data exists", () => {
+    const shareScope = "rankTier=EMERALD_PLUS&patch=16.14&role=TOP&region=KR";
+    render(<TierListTable {...defaultBoard} previousPatch="16.13" shareScope={shareScope} />);
+    expect(screen.getByRole("link", { name: "Patch changes" }).getAttribute("href"))
+      .toBe(`/lol/tierlist?${shareScope}&view=changes`);
+  });
+
   it("compares picks, preserves the board scope on copy and weights the visible win rate", async () => {
     const user = userEvent.setup();
     const shareScope = "rankTier=EMERALD_PLUS&patch=16.14&region=NA1&queue=flex&includeLowSample=true";

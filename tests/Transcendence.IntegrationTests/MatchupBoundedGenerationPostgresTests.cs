@@ -60,7 +60,7 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
             {
                 var match = new Match { Id = Guid.NewGuid(), MatchId = "LIVE_MATCHUP_" + Guid.NewGuid().ToString("N"),
                     MatchDate = DateTimeOffset.UtcNow.AddDays(-1).AddMinutes(-group.Key).ToUnixTimeMilliseconds(), Patch = patch,
-                    PlatformRegion = "NA1", Duration = 1800, Status = FetchStatus.Success, QueueId = 420,
+                    PlatformRegion = "NA1", Duration = 1800, EndOfGameResult = "GameComplete", Status = FetchStatus.Success, QueueId = 420,
                     QueueFamily = "RANKED_SOLO_DUO", QueueType = "420", FetchedAt = arrived };
                 db.Matches.Add(match);
                 matchIds.Add(group.Key, match.Id);
@@ -500,7 +500,7 @@ public sealed class MatchupBoundedGenerationPostgresTests(PostgresIntegrationFix
         {
             Id = Guid.NewGuid(), MatchId = "MATCHUP_" + Guid.NewGuid().ToString("N"),
             MatchDate = DateTimeOffset.UtcNow.AddDays(-3).AddMinutes(-index).ToUnixTimeMilliseconds(),
-            Patch = patch, PlatformRegion = "NA1", Duration = 1800, Status = FetchStatus.Success,
+            Patch = patch, PlatformRegion = "NA1", Duration = 1800, EndOfGameResult = "GameComplete", Status = FetchStatus.Success,
             QueueId = 420, QueueFamily = "RANKED_SOLO_DUO", QueueType = "420", FetchedAt = fetchedAt
         };
         db.Matches.Add(match);

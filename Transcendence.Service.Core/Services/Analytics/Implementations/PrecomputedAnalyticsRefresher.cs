@@ -589,7 +589,5 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         _context.MatchParticipants
             .AsNoTracking()
             .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InAnalyticsQueue(queueFamily)
-            .WithAnalyticsRole(queueFamily);
+            .ForChampionAnalytics(queueFamily);
 }

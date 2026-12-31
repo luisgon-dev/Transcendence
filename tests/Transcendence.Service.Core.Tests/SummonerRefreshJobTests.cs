@@ -672,6 +672,52 @@ public class SummonerRefreshJobTests
         (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("known")]
+    [InlineData("deferred")]
+    [InlineData("priority")]
+    public async Task SampleOnlyReallocatesAnUnspentDetailAfterASuccessfulListing(string reason)
+    {
+        await using var harness = await SummonerRefreshJobHarness.CreateAsync();
+        await SeedSampleCandidate(harness);
+        var local = harness.SeedSummoner("alternate", "tag", "local");
+        harness.SeedSummoner("other", "tag", "different");
+        harness.Db.Ranks.Add(new Rank { Id = Guid.NewGuid(), SummonerId = local.Id, Tier = "GOLD", QueueType = "RANKED_FLEX_SR" });
+        harness.Db.Matches.Add(BuildMatch("NA1_known", 440));
+        await harness.Db.SaveChangesAsync();
+        var start = DateTimeOffset.UtcNow.AddDays(-2).ToUnixTimeSeconds();
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "puuid-sample",
+            20, null, (Queue)440, start, 0, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                if (reason == "priority")
+                    harness.RefreshLockRepository.Setup(x => x.AnyActiveByPrefixAsync(
+                        RefreshLockKeys.ApiPriorityRefreshPrefix, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+                if (reason == "deferred") return null;
+                return reason == "known" ? new[] { "NA1_known" } : Array.Empty<string>();
+            });
+        harness.RiotMatchIdsClient.Setup(x => x.GetMatchIdsByPuuidAsync(It.IsAny<RegionalRoute>(), "local",
+            20, null, (Queue)440, start, 0, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(["NA1_known", "KR_foreign", "NA1_a", "NA1_b", "NA1_c"]);
+        foreach (var id in new[] { "NA1_a", "NA1_b", "NA1_c" })
+            harness.MatchService.Setup(x => x.GetMatchDetailsLightweightAsync(
+                id, It.IsAny<RegionalRoute>(), PlatformRoute.NA1, It.IsAny<CancellationToken>())).ReturnsAsync(BuildMatch(id, 440));
+
+        await harness.Job.RefreshWithQueueSample("name", "tag", PlatformRoute.NA1, "lock:sample", start, "14.2", 440);
+
+        var allowed = reason is "empty" or "known";
+        var listings = harness.RiotMatchIdsClient.Invocations.Where(call => (Queue?)call.Arguments[4] == (Queue)440).ToList();
+        listings.Should().HaveCount(allowed ? 2 : 1);
+        harness.MatchService.Invocations.Should().HaveCount(allowed ? 2 : 0);
+        if (allowed)
+        {
+            listings.Last().Arguments[1].Should().Be("local");
+            harness.MatchService.Invocations.Select(call => (string)call.Arguments[0]!).Should().Equal("NA1_a", "NA1_b");
+        }
+        (await harness.Db.SummonerIngestionCursors.AnyAsync()).Should().BeFalse();
+    }
+
     [Fact]
     public void SampleWindowNeverGoesBehindFourWeeksOrTheRequestedPatch()
     {

@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import { cache, Suspense } from "react";
 import type { components } from "@transcendence/api-client";
 
+import { ChampionBookmark } from "@/components/ChampionBookmark";
 import { AnalyticsPatchNotice } from "@/components/AnalyticsPatchNotice";
 import { BackendErrorCard } from "@/components/BackendErrorCard";
 import { AnalyticsSampleBanner } from "@/components/AnalyticsSampleBanner";
@@ -275,6 +276,7 @@ export default async function ChampionDetailPage({
                 <p className="mt-0.5 text-xs uppercase tracking-wide text-muted">{champ.title}</p>
               ) : null}
             </div>
+            {champ && <ChampionBookmark id={championId} name={champName} />}
           </div>
 
           <Suspense fallback={<ChampionHeroMetaSkeleton />}>

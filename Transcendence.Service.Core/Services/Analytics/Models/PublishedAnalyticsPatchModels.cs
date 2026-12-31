@@ -28,4 +28,9 @@ public sealed record PublishedAnalyticsPatchOptionDto(
 public sealed record AnalyticsPublication(
     AnalyticsPatchSelection Selection,
     DateTime? EffectivePatchReleasedAtUtc = null,
-    DateTime? ComputedAtUtc = null);
+    DateTime? ComputedAtUtc = null)
+{
+    internal PriorBoardPublication? Previous { get; init; }
+}
+
+internal sealed record PriorBoardPublication(string Patch, DateTime ComputedAtUtc);

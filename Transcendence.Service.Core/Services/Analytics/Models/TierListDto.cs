@@ -70,6 +70,11 @@ public record TierListEntry(
 public sealed record TierListRankSample(string RankTier, int Picks);
 
 /// <summary>
+/// An earlier published board before display filters. The web API applies the same filters to both.
+/// </summary>
+public sealed record TierListComparison(string Patch, IReadOnlyList<TierListEntry> Entries);
+
+/// <summary>
 /// Complete tier list response grouped by tier grade.
 /// </summary>
 public record TierListResponse(
@@ -85,4 +90,8 @@ public record TierListResponse(
     TierScopeConfidence Confidence = TierScopeConfidence.INSUFFICIENT,
     AnalyticsPatchSelection? PatchSelection = null,
     IReadOnlyList<TierListRankSample>? RankSamples = null
-);
+)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TierListComparison? Comparison { get; init; }
+}

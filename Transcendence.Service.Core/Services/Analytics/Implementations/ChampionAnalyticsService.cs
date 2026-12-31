@@ -28,7 +28,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     private const string ProRosterCacheKeyPrefix = "analytics:proroster:";
     private const string MatchupsCacheKeyPrefix = "analytics:matchups:v3:";
     private const string AnalyticsCacheTag = "analytics";
-    private const string PublishedCacheKeyPrefix = "analytics:published:";
+    private const string PublishedCacheKeyPrefix = "analytics:published:v2:";
 
     // Active-patch metadata changes ~biweekly; a short cache removes the per-request Patches lookup
     // that every analytics endpoint runs (cutting DB round-trips so reads degrade less under load).
@@ -181,11 +181,11 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
     public Task<TierListResponse> GetPublishedTierListAsync(
         string? role, string? rankTier, string? region, string? queueFamily,
         AnalyticsPublication publication, CancellationToken ct) =>
-        ReadPublishedTierListAsync(role, rankTier, region, queueFamily, publication, includeRankSamples: true, ct);
+        ReadPublishedTierListAsync(role, rankTier, region, queueFamily, publication, includeBoardContext: true, ct);
 
     private async Task<TierListResponse> ReadPublishedTierListAsync(
         string? role, string? rankTier, string? region, string? queueFamily,
-        AnalyticsPublication publication, bool includeRankSamples, CancellationToken ct)
+        AnalyticsPublication publication, bool includeBoardContext, CancellationToken ct)
     {
         var selection = publication.Selection;
         var patch = selection.EffectivePatch ?? selection.RequestedPatch ?? selection.ActivePatch ?? "Unknown";
@@ -195,37 +195,50 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         var rank = NormalizeRankTier(rankTier);
         List<TierListEntry> entries = [];
         IReadOnlyList<TierListRankSample>? rankSamples = null;
+        TierListComparison? comparison = null;
 
         if (selection.EffectivePatch != null && IsPublishedScope(normalizedRole, rank, normalizedRegion))
         {
             // Worker tag invalidation cannot evict a different process's in-memory entries.
-            var cacheKey = $"{PublishedCacheKeyPrefix}{TierListCacheKeyPrefix}{queue}:{normalizedRole}:{rank}:{normalizedRegion}:{patch}:{publication.ComputedAtUtc?.Ticks}";
-            entries = await _cache.GetOrCreateAsync(
-                cacheKey,
-                async cancel => await _winRateService.ComputeMaterializedTierListAsync(
-                    normalizedRole, rank, normalizedRegion, queue, patch, cancel),
-                AnalyticsCacheOptions,
-                tags: [AnalyticsCacheTag, CacheTags.ForPatch(patch), "tierlist"],
-                cancellationToken: ct);
+            string Key(string version, DateTime? computed) =>
+                $"{PublishedCacheKeyPrefix}{TierListCacheKeyPrefix}{queue}:{normalizedRole}:{rank}:{normalizedRegion}:{version}:{computed?.Ticks}";
+            ValueTask<List<TierListEntry>> ReadEntries(string version, DateTime? computed) =>
+                _cache.GetOrCreateAsync(
+                    Key(version, computed),
+                    async cancel => await _winRateService.ComputeMaterializedTierListAsync(
+                        normalizedRole, rank, normalizedRegion, queue, version, cancel),
+                    AnalyticsCacheOptions,
+                    tags: [AnalyticsCacheTag, CacheTags.ForPatch(version), "tierlist"],
+                    cancellationToken: ct);
 
-            if (includeRankSamples && entries.Count > 0)
+            entries = await ReadEntries(patch, publication.ComputedAtUtc);
+
+            if (includeBoardContext && entries.Count > 0)
             {
                 // Use the publication stamp that keyed these grades. A champion detail lookup
                 // needs just one grade and can skip this board-level breakdown entirely.
                 var samples = await _cache.GetOrCreateAsync(
-                    $"{cacheKey}:ranks:v1",
+                    $"{Key(patch, publication.ComputedAtUtc)}:ranks:v1",
                     async cancel => await ReadRankSamplesAsync(
                         patch, queue, normalizedRole, rank, normalizedRegion, entries, cancel),
                     AnalyticsCacheOptions,
                     tags: [AnalyticsCacheTag, CacheTags.ForPatch(patch), "tierlist"],
                     cancellationToken: ct);
                 if (samples.Count > 0) rankSamples = samples;
+
+                // Read at most one other publication, with its own generation stamp. A missing
+                // regional or rank sample must never fall back to a different cohort.
+                if (publication.Previous is { } previous)
+                {
+                    var prior = await ReadEntries(previous.Patch, previous.ComputedAtUtc);
+                    if (prior.Count != 0) comparison = new TierListComparison(previous.Patch, prior);
+                }
             }
         }
 
         return new TierListResponse(patch, normalizedRole, rank, normalizedRegion, entries,
             BuildSampleMetadata(entries.Sum(x => Math.Max(0, x.Games)), BuildPublicationPatchContext(publication)),
-            publication.ComputedAtUtc, queue, DeriveTierScopeConfidence(entries), selection, rankSamples);
+            publication.ComputedAtUtc, queue, DeriveTierScopeConfidence(entries), selection, rankSamples) { Comparison = comparison };
     }
 
     private async Task<List<TierListRankSample>> ReadRankSamplesAsync(
@@ -266,7 +279,7 @@ public class ChampionAnalyticsService : IChampionAnalyticsService
         int championId, string role, string? rankTier, string? region, string? queueFamily,
         AnalyticsPublication publication, CancellationToken ct) =>
         ProjectGrade(championId, await ReadPublishedTierListAsync(
-            role, rankTier, region, queueFamily, publication, includeRankSamples: false, ct));
+            role, rankTier, region, queueFamily, publication, includeBoardContext: false, ct));
 
     private ActivePatchContext BuildPublicationPatchContext(AnalyticsPublication publication) =>
         publication.Selection.EffectivePatch is { } patch && publication.EffectivePatchReleasedAtUtc is { } releaseDate

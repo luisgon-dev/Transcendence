@@ -320,7 +320,7 @@ public class ChampionAnalyticsStatsEquivalenceTests
             Id = Guid.NewGuid(),
             MatchId = Guid.NewGuid().ToString("N"),
             MatchDate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            Duration = 1800,
+            Duration = 1800, EndOfGameResult = "GameComplete",
             Patch = Patch,
             QueueId = queueId,
             QueueFamily = queueFamily,

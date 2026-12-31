@@ -400,24 +400,44 @@ public class SummonerRefreshJob(
                 {
                     if (await ShouldStopAsync()) return;
                     var platform = platformRoute.ToString();
-                    var participant = Random.Shared.Next(2) == 0
+                    var start = RecentQueueSample.WindowStart(startTimeEpochSeconds, DateTimeOffset.UtcNow);
+                    var tryParticipant = Random.Shared.Next(2) == 0;
+                    var participant = tryParticipant
                         ? await RecentQueueSample.FindParticipantAsync(db, platform, currentPatch, queueId, ct)
                         : null;
-                    // This is discovery, not a player refresh. Do not attribute a participant's
-                    // history to the ranked account in downstream diagnostics.
-                    var result = await SyncMatchWindowAsync(
-                        "queue", queueId.ToString(), participant ?? summoner.Puuid, regional, platformRoute,
-                        Math.Min(pageSize, RecentQueueSample.PageSize), maxPages: 1,
-                        queue: (Queue)queueId, type: null,
-                        startTimeEpochSeconds: RecentQueueSample.WindowStart(startTimeEpochSeconds, DateTimeOffset.UtcNow),
-                        endTimeEpochSeconds: null, acceptablePatches: ingestiblePatches, lightweight: true,
-                        matchFilter: match => match.QueueId == queueId &&
-                            (match.PlatformRegion == null || match.PlatformRegion == platform),
-                        shouldStop: ShouldStopAsync, ct, samplePlatform: platform);
-                    logger.LogInformation(
-                        "[QueueSample] {Region} queue {QueueId} patch {Patch} persisted={Count} failed={Failed} deferred={Deferred} source={Source} listed={Listed} known={Known}.",
-                        platformRoute, queueId, currentPatch, result.PersistedCount, result.FailedCount, result.DeferredCount,
-                        participant == null ? "ladder" : "participant", result.ListedCount, result.KnownCount);
+                    var first = participant ?? summoner.Puuid;
+                    var result = await SampleAsync(first, participant == null ? "ladder" : "participant", RecentQueueSample.MaxMatches);
+                    // Only a successful empty or fully known page can donate an unused detail
+                    // request to a second listing. A deferral or failed lookup ends the sample.
+                    if (result is { DeferredCount: 0, FailedCount: 0, PersistedCount: 0 } &&
+                        result.ListedCount == result.KnownCount && !await ShouldStopAsync())
+                    {
+                        var alternate = tryParticipant ? null
+                            : await RecentQueueSample.FindParticipantAsync(db, platform, currentPatch, queueId, ct);
+                        if (alternate != null && alternate != first)
+                            await SampleAsync(alternate, "participant", RecentQueueSample.MaxMatches - 1);
+                        else if (await RecentQueueSample.FindLocalAsync(db, platform, queueId, first,
+                                     DateTimeOffset.FromUnixTimeSeconds(start).UtcDateTime, ct) is { } local)
+                            await SampleAsync(local, "region", RecentQueueSample.MaxMatches - 1);
+                    }
+
+                    async Task<WindowSyncResult> SampleAsync(string player, string source, int details)
+                    {
+                        var sample = await SyncMatchWindowAsync(
+                            "queue", queueId.ToString(), player, regional, platformRoute,
+                            Math.Min(pageSize, RecentQueueSample.PageSize), maxPages: 1,
+                            queue: (Queue)queueId, type: null,
+                            startTimeEpochSeconds: start, endTimeEpochSeconds: null,
+                            acceptablePatches: ingestiblePatches, lightweight: true,
+                            matchFilter: match => match.QueueId == queueId &&
+                                (match.PlatformRegion == null || match.PlatformRegion == platform),
+                            shouldStop: ShouldStopAsync, ct, samplePlatform: platform, sampleLimit: details);
+                        logger.LogInformation(
+                            "[QueueSample] {Region} queue {QueueId} patch {Patch} persisted={Count} failed={Failed} deferred={Deferred} source={Source} listed={Listed} known={Known} detailLimit={DetailLimit}.",
+                            platformRoute, queueId, currentPatch, sample.PersistedCount, sample.FailedCount, sample.DeferredCount,
+                            source, sample.ListedCount, sample.KnownCount, details);
+                        return sample;
+                    }
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
@@ -470,7 +490,7 @@ public class SummonerRefreshJob(
         Func<DataMatch, bool> matchFilter,
         Func<Task<bool>>? shouldStop,
         CancellationToken ct, ImportAccounting? accounting = null, List<string>? coachingPriorityMatches = null,
-        string? samplePlatform = null)
+        string? samplePlatform = null, int sampleLimit = RecentQueueSample.MaxMatches)
     {
         if (maxPages <= 0)
             return new WindowSyncResult(0, 0, 0);
@@ -551,7 +571,7 @@ public class SummonerRefreshJob(
                 // Deduplicate and isolate the platform before spending any of the three reads.
                 var prefix = samplePlatform + "_";
                 pending = pending.Where(id => id.StartsWith(prefix, StringComparison.Ordinal))
-                    .Take(RecentQueueSample.MaxMatches);
+                    .Take(Math.Clamp(sampleLimit, 0, RecentQueueSample.MaxMatches));
             }
             var pendingIds = pending.ToList();
 

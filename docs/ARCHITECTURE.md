@@ -415,7 +415,7 @@ restores aggregate reads and uses their embedded sections in both journeys.
 
 - **Ranked discovery and recent queue samples.** Both low-priority producers on `discovery` fetch the recent Solo/Duo window first. `SummonerMaintenanceJob` may attach one optional sample to its first scheduled player per region and run. The budget must permit other modes in Balanced mode, and the region's all-ranks Solo/Duo publication from the last two hours must meet its existing match target. New-patch ramp, cold start, forced catch-up, user demand, discovery backpressure and full all-mode widening exclude sampling.
 - `RefreshWithQueueSample` stores a single selected queue ID in the job. Flex, standard ARAM and Arena have equal probability, with Arena split between 1700 and 1710. Only after committing the ranked import and refresh stamp does the worker sample. Half the draws first look for a distinct player in up to 64 recent completed matches on the same platform, queue ID and patch. The other draws and empty lookups use the scheduled player. The alternative account gets no refresh stamp or history cursor.
-- The sampler reads one queue-filtered page of up to 20 match IDs since patch release, capped at 28 days. It skips known and other-platform IDs before spending at most three match-detail requests. It rechecks priority and patch eligibility, shares the Riot gate and existing persistence, and skips sampling during a patch transition or ranked deferral. A secondary failure never retries ranked work. This path enqueues no timelines and never advances player history. Full history widening remains off by default.
+- The sampler reads a queue-filtered page of up to 20 match IDs since patch release, capped at 28 days. It skips known and other-platform IDs before spending at most three match-detail requests. Only a successful empty or entirely known page can exchange an unused detail request for one more listing on the same queue. The second player comes from that mode or the 128 most recently updated regional accounts inside the window, preferring recent Flex standings for Flex. The alternate listing can spend only two details. It rechecks priority and patch eligibility, shares the Riot gate and existing persistence, and skips sampling during a patch transition or ranked deferral. A secondary failure never retries ranked work. This path enqueues no timelines and never advances player history. Full history widening remains off by default.
 - The resulting sample includes players discovered through existing games. Frequent players and connected groups can be overrepresented. A per-queue publication can stay empty until qualifying games arrive.
 - **Defer-age starvation guardrail disabled** (`Jobs:StarvationGuardrail:Enabled=false`). Its signal (oldest eligible summoner's `UpdatedAt` age ≥ 6h) is structurally unsatisfiable at this scale on the yield-limited personal key — only a small fraction of summoners are fresh within that window, so the breach predicate was **permanently** true and forced catch-up fired perpetually (bypassing the API-priority pause and, with widening, driving the ancient-history grind). The adaptive throughput budget's coverage/velocity-driven `CatchUp` mode + the per-region cold-start override remain the legitimate bursting mechanisms. Re-enable only with a delta/growth-based defer signal, not absolute age.
 - **`Summoner.LastActiveAtUtc`** — the most recent game-creation time across a summoner's ingested matches (maintained in `MatchService` via the EF-tracked match graph, monotonic; null until first seen in an ingested match). This is the durable *activity* signal (distinct from `UpdatedAt`, which is fetch/coverage recency) intended to drive future activity-aware candidate selection — preferring summoners who recently *played* current-patch ranked over merely-stale ones. It populates going forward as matches ingest.
@@ -476,6 +476,12 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
 - **Champion grades.** `ChampionTierScorer` grades each lane separately. The overview takes
   each champion's most-played role. Roleless queues share one population. The same scorer
   serves the tier list, champion directory, profile and trend history.
+  - `ForChampionAnalytics` defines eligible participants before cohort formation.
+    Every queue requires a successful fetch, GameComplete result, positive champion ID
+    and no early surrender for the participant. Solo/Duo and Flex additionally require
+    a canonical lane and at least 300 seconds. The tabular refresh, live rate queries
+    and Solo/Duo build resource ledger use this predicate. Materialized reads reject
+    invalid lanes left in older publications. Published read caches use the v2 prefix.
   - `strengthScore` measures win rate relative to the role baseline after empirical-Bayes
     shrinkage. The prior and game minimum adapt to role volume. For pick share relative
     to the configured reference (2% by lane, 0.6% without lanes), the score is
@@ -489,7 +495,11 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
     counts in one transaction for global ALL, EMERALD_PLUS and MASTER_PLUS. Reads apply
     the current formula to stored inputs on both sides of a patch comparison, including
     retained patches without raw matches. Specific regions and individual ranks score
-    from the aggregate counts on demand and omit movement.
+    from the aggregate counts on demand. The board resolver also selects the latest
+    earlier published patch in the queue. Each patch uses its own timestamped
+    entries cache. After applying identical visibility rules the API compares
+    positions, grades and rates only for same-role picks with sufficient games.
+    Champion profile reads skip this second publication lookup.
   - Published tier lists (`analytics:tierlist:v5:`), profile grades and published
     win rates key their cache entries by the publication's computation time. A new
     publication of the same patch bypasses old entries in API memory and Redis.
@@ -838,6 +848,12 @@ visitors can save up to 50 public Riot IDs and region slugs in local storage on
 their current browser. The device list stays separate from account favorites and
 never uploads automatically. Search opens the last three saved links without
 prefetching those profiles. Favorites can remove local entries in either session.
+
+The champion directory uses queue, lane, rank, region and patch filters from the
+published tier board. A selected lane includes eligible secondary picks and
+offers rare picks separately. Class tags come from the current Data Dragon
+roster. The directory and champion header share a separate list of bookmarked
+champion IDs in local storage. The list stays on the device in either session.
 
 The web app never exposes backend tokens to browser JS:
 

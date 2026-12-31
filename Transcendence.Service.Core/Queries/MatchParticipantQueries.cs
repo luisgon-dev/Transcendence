@@ -69,10 +69,18 @@ public static class MatchParticipantQueries
             .Select(row => row.Value);
     }
 
-    public static IQueryable<MatchParticipant> WithAnalyticsRole(
-        this IQueryable<MatchParticipant> participants,
-        string queueFamily) =>
-        AnalyticsQueueCatalog.HasRoles(queueFamily) ? participants.WithAssignedRole() : participants;
+    /// <summary>Match and player eligibility for champion rates, grades and denominators.</summary>
+    public static IQueryable<MatchParticipant> ForChampionAnalytics(
+        this IQueryable<MatchParticipant> participants, string queueFamily)
+    {
+        var completed = participants.FromSuccessfulMatches().InAnalyticsQueue(queueFamily)
+            .Where(p => p.ChampionId > 0 && p.GameEndedInEarlySurrender != true &&
+                        p.Match.EndOfGameResult != null && p.Match.EndOfGameResult.ToUpper() == "GAMECOMPLETE");
+        // Only ranked Rift games require an assigned lane and the five-minute remake floor.
+        return AnalyticsQueueCatalog.HasRoles(queueFamily)
+            ? completed.Where(p => p.Match.Duration >= 300 && ChampionRoleResolver.LaneRoles.Contains(p.TeamPosition!))
+            : completed;
+    }
 
     public static IQueryable<Rank> InAnalyticsRankQueue(
         this IQueryable<Rank> ranks,

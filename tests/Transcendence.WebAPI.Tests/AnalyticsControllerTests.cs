@@ -138,7 +138,7 @@ public class AnalyticsControllerTests
             ],
             sample, QueueFamily: "ARAM", Confidence: TierScopeConfidence.RESOLVED, PatchSelection: publication.Selection,
             RankSamples: [new("MASTER", 500), new("EMERALD", 28)]);
-        publicationService.Setup(x => x.ResolveAsync("aram", "15.1", It.IsAny<CancellationToken>(), "EMERALD_PLUS"))
+        publicationService.Setup(x => x.ResolveBoardAsync("aram", "15.1", It.IsAny<CancellationToken>(), "EMERALD_PLUS"))
             .ReturnsAsync(publication);
         service
             .Setup(x => x.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", "aram", publication, It.IsAny<CancellationToken>()))
@@ -172,6 +172,36 @@ public class AnalyticsControllerTests
         lastRow.GetProperty("rank").GetInt32().Should().Be(includeLowSample ? 4 : 3);
         scope.Entries.Select(entry => entry.ChampionId).Should().Equal(4, 2, 1, 3);
         service.Verify(x => x.GetPublishedTierListAsync("TOP", "EMERALD_PLUS", "KR", "aram", publication, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public void TierList_MatchesVisibleRanksAndRolesWithoutReusingMissingEvidence()
+    {
+        static TierListEntry Row(int id, TierGrade tier, string role = "BOTTOM", bool low = false) =>
+            new(id, role, tier, 0, 0.51, 0.1, 0.03, low ? 20 : 500, TierMovement.DOWN, TierGrade.S, IsLowSample: low);
+        var scope = new TierListResponse("16.24", "ALL", "DIAMOND", "KR",
+            [Row(222, TierGrade.S), Row(51, TierGrade.A), Row(110, TierGrade.A), Row(42, TierGrade.B)])
+        {
+            Comparison = new TierListComparison("16.23", [
+                Row(20, TierGrade.S) with { PickRate = 0.001 },
+                Row(51, TierGrade.S, "MIDDLE"), Row(222, TierGrade.A), Row(42, TierGrade.B, low: true)
+            ])
+        };
+
+        var board = TierListBoardResponse.From(scope, false);
+        board.PreviousPatch.Should().Be("16.23");
+        board.Entries[0].Previous.Should().Be(new TierListPreviousEntry(2, "A", 500, 0.51, 0.1, 0.03));
+        board.Entries[0].Movement.Should().Be(TierMovement.UP);
+        board.Entries[1].Movement.Should().BeNull();
+        board.Entries[1].PreviousTier.Should().BeNull();
+        board.Entries[2].Movement.Should().Be(TierMovement.NEW);
+        board.Entries[3].Movement.Should().BeNull();
+        var expanded = TierListBoardResponse.From(scope, true, true);
+        expanded.Entries[0].Previous!.Rank.Should().Be(3);
+        expanded.Entries[3].Previous.Should().BeNull();
+        TierListBoardResponse.From(scope with { Comparison = null }, false).Entries
+            .Should().OnlyContain(e => e.Previous == null && e.Movement == null && e.PreviousTier == null);
+        scope.Entries[0].Movement.Should().Be(TierMovement.DOWN);
     }
 
     [Fact]

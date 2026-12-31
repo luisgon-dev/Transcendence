@@ -15,6 +15,7 @@ type DDragonChampion = {
   name: string;
   title?: string;
   key: string;
+  tags?: string[];
   info?: {
     difficulty?: number;
   };
@@ -160,14 +161,30 @@ const fetchLatestVersion = cache(async () => {
   return version;
 });
 
-export const fetchChampionMap = cache(async (): Promise<ChampionMap> => {
+const fetchChampionRoster = cache(async () => {
   const version = await fetchLatestVersion();
 
   const champList = await fetchStaticJson<DDragonChampionList>(
     `https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/champion.json`, "Failed to fetch champion list.");
+  return { version, roster: Object.values(champList.data) };
+});
+
+// Only the directory needs class tags. Keep the smaller map on high-volume pages.
+export const fetchChampionDirectory = cache(async () => {
+  const { version, roster } = await fetchChampionRoster();
+  return {
+    version,
+    champions: roster.map(({ key, id, name, tags }) => ({
+      championId: Number(key), id, name, classes: tags ?? []
+    }))
+  };
+});
+
+export const fetchChampionMap = cache(async (): Promise<ChampionMap> => {
+  const { version, roster } = await fetchChampionRoster();
   const champions: ChampionMap["champions"] = {};
 
-  for (const champ of Object.values(champList.data)) {
+  for (const champ of roster) {
     champions[champ.key] = {
       id: champ.id,
       name: champ.name,

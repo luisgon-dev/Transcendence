@@ -51,9 +51,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
             .AsNoTracking()
             .Where(mp => mp.ChampionId == championId)
             .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InAnalyticsQueue(queueFamily)
-            .WithAnalyticsRole(queueFamily);
+            .ForChampionAnalytics(queueFamily);
 
         // Apply region filter if specified
         baseQuery = baseQuery.InPlatformRegion(filter.Region);
@@ -141,9 +139,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         var populationRanks = from mp in _context.MatchParticipants
                     .AsNoTracking()
                     .OnPatch(patch)
-                    .FromSuccessfulMatches()
-                    .InAnalyticsQueue(queueFamily)
-                    .WithAnalyticsRole(queueFamily)
+                    .ForChampionAnalytics(queueFamily)
                     .InPlatformRegion(filter.Region)
                     .Where(mp => !hasRoles || relevantRoles.Contains(mp.TeamPosition!))
                 join rank in _context.Ranks.AsNoTracking().InAnalyticsRankQueue(queueFamily)
@@ -268,9 +264,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         var baseQuery = _context.MatchParticipants
             .AsNoTracking()
             .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InAnalyticsQueue(normalizedQueue)
-            .WithAnalyticsRole(normalizedQueue);
+            .ForChampionAnalytics(normalizedQueue);
 
         baseQuery = baseQuery.InPlatformRegion(regionFilter);
 
@@ -405,9 +399,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         var scope = _context.MatchParticipants
             .AsNoTracking()
             .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InAnalyticsQueue(queueFamily)
-            .WithAnalyticsRole(queueFamily);
+            .ForChampionAnalytics(queueFamily);
 
         scope = scope.InPlatformRegion(region);
 
@@ -450,7 +442,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         // Champion's per-(role, tier) Games/Wins, summed over the platform regions in scope.
         var champQuery = _context.ChampionRoleTierStats.AsNoTracking()
             .Where(x => x.Patch == patch && x.QueueFamily == queueFamily && x.ChampionId == championId);
-        champQuery = ApplyStatScope(champQuery, region, tierFilter);
+        champQuery = ApplyStatScope(champQuery, queueFamily, region, tierFilter);
         if (roleFilter != null)
             champQuery = champQuery.Where(x => x.Role == roleFilter);
 
@@ -477,7 +469,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         var standingsQuery = ApplyStatScope(
             _context.ChampionRoleTierStats.AsNoTracking().Where(x =>
                 x.Patch == patch && x.QueueFamily == queueFamily && relevantRoles.Contains(x.Role)),
-            region, tierFilter);
+            queueFamily, region, tierFilter);
 
         var standingsRows = await standingsQuery
             .GroupBy(x => new { x.Role, x.RankTier, x.ChampionId })
@@ -581,8 +573,8 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         var tierFilter = RankTierCatalog.ResolveScopeTiers(scopeToken);
         var regionFilter = AnalyticsRegionCatalog.NormalizeToFilter(region);
 
-        // Fast path: the persisted grade table is the single source of truth for the default scopes
-        // and the only place patch-over-patch movement exists.
+        // Default scopes use persisted grade inputs. The public board compares filtered
+        // results across publications for both persisted and on-demand scopes.
         var isPersistedScope = regionFilter == null
             && RankTierCatalog.PersistedGradeScopes.Contains(scopeToken);
         if (isPersistedScope && await HasGradesAsync(patch, normalizedQueue, scopeToken, ct))
@@ -592,7 +584,7 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         // requested scope and score live through the same scorer (no movement).
         var scopeQuery = ApplyStatScope(
             _context.ChampionRoleTierStats.AsNoTracking().Where(x => x.Patch == patch && x.QueueFamily == normalizedQueue),
-            regionFilter, tierFilter);
+            normalizedQueue, regionFilter, tierFilter);
         var query = scopeQuery;
         if (!isUnifiedRole)
             query = query.Where(x => x.Role == normalizedRole);
@@ -641,7 +633,9 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
     private async Task<List<TierListEntry>> ReadGradeTableAsync(
         string patch, string queueFamily, string scopeToken, string roleKey, CancellationToken ct)
     {
+        var hasRoles = AnalyticsQueueCatalog.HasRoles(queueFamily);
         var rows = await _context.ChampionScopeGradeStats.AsNoTracking()
+            .Where(x => x.ChampionId > 0 && (!hasRoles || ChampionRoleResolver.LaneRoles.Contains(x.PrimaryRole)))
             .Where(x => x.Patch == patch
                 && x.QueueFamily == queueFamily
                 && x.PlatformRegion == PrecomputedAnalyticsRefresher.AllRegion
@@ -707,8 +701,12 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
 
     /// <summary>Applies the region (null = ALL → sum every platform) + tier-scope (null = all tiers) filters.</summary>
     private static IQueryable<ChampionRoleTierStat> ApplyStatScope(
-        IQueryable<ChampionRoleTierStat> query, string? region, IReadOnlyList<string>? tierFilter)
+        IQueryable<ChampionRoleTierStat> query, string queueFamily, string? region, IReadOnlyList<string>? tierFilter)
     {
+        // Retained snapshots can predate role validation, even if their raw matches are gone.
+        query = query.Where(x => x.ChampionId > 0);
+        if (AnalyticsQueueCatalog.HasRoles(queueFamily))
+            query = query.Where(x => ChampionRoleResolver.LaneRoles.Contains(x.Role));
         if (region != null)
             query = query.Where(x => x.PlatformRegion == region);
         if (tierFilter != null)

@@ -63,7 +63,7 @@ export function CoachingTrendChart({ dashboard }: { dashboard: CoachingDashboard
         })}
         {segments.map((d, i) => <path key={i} d={d} stroke="var(--color-info)" strokeWidth="2.5" fill="none" strokeLinejoin="round" />)}
         {data.map((point, i) => <g key={point.date}>
-          {point.value != null ? <circle cx={x(i)} cy={y(point.value)} r="4.5" fill="var(--color-surface)" stroke="var(--color-info)" strokeWidth="2.5"><title>{weekFormatter.format(new Date(point.date))}: {format(point.value)} ({point.samples} games)</title></circle> : null}
+          {point.value != null ? <circle cx={x(i)} cy={y(point.value)} r="4.5" fill="var(--color-surface)" stroke="var(--color-info)" strokeWidth="2.5"><title>{`${weekFormatter.format(new Date(point.date))}: ${format(point.value)} (${point.samples} ${point.samples === 1 ? "game" : "games"})`}</title></circle> : null}
           {i % labelStride === 0 || i === data.length - 1 ? <text x={x(i)} y={height - 10} textAnchor="middle" fill="var(--color-muted)" fontSize="12" className="hidden sm:block">{weekFormatter.format(new Date(point.date))}</text> : null}
         </g>)}
       </svg>

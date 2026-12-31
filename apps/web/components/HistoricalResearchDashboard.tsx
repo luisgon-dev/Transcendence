@@ -59,7 +59,7 @@ function TrendChart({ points }: { points: readonly HistoricalPoint[] }) {
         {segments.map((segment, i) => segment.length > 1 && <polyline key={i} points={segment.join(" ")} fill="none" stroke="var(--t-fg)" strokeWidth={2} strokeLinejoin="round" />)}
         {points.map((p, i) => <g key={p.patch}>
           {p.winRate != null && <circle cx={x(i)} cy={y(p.winRate)} r={4.5} fill={p.winRate >= 0.5 ? "var(--t-win)" : "var(--t-loss)"}>
-            <title>{p.patch}: {(p.winRate * 100).toFixed(1)}% win rate, {formatCount(p.games)} games</title>
+            <title>{`${p.patch}: ${(p.winRate * 100).toFixed(1)}% win rate, ${formatCount(p.games)} games`}</title>
           </circle>}
           <text x={x(i)} y={height - 21} textAnchor="middle" fill="var(--t-muted)" fontSize={12}>{p.patch}</text>
         </g>)}
@@ -123,12 +123,17 @@ function PatchTable({ points }: { points: readonly HistoricalPoint[] }) {
 function DimensionSection({ report, filters, item, names }: { report: HistoricalResearch; filters: ResearchFilters; item: boolean; names: Record<string, string> }) {
   const list = item ? report.items : report.matchups;
   const explicit = item ? filters.itemId : filters.opponentChampionId;
-  const selected = list.find(s => s.id === explicit) ?? list[0];
+  const selected = explicit == null ? list[0] : list.find(s => s.id === explicit);
   const anchor = item ? "item-history" : "matchup-history";
   const label = item ? "Final-item adoption" : "Lane matchup history";
   const displayName = (id: number) => names[String(id)] ?? `${item ? "Item" : "Champion"} ${id}`;
-  const options = Object.entries({ ...Object.fromEntries(list.map(s => [String(s.id), displayName(s.id)])), ...names })
-    .sort(([,a], [,b]) => a.localeCompare(b));
+  // Retain an older item or champion that no longer appears in the current catalog.
+  const choices = new Map(Object.entries(names));
+  for (const series of list) choices.set(String(series.id), displayName(series.id));
+  if (explicit) choices.set(String(explicit), displayName(explicit));
+  if (!item && explicit !== filters.championId) choices.delete(String(filters.championId));
+  const options = [...choices].sort(([,a], [,b]) => a.localeCompare(b, "en"));
+  const duplicateNames = new Set(options.filter(([,name], index) => name === options[index - 1]?.[1]).map(([,name]) => name));
   const selectionChange = (id: number) => item ? { itemId: id } : { opponentChampionId: id };
   const latest = report.trend.at(-1)?.patch;
   return <section id={anchor} className="min-w-0 space-y-4 scroll-mt-24">
@@ -139,18 +144,18 @@ function DimensionSection({ report, filters, item, names }: { report: Historical
     <form action={`/lol/research#${anchor}`} method="GET" className="flex flex-wrap items-end gap-2">
       {Object.entries(filters).filter(([key,value]) => value !== undefined && key !== (item ? "itemId" : "opponentChampionId")).map(([key,value]) => <input key={key} type="hidden" name={key} value={value as string | number} />)}
       <label className="min-w-0 flex-1 space-y-1"><span className="field-label">{item ? "Explore an item" : "Explore an opponent"}</span>
-        {options.length ? <select name={item ? "itemId" : "opponentChampionId"} defaultValue={selected?.id ?? ""} className="h-10 w-full min-w-0 rounded-control border border-border bg-surface px-2 text-sm text-fg">
-          {!selected && <option value="">Choose…</option>}
-          {options.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        {options.length ? <select name={item ? "itemId" : "opponentChampionId"} defaultValue={explicit ?? selected?.id ?? ""} className="h-10 w-full min-w-0 rounded-control border border-border bg-surface px-2 text-sm text-fg">
+          {!explicit && !selected && <option value="">Choose…</option>}
+          {options.map(([id, name]) => <option key={id} value={id}>{duplicateNames.has(name) ? `${name} (#${id})` : name}</option>)}
         </select> : <input type="number" name={item ? "itemId" : "opponentChampionId"} min={1} defaultValue={selected?.id} required className="h-10 w-full rounded-control border border-border bg-surface px-2 text-sm" />}
       </label>
       <button type="submit" className="h-10 rounded-control border border-border bg-surface px-4 text-sm font-semibold text-fg hover:bg-surface-2">Compare</button>
     </form>
-    {!list.length ? <p className="rounded-card border border-dashed border-border p-4 text-sm text-muted">No {item ? "item observations" : "matchup observations"} have been materialized in this window.</p> : <ScrollableTable label={`Scrollable ${label.toLowerCase()} table`}>
+    {!list.length ? <p className="rounded-card border border-dashed border-border p-4 text-sm text-muted">No {item ? "items" : "lane opponents"} were recorded in this window.</p> : <ScrollableTable label={`Scrollable ${label.toLowerCase()} table`}>
       <table className="min-w-[23rem] w-full text-left"><caption className="sr-only">Most observed choices and ending-patch stats</caption>
         <thead className="bg-surface-2 border-b border-border"><tr><th className={th} scope="col">{item ? "Item" : "Opponent"}</th><th className={th} scope="col">Window games</th><th className={th} scope="col">{item ? "Latest adoption" : "Latest win rate"}</th></tr></thead>
         <tbody className="divide-y divide-border">{list.map(series => {
-          const point = series.points.at(-1);
+          const point = series.points.find(row => row.patch === latest);
           return <tr key={series.id} className={selected?.id === series.id ? "bg-surface-2/70" : "hover:bg-surface-2/35"}>
             <th scope="row" className="px-3 py-2 text-sm font-semibold"><Link aria-current={selected?.id === series.id ? "true" : undefined} className="text-fg underline-offset-2 hover:underline" href={researchHref(filters, selectionChange(series.id), anchor)}>{displayName(series.id)}</Link></th>
             <td className={td}>{formatCount(series.totalGames)}</td><td className={td}>{item ? point?.adoptionRate != null ? `${(point.adoptionRate * 100).toFixed(1)}%` : "—" : <DataBar value={point?.winRate} games={point?.games} />}</td>
@@ -158,6 +163,9 @@ function DimensionSection({ report, filters, item, names }: { report: Historical
         })}</tbody>
       </table>
     </ScrollableTable>}
+    {list.length > 0 && explicit && !selected && <p className="text-sm text-muted">
+      No observations for {displayName(explicit)} in this window. Try a wider patch range or another selection.
+    </p>}
     {selected && <DimensionDetail series={selected} label={displayName(selected.id)} item={item} />}
   </section>;
 }
@@ -176,17 +184,21 @@ function DimensionDetail({ series, label, item }: { series: HistoricalDimension;
   </div>;
 }
 
-function ScopeComparison({ title, list, field, filters }: { title: string; list: readonly HistoricalScope[]; field: "region" | "rankTier"; filters: ResearchFilters }) {
+function ScopeComparison({ title, list, field, filters, trend }: { trend: readonly HistoricalPoint[]; title: string; list: readonly HistoricalScope[]; field: "region" | "rankTier"; filters: ResearchFilters }) {
   return <section className="min-w-0 space-y-3"><h2 className={headingClass}>{title}</h2>
     <p className="text-sm text-muted">{field === "region" ? "Same champion, role and rank filters across observed regions." : "Compare actual recent pre-match rank cohorts in the selected region."} Select a row to view its full patch history.</p>
     {!list.length ? <p className="rounded-card border border-dashed border-border p-4 text-sm text-muted">No sufficient cohort observations yet.</p> : <ScrollableTable label={`Scrollable ${title.toLowerCase()}`}>
       <table className="w-full min-w-[23rem] text-left"><thead className="bg-surface-2 border-b border-border"><tr>
         <th className={th} scope="col">{field === "region" ? "Region" : "Rank"}</th><th className={th} scope="col">Window games</th><th className={th} scope="col">Ending patch</th><th className={th} scope="col">Change</th>
       </tr></thead><tbody className="divide-y divide-border">{list.map(series => {
-        const point = series.points.at(-1);
+        const point = series.points.find(p => p.patch === trend.at(-1)?.patch);
+        const previous = series.points.find(p => p.patch === trend.at(-2)?.patch);
+        const delta = point?.winRate != null && previous?.winRate != null
+          ? (point.winRate - previous.winRate) * 100
+          : null;
         return <tr key={series.scope}><th scope="row" className="px-3 py-2 text-sm font-semibold"><Link href={researchHref(filters, { [field]: series.scope })} aria-current={filters[field] === series.scope ? "true" : undefined} className="text-fg hover:underline">{field === "region" ? regionLabel(series.scope) : rankTierDisplayLabel(series.scope)}</Link></th>
           <td className={td}>{formatCount(series.totalGames)}</td><td className={td}><DataBar value={point?.winRate} games={point?.games} /></td>
-          <td className={td}>{signedNumber(adjacentPatchDelta(series.points, series.points.length - 1), 1, "pp")}</td></tr>;
+          <td className={td}>{signedNumber(delta, 1, "pp")}</td></tr>;
       })}</tbody></table>
     </ScrollableTable>}
   </section>;
@@ -228,7 +240,7 @@ export function HistoricalResearchDashboard({ report, catalog, filters, champion
     </Card>
     <div className="grid gap-6 xl:grid-cols-2"><Card className="min-w-0 p-4 sm:p-5"><DimensionSection report={report} filters={filters} item={false} names={championNames} /></Card>
       <Card className="min-w-0 p-4 sm:p-5"><DimensionSection report={report} filters={filters} item names={itemNames} /></Card></div>
-    <div className="grid gap-6 xl:grid-cols-2"><Card className="min-w-0 p-4 sm:p-5"><ScopeComparison title="Regional comparison" list={report.regions} field="region" filters={filters} /></Card>
-      <Card className="min-w-0 p-4 sm:p-5"><ScopeComparison title="Rank comparison" list={report.ranks} field="rankTier" filters={filters} /></Card></div>
+    <div className="grid gap-6 xl:grid-cols-2"><Card className="min-w-0 p-4 sm:p-5"><ScopeComparison trend={report.trend} title="Regional comparison" list={report.regions} field="region" filters={filters} /></Card>
+      <Card className="min-w-0 p-4 sm:p-5"><ScopeComparison trend={report.trend} title="Rank comparison" list={report.ranks} field="rankTier" filters={filters} /></Card></div>
   </div>;
 }

@@ -46,7 +46,7 @@ async function ResearchContent({ searchParams }: { searchParams?: ResearchSearch
     report: fetchBackendJson<HistoricalResearch>(`${base}/api/lol/analytics/history/${filters.championId}?${params}`, { next: { revalidate: 120 } }),
     catalog: fetchBackendJson<HistoricalCatalog>(`${base}/api/lol/analytics/history/catalog`, { next: { revalidate: 120 } }),
     champions: fetchChampionMap().catch(() => null),
-    items: fetchItemMap().catch(() => null)
+    items: fetchItemMap("rift").catch(() => null)
   };
   return <>
     <Suspense fallback={<ResearchFilterLoading />}><ResearchFilterPanel filters={filters} requests={requests} /></Suspense>

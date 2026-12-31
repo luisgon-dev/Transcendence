@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { HistoricalResearchDashboard } from "@/components/HistoricalResearchDashboard";
 import { parseResearchFilters, type HistoricalResearch } from "@/lib/historicalResearch";
@@ -25,6 +26,26 @@ const report = {
 } satisfies HistoricalResearch;
 
 describe("HistoricalResearchDashboard", () => {
+  it("emits a single, hydratable SVG title for each measured patch", () => {
+    const html = renderToString(<HistoricalResearchDashboard report={report} catalog={null} filters={filters}
+      championNames={{103:"Ahri"}} itemNames={{}} />);
+    expect(html).toContain("<title>16.18: 50.0% win rate, 50 games</title>");
+  });
+
+  it("keeps explicit choices and never substitutes another item or a prior patch", () => {
+    const gap = { ...report, items: report.items.map(item => ({ ...item, points: item.points.slice(0,1) })),
+      regions: report.regions.map(region => ({ ...region, points: region.points.slice(0,1) })) };
+    render(<HistoricalResearchDashboard report={gap} catalog={null} filters={{ ...filters, itemId: 2999 }}
+      championNames={{103:"Ahri",112:"Viktor"}} itemNames={{3001:"Crown",2999:"Old boots",3333:"Crown"}} />);
+    expect(screen.getByText(/No observations for Old boots/)).toBeTruthy();
+    expect(screen.queryByText("Crown by patch")).toBeNull();
+    expect(screen.getByRole("option", { name:"Old boots", selected:true })).toBeTruthy();
+    expect(screen.getByRole("option", { name:"Crown (#3001)" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name:"Ahri" })).toBeNull();
+    expect(screen.getByRole("link", { name:"Crown" }).closest("tr")?.textContent).not.toContain("80.0%");
+    expect(screen.getByRole("link", { name:/North America/ }).closest("tr")?.textContent).not.toContain("50.0%");
+  });
+
   it("shows real patch observations, rank provenance and drilldown links without displaying thin win rates", () => {
     render(<HistoricalResearchDashboard report={report} catalog={null} filters={filters} championNames={{103: "Ahri",112:"Viktor"}} itemNames={{3001:"Item example"}} />);
     expect(screen.getByRole("heading", { name: "Ahri across patches" })).toBeTruthy();

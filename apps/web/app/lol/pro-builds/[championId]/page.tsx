@@ -8,6 +8,7 @@ import { AnalyticsPatchFilter } from "@/components/AnalyticsPatchFilter";
 import { AnalyticsRegionFilter } from "@/components/AnalyticsRegionFilter";
 import { ItemStrip, keystoneId, RunePair, SpellPair, cleanItemIds } from "@/components/ProBuildBits";
 import { OneTrickCriteria, ProScopeFilter } from "@/components/ProScopeFilter";
+import { ProMatchSetup } from "@/components/ProMatchSetup";
 import { RoleFilterTabs } from "@/components/RoleFilterTabs";
 import { sortRuneSelections } from "@/components/lol-profile/shared";
 import { buttonClassName } from "@/components/ui/buttonStyles";
@@ -40,6 +41,8 @@ import {
   fetchRunesReforged,
   fetchSummonerSpellMap,
   runeIconUrl,
+  itemIconUrl,
+  summonerSpellIconUrl,
   type RuneStaticData
 } from "@/lib/staticData";
 
@@ -73,7 +76,8 @@ function SkillOrder({ maxOrder, size = "md" }: { maxOrder: string | null | undef
   const keys = skillKeys(maxOrder);
   if (keys.length === 0) return null;
   return (
-    <span className="flex items-center gap-1" aria-label={`Skill max order ${keys.join(", ")}`}>
+    <span className="flex items-center gap-1">
+      <span className="sr-only">Skill max order {keys.join(", ")}</span>
       {keys.map((key, idx) => (
         <span key={`${key}-${idx}`} className="flex items-center gap-1" aria-hidden="true">
           {idx > 0 ? <span className="text-muted">›</span> : null}
@@ -222,7 +226,10 @@ export default async function ProBuildsChampionPage({
 
   // Runes, spells, and skill order are tallied across the recent tracked games rather than lifted
   // from one "representative" match, so each choice carries how many of those games made it.
-  const runeChoice = mostCommon(recentMatches, (match) => {
+  const completeRunes = mostCommon(recentMatches, (match) =>
+    keystoneId(match.primaryRunes, runeStatic) ? proRunePageKey(match, true) : null
+  );
+  const runeChoice = completeRunes ?? mostCommon(recentMatches, (match) => {
     const keystone = keystoneId(match.primaryRunes, runeStatic);
     return keystone ? proRunePageKey(match) : null;
   });
@@ -376,11 +383,11 @@ export default async function ProBuildsChampionPage({
               </BuildCell>
 
               <BuildCell
-                label="Runes"
+                label={completeRunes ? "Runes and shards" : "Runes"}
                 footer={runeChoice ? shareOf(runeChoice.count, recentMatches.length) : null}
               >
                 {runeChoice ? (
-                  <RuneSummary match={runeChoice.entry} runeStatic={runeStatic} />
+                  <RuneSummary match={runeChoice.entry} runeStatic={runeStatic} includeShards={!!completeRunes} />
                 ) : (
                   <p className="type-ui text-muted">No rune data.</p>
                 )}
@@ -426,9 +433,10 @@ export default async function ProBuildsChampionPage({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
             <section aria-labelledby="pro-games-heading" className="page-panel overflow-hidden">
               <div className="px-4 py-4 sm:px-5">
-                <h2 id="pro-games-heading" className="type-title text-fg">
-                  Recent games
-                </h2>
+                <h2 id="pro-games-heading" className="type-title text-fg">Recent games</h2>
+                {recentMatches.length > 0 ? (
+                  <p className="type-caption mt-1 text-muted">Expand a game to see its full setup and opening skills.</p>
+                ) : null}
               </div>
               {recentMatches.length === 0 ? (
                 <p className="border-t border-border px-5 py-6 text-sm text-muted">
@@ -440,6 +448,8 @@ export default async function ProBuildsChampionPage({
                     <RecentGameRow
                       key={`${match.matchId ?? "match"}-${match.playerName ?? "player"}-${idx}`}
                       match={match}
+                      championName={championName}
+                      patch={effectivePatch}
                       champions={champions}
                       itemStatic={itemStatic}
                       runeStatic={runeStatic}
@@ -466,13 +476,19 @@ export default async function ProBuildsChampionPage({
                       >
                         <span className="grid min-w-0">
                           <PlayerName name={player.playerName} player={player.player} />
-                          <span className="type-caption truncate text-muted">
+                          <span className="type-caption wrap-anywhere text-muted">
                             {formatGames(player.games)} {plural(player.games, "game")}
                             {player.player?.platformRegion ? ` · ${player.player.platformRegion}` : ""}
                             {player.teamName ? ` · ${player.teamName}` : ""}
                           </span>
                         </span>
-                        <DataBar value={player.winRate} games={player.games} />
+                        {player.games < MIN_GAMES_FOR_WIN_RATE ? (
+                          <span className="type-caption shrink-0 text-muted">
+                            {Math.round(player.games * player.winRate)}W {player.games - Math.round(player.games * player.winRate)}L
+                          </span>
+                        ) : (
+                          <DataBar value={player.winRate} games={player.games} className="[&>span:first-child]:max-w-14" />
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -505,7 +521,11 @@ export default async function ProBuildsChampionPage({
   );
 }
 
-function RuneSummary({ match, runeStatic }: { match: ProMatchBuildDto; runeStatic: RuneStaticData }) {
+function RuneSummary({ match, runeStatic, includeShards }: {
+  match: ProMatchBuildDto;
+  runeStatic: RuneStaticData;
+  includeShards: boolean;
+}) {
   const primary = sortRuneSelections([...(match.primaryRunes ?? [])], runeStatic.runeSortById);
   const secondary = sortRuneSelections([...(match.subRunes ?? [])], runeStatic.runeSortById);
   const keystone = runeStatic.runeById[String(primary[0] ?? 0)];
@@ -537,6 +557,14 @@ function RuneSummary({ match, runeStatic }: { match: ProMatchBuildDto; runeStati
           <RuneIcon key={`s-${id}`} id={id} runeStatic={runeStatic} size={24} />
         ))}
       </div>
+      {includeShards ? (
+        <div className="flex items-center gap-1">
+          {match.statShards.map((id, index) => (
+            <RuneIcon key={`shard-${index}`} id={id} runeStatic={runeStatic} size={22} />
+          ))}
+          <span className="type-caption ml-1 text-muted">Stat shards</span>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -556,12 +584,16 @@ function PlayerName({ name, player }: {
 
 function RecentGameRow({
   match,
+  championName,
+  patch,
   champions,
   itemStatic,
   runeStatic,
   spellStatic
 }: {
   match: ProMatchBuildDto;
+  championName: string;
+  patch?: string | null;
   champions: Awaited<ReturnType<typeof fetchChampionMap>>["champions"];
   itemStatic: Awaited<ReturnType<typeof fetchItemMap>>;
   runeStatic: RuneStaticData;
@@ -569,41 +601,93 @@ function RecentGameRow({
 }) {
   const specialist = match.player?.oneTrickChampionId ? champions[String(match.player.oneTrickChampionId)] : null;
   const playedAt = match.playedAt ?? 0;
-  const hasTimestamp = Number.isFinite(playedAt) && playedAt > 0;
+  const hasTimestamp = Number.isFinite(playedAt) && playedAt > 0 && playedAt <= 8.64e15;
+  const player = match.playerName || "Unknown player";
+  const profile = proProfileHref(match.player);
+  const reviewHref = profile && match.matchId && /^[A-Za-z0-9]+_\d+$/.test(match.matchId)
+    ? `${profile}/matches/${encodeURIComponent(match.matchId)}/review` : null;
+  const title = [player, championName, match.win ? "Win" : "Loss", patch && `Patch ${patch}`].filter(Boolean).join(" · ");
+  const date = hasTimestamp ? new Date(playedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
+  const runes = (ids: number[] | undefined, shards = false) => {
+    const selections = shards ? ids ?? [] : sortRuneSelections([...(ids ?? [])], runeStatic.runeSortById);
+    return selections.filter((id) => id > 0).map((id) => {
+      const rune = runeStatic.runeById[String(id)];
+      return rune
+        ? { name: rune.name, icon: runeIconUrl(rune.icon) }
+        : { name: `${shards ? "Shard" : "Rune"} ${id}` };
+    });
+  };
+  const sections = [
+    {
+      label: match.hasPurchaseOrder ? "Purchase order" : "Final inventory",
+      choices: cleanItemIds(match.items).map((id) => {
+        const item = itemStatic.items[String(id)];
+        return item ? { name: item.name, icon: itemIconUrl(itemStatic.version, id) } : { name: `Item ${id}` };
+      })
+    },
+    { label: "Primary", choices: runes(match.primaryRunes) },
+    { label: "Secondary", choices: runes(match.subRunes) },
+    { label: "Stat shards", choices: runes(match.statShards, true) },
+    {
+      label: "Spells",
+      choices: [match.spell1Id, match.spell2Id].filter((id) => id > 0).map((id) => {
+        const spell = spellStatic.spells[String(id)];
+        return spell
+          ? { name: spell.name, icon: summonerSpellIconUrl(spellStatic.version, spell.id) }
+          : { name: `Spell ${id}` };
+      })
+    }
+  ];
+  const opening = skillKeys(match.skillOrder?.firstThree);
+  const priority = skillKeys(match.skillOrder?.maxOrder);
+  const skills = [
+    opening.length === 3 ? `Levels 1–3 · ${opening.join(" → ")}` : "",
+    priority.length ? `Max order · ${priority.join(" → ")}` : ""
+  ].filter(Boolean);
   return (
-    <li className="flex max-w-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/50 px-4 py-3 last:border-b-0 sm:px-5">
-      <span className={cn("type-ui w-9 shrink-0 font-semibold", match.win ? "text-win" : "text-loss")}>
-        {match.win ? "Win" : "Loss"}
-      </span>
-      <span className="grid min-w-0 flex-1 basis-36">
-        <span className="flex min-w-0 items-baseline gap-1.5">
-          <PlayerName name={match.playerName} player={match.player} />
-          {match.teamName ? <span className="type-caption truncate text-muted">{match.teamName}</span> : null}
+    <li className="grid max-w-none grid-cols-[minmax(0,1fr)_auto] gap-x-2 border-b border-border/50 px-3 py-2 last:border-b-0 sm:px-5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 py-1">
+        <span className={cn("type-ui w-9 shrink-0 font-semibold", match.win ? "text-win" : "text-loss")}>
+          {match.win ? "Win" : "Loss"}
         </span>
-        <span className="type-caption text-muted">
-          {match.player?.platformRegion ? `${match.player.platformRegion} · ` : ""}
-          {specialist ? `${specialist.name} one-trick · ` : ""}
-          {hasTimestamp ? (
-            <time title={formatDateTimeMs(playedAt)}>{formatRelativeTime(playedAt)}</time>
-          ) : (
-            "Time unavailable"
-          )}
+        <span className="grid min-w-0 flex-1 basis-36">
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <PlayerName name={match.playerName} player={match.player} />
+            {match.teamName ? <span className="type-caption truncate text-muted">{match.teamName}</span> : null}
+          </span>
+          <span className="type-caption text-muted">
+            {match.player?.platformRegion ? `${match.player.platformRegion} · ` : ""}
+            {specialist ? `${specialist.name} one-trick · ` : ""}
+            {hasTimestamp ? (
+              <time title={formatDateTimeMs(playedAt)}>{formatRelativeTime(playedAt)}</time>
+            ) : (
+              "Time unavailable"
+            )}
+          </span>
         </span>
-      </span>
-      <span className="flex shrink-0 items-center gap-1.5">
-        <RunePair primaryRunes={match.primaryRunes} subStyleId={match.subStyleId} runeStatic={runeStatic} size={24} />
-        <SpellPair spellIds={[match.spell1Id, match.spell2Id]} spellStatic={spellStatic} size={24} />
-      </span>
-      {/* A fixed slot for six items keeps the skill column aligned row to row. */}
-      <span className="grid min-w-0 gap-1 sm:w-[11.75rem]">
-        <ItemStrip itemIds={match.items} itemStatic={itemStatic} size={28} />
-        {match.items?.length ? (
-          <span className="type-caption text-muted">{match.hasPurchaseOrder ? "Purchase order" : "Final inventory"}</span>
-        ) : null}
-      </span>
-      <span className="shrink-0">
-        <SkillOrder maxOrder={match.skillOrder?.maxOrder} size="sm" />
-      </span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          <RunePair primaryRunes={match.primaryRunes} subStyleId={match.subStyleId} runeStatic={runeStatic} size={24} />
+          <SpellPair spellIds={[match.spell1Id, match.spell2Id]} spellStatic={spellStatic} size={24} />
+        </span>
+        {/* A fixed slot for six items keeps the skill column aligned row to row. */}
+        <span className="grid min-w-0 gap-1 sm:w-[11.75rem]">
+          <ItemStrip itemIds={match.items} itemStatic={itemStatic} size={28} />
+          {match.items?.length ? (
+            <span className="type-caption text-muted">{match.hasPurchaseOrder ? "Purchase order" : "Final inventory"}</span>
+          ) : null}
+        </span>
+        <span className="shrink-0">
+          <SkillOrder maxOrder={match.skillOrder?.maxOrder} size="sm" />
+        </span>
+      </div>
+      <ProMatchSetup
+        player={player}
+        title={title}
+        date={date}
+        sections={sections}
+        skills={skills}
+        reviewHref={reviewHref}
+      />
     </li>
   );
 }

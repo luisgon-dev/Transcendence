@@ -121,6 +121,14 @@ describe("pro profile links", () => {
 
 describe("pro rune counts", () => {
   const runes = { primaryRunes: [10, 20, 31, 41], subRunes: [50, 60], subStyleId: 90 };
+  it("requires all shards for an exact page and respects repeated, ordered selections", () => {
+    const full = { ...runes, statShards: [5008, 5008, 5001] };
+    expect(proRunePageKey(full, true)).toBeTruthy();
+    expect(proRunePageKey(full, true)).not.toBe(proRunePageKey({ ...full, statShards: [5008, 5001, 5008] }, true));
+    expect(proRunePageKey(runes, true)).toBeNull();
+    expect(proRunePageKey({ ...runes, statShards: [5008, 5008, 0] }, true)).toBeNull();
+  });
+
   it("counts the visible selections together, independent of input ordering", () => {
     expect(proRunePageKey(runes)).toEqual(proRunePageKey({ ...runes, subRunes: [60, 50] }));
     expect(proRunePageKey(runes)).not.toEqual(proRunePageKey({ ...runes, subRunes: [60, 51] }));

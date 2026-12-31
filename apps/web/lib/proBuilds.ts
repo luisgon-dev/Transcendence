@@ -13,18 +13,21 @@ export function proProfileHref(player?: {
   return `/lol/summoners/${region}/${encodeRiotIdPath({ gameName, tagLine })}`;
 }
 
-// Count the six runes shown on the page. Changing a minor rune changes the choice.
+// The secondary selections have no order. Shard slots are ordered and may repeat.
 export function proRunePageKey(match: {
   primaryRunes: number[];
   subRunes: number[];
   subStyleId: number;
-}): string | null {
+  statShards?: readonly number[];
+}, includeShards = false): string | null {
   const primary = match.primaryRunes ?? [];
   const secondary = match.subRunes ?? [];
   if (primary.length !== 4 || secondary.length !== 2 || !match.subStyleId) return null;
   const ids = [...primary, ...secondary];
   if (new Set(ids).size !== 6 || ids.some((id) => !Number.isInteger(id) || id <= 0)) return null;
-  return [match.subStyleId, ...ids.sort((a, b) => a - b)].join(",");
+  const shards = includeShards ? match.statShards ?? [] : [];
+  if (includeShards && (shards.length !== 3 || shards.some((id) => !Number.isInteger(id) || id <= 0))) return null;
+  return [match.subStyleId, ...ids.sort((a, b) => a - b), ...shards].join(",");
 }
 
 export const PRO_BUILD_ROLES = [

@@ -6,6 +6,7 @@ namespace Transcendence.Service.Core.Services.Analytics.Implementations;
 internal static class MatchupLaneClock
 {
     internal const string Scope = "LANE_15_V2";
+    internal const string RepairScope = "LANE_15_FIX_V2";
 
     // A matchup lead at 15:00 needs that recorded clock second. Previous
     // collectors could assign the frame to the following requested minute.

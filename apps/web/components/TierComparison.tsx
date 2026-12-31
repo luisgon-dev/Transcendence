@@ -98,11 +98,14 @@ export function TierComparison({
               <Link
                 href={`/lol/champions/${entry.championId}?${championQuery(entry)}`}
                 className="inline-flex min-h-10 items-center gap-2 text-sm font-medium hover:text-primary"
-                aria-label={`Open ${name(entry)} builds`} prefetch={false}
+                prefetch={false}
               >
                 <ChampionIcon championSlug={champions[String(entry.championId)]?.id ?? "Unknown"}
                   alt="" size={36} version={version} className="rounded-md" />
-                {showRoles ? roleDisplayLabel(entry.role) : "Builds"} ↗
+                <span>
+                  <span className="sr-only">Open {name(entry)}</span>{" "}
+                  {showRoles ? `${roleDisplayLabel(entry.role)} builds` : "Builds"} <span aria-hidden="true">↗</span>
+                </span>
               </Link>
             ) : null}
             {entry?.isLowSample || entry?.isOffMeta ? (

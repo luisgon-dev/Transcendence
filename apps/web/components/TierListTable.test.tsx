@@ -81,11 +81,11 @@ describe("TierListTable", () => {
     expect(screen.getAllByText(/Weighted WR 52.00%/).length).toBeGreaterThan(0);
     await user.click(screen.getByRole("button", { name: "Compare" }));
     const panel = within(screen.getByRole("region", { name: "Compare champions" }));
-    expect(panel.getByRole("link", { name: "Open Ahri builds" }).getAttribute("href"))
+    expect(panel.getByRole("link", { name: "Open Ahri Mid builds" }).getAttribute("href"))
       .toBe("/lol/champions/103?role=MIDDLE&queue=flex&rankTier=EMERALD_PLUS&region=NA1&patch=16.14");
     await user.selectOptions(panel.getByRole("combobox", { name: "Second champion" }), "17");
     expect(panel.getByText("Low sample")).toBeTruthy();
-    expect(panel.getByRole("link", { name: "Open Teemo builds" })).toBeTruthy();
+    expect(panel.getByRole("link", { name: "Open Teemo Top builds" })).toBeTruthy();
     await user.click(panel.getByRole("button", { name: "Copy link" }));
     expect(await navigator.clipboard.readText()).toBe(`${window.location.origin}/lol/tierlist?${shareScope}&compare=103%2C17`);
     await user.click(screen.getByRole("button", { name: "Close comparison" }));

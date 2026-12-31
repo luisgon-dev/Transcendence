@@ -39,14 +39,13 @@ export function LaneTabs({
   }
 
   return (
-    <nav aria-label="Lane" className={cn("grid grid-cols-6 sm:flex sm:flex-wrap sm:gap-1", className)}>
+    <nav aria-label="Lane" className={cn("grid grid-cols-[.8fr_.9fr_1.18fr_.9fr_.9fr_1.32fr] sm:flex sm:flex-wrap sm:gap-1", className)}>
       {roles.map((role) => {
         const active = role.toUpperCase() === activeRole.toUpperCase();
         return (
           <Link
             key={role}
             href={buildHref(role)}
-            aria-label={roleDisplayLabel(role)}
             data-active={active}
             aria-current={active ? "page" : undefined}
             className={cn(
@@ -60,12 +59,7 @@ export function LaneTabs({
               className="h-[18px] w-[18px] shrink-0 opacity-80 transition-opacity group-hover:opacity-100"
             />
             <span className="inline-flex items-center text-xs font-medium sm:gap-1.5 sm:text-sm">
-              {role === "UTILITY" || role === "JUNGLE" ? (
-                <>
-                  <span className="sm:hidden">{role === "UTILITY" ? "Sup" : "Jg"}</span>
-                  <span className="hidden sm:inline">{roleDisplayLabel(role)}</span>
-                </>
-              ) : roleDisplayLabel(role)}
+              {roleDisplayLabel(role)}
               <LinkPendingDot />
             </span>
           </Link>

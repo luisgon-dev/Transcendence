@@ -282,19 +282,14 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
         // Resolve the roster's patch once instead of scanning a champion's full history for every scope.
         var pairs = await StorageMaintenanceSlices.RunAsync(_storageGate, "pro-build-pairs", async token =>
         {
-            var roster = projected?.Select(p => p.Puuid).Distinct().ToArray() ??
-                await _context.TrackedProSummoners.Where(x => x.IsActive && (x.IsPro || x.IsHighEloOtp) &&
-                    x.Puuid != null && x.Puuid != "").Select(x => x.Puuid).Distinct().ToArrayAsync(token);
-            // Pair discovery follows the recorded PUUID. Build membership follows the current summoner link.
-            var played = projected != null
-                ? projected.SelectMany(p => p.Counts).Where(c => !string.IsNullOrEmpty(c.Role))
-                    .Select(c => new { c.ChampionId, Role = c.Role! }).Distinct().ToList()
-                : await BaseParticipants(patch).Where(mp => mp.Puuid != null && roster.Contains(mp.Puuid))
-                    .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition! }).Distinct().ToListAsync(token);
-            var players = await _context.Summoners.Where(s => roster.Contains(s.Puuid)).Select(s => s.Id).ToArrayAsync(token);
+            var eligible = ProRosterSource.Games(_context, patch, "ALL", "all")
+                .Where(g => g.Participant.TeamPosition != null && g.Participant.TeamPosition != "")
+                .Select(g => new { g.Participant.ChampionId, Role = g.Participant.TeamPosition!, g.Participant.Id });
             const int limit = 50_000;
-            var keys = await BaseParticipants(patch).Where(mp => players.Contains(mp.SummonerId))
-                .Select(mp => new { mp.ChampionId, Role = mp.TeamPosition!, mp.Id }).Take(limit + 1).ToListAsync(token);
+            var keys = await eligible.Take(limit + 1).ToListAsync(token);
+            var played = keys.Count <= limit
+                ? keys.Select(p => new { p.ChampionId, p.Role }).Distinct().ToList()
+                : await eligible.Select(p => new { p.ChampionId, p.Role }).Distinct().ToListAsync(token);
             // Oversized rosters use the full per-pair query, never a truncated sample.
             var index = keys.Count > limit ? null : keys.ToLookup(k => (k.ChampionId, k.Role), k => k.Id);
             return played.Select(p => (p.ChampionId, p.Role, Ids: index?[(p.ChampionId, p.Role)].ToArray())).ToList();
@@ -323,7 +318,8 @@ public partial class PrecomputedAnalyticsRefresher : IPrecomputedAnalyticsRefres
                 await _context.AnalyticsResponseSnapshots
                     .Where(x => x.Patch == patch &&
                                 (x.Feature == AnalyticsSnapshotSerialization.ProBuildsFeature ||
-                                 x.Feature == AnalyticsSnapshotSerialization.ProPlayrateFeature))
+                                 x.Feature == AnalyticsSnapshotSerialization.ProPlayrateFeature ||
+                                 x.Feature == "probuilds" || x.Feature == "proplayrate"))
                     .ExecuteDeleteAsync(token);
                 _context.AnalyticsResponseSnapshots.AddRange(rows);
                 await _context.SaveChangesAsync(token);

@@ -93,6 +93,14 @@ public record ChampionBuildsResponse(
     int? OpeningGames = null
 );
 
+public record ProPlayerContextDto(
+    string PlatformRegion,
+    string? GameName,
+    string? TagLine,
+    bool IsPro,
+    int? OneTrickChampionId
+);
+
 public record ProMatchBuildDto(
     string MatchId,
     string? PlayerName,
@@ -107,14 +115,17 @@ public record ProMatchBuildDto(
     List<int> StatShards,
     int Spell1Id = 0,
     int Spell2Id = 0,
-    SkillOrderDto? SkillOrder = null
+    SkillOrderDto? SkillOrder = null,
+    ProPlayerContextDto? Player = null,
+    bool HasPurchaseOrder = false
 );
 
 public record ProPlayerSummaryDto(
     string? PlayerName,
     string? TeamName,
     int Games,
-    double WinRate
+    double WinRate,
+    ProPlayerContextDto? Player = null
 );
 
 public record CommonProBuildDto(
@@ -132,7 +143,10 @@ public record ChampionProBuildsResponse(
     List<ProMatchBuildDto> RecentProMatches,
     List<ProPlayerSummaryDto> TopPlayers,
     List<CommonProBuildDto> CommonBuilds,
-    AnalyticsSampleMetadata? Sample = null
+    AnalyticsSampleMetadata? Sample = null,
+    int ObservedGames = 0,
+    int ObservedPlayers = 0,
+    bool IsTruncated = false
 );
 
 /// <summary>

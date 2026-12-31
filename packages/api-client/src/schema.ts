@@ -6188,6 +6188,11 @@ export interface components {
             topPlayers: components["schemas"]["ProPlayerSummaryDto"][];
             commonBuilds: components["schemas"]["CommonProBuildDto"][];
             sample?: components["schemas"]["AnalyticsSampleMetadata"] | null;
+            /** Format: int32 */
+            observedGames: number;
+            /** Format: int32 */
+            observedPlayers: number;
+            isTruncated: boolean;
         };
         ChampionProfileAnalyticsResponse: {
             /** Format: int32 */
@@ -7634,6 +7639,16 @@ export interface components {
             /** Format: int32 */
             spell2Id: number;
             skillOrder?: components["schemas"]["SkillOrderDto"] | null;
+            player?: components["schemas"]["ProPlayerContextDto"] | null;
+            hasPurchaseOrder: boolean;
+        };
+        ProPlayerContextDto: {
+            platformRegion: string;
+            gameName?: string | null;
+            tagLine?: string | null;
+            isPro: boolean;
+            /** Format: int32 */
+            oneTrickChampionId?: number | null;
         };
         ProPlayerDiscoveryCandidateDto: {
             /** Format: uuid */
@@ -7668,6 +7683,7 @@ export interface components {
             games: number;
             /** Format: double */
             winRate: number;
+            player?: components["schemas"]["ProPlayerContextDto"] | null;
         };
         ProRosterResponse: {
             region: string;

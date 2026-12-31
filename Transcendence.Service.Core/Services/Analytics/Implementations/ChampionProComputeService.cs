@@ -46,93 +46,53 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? "ALL" : role.Trim().ToUpperInvariant();
         var normalizedScope = NormalizeProScope(scope);
 
-        var proQuery = _context.TrackedProSummoners
-            .AsNoTracking()
-            .Where(x => x.IsActive);
-
-        proQuery = normalizedScope switch
-        {
-            "highelo" => proQuery.Where(x => x.IsHighEloOtp),
-            "all" => proQuery.Where(x => x.IsPro || x.IsHighEloOtp),
-            _ => proQuery.Where(x => x.IsPro)
-        };
-
-        if (!string.Equals(normalizedRegion, "ALL", StringComparison.Ordinal))
-        {
-            var platforms = AnalyticsScopeMath.ResolvePlatformsForRegion(normalizedRegion);
-            proQuery = proQuery.Where(x => platforms.Contains(x.PlatformRegion.ToUpper()));
-        }
-
-        var proRoster = await proQuery
-            .Select(x => new
-            {
-                x.Puuid,
-                x.PlatformRegion,
-                x.GameName,
-                x.TagLine,
-                x.ProName,
-                x.TeamName
-            })
-            .ToListAsync(ct);
-
-        var trackedPuuids = proRoster
-            .Select(x => x.Puuid)
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        if (trackedPuuids.Count == 0)
-            return new ChampionProBuildsResponse(championId, patch, normalizedRole, normalizedRegion, normalizedScope, [], [], []);
-
-        var trackedSummonerIds = await _context.Summoners
-            .AsNoTracking()
-            .Where(summoner => trackedPuuids.Contains(summoner.Puuid))
-            .Select(summoner => summoner.Id)
-            .ToListAsync(ct);
-        if (trackedSummonerIds.Count == 0)
-            return new ChampionProBuildsResponse(championId, patch, normalizedRole, normalizedRegion, normalizedScope, [], [], []);
-
-        var participantQuery = _context.MatchParticipants
-            .AsNoTracking()
-            .Where(mp => mp.ChampionId == championId)
-            .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InRankedSoloQueue()
-            .Where(mp => trackedSummonerIds.Contains(mp.SummonerId));
-
+        var participantQuery = ProRosterSource.Games(_context, patch, normalizedRegion, normalizedScope)
+            .Where(row => row.Participant.ChampionId == championId);
         if (participantIdsForPair != null)
-            participantQuery = participantQuery.Where(mp => participantIdsForPair.Contains(mp.Id));
-
-        if (!string.Equals(normalizedRole, "ALL", StringComparison.Ordinal))
-            participantQuery = participantQuery.Where(mp => mp.TeamPosition == normalizedRole);
+            participantQuery = participantQuery.Where(row => participantIdsForPair.Contains(row.Participant.Id));
+        if (normalizedRole != "ALL")
+            participantQuery = participantQuery.Where(row => row.Participant.TeamPosition == normalizedRole);
 
         // Bound the heavy item/rune collection projection to the most-recent N rows so the wide
         // role=ALL + scope=all + region=ALL pool cannot command-timeout (the surface only renders
         // recent matches + aggregate top-players/common-builds, which a recency window represents).
-        var maxParticipantRows = Math.Max(100, _options.ProBuildMaxParticipantRows);
+        var maxParticipantRows = Math.Clamp(_options.ProBuildMaxParticipantRows, 100, int.MaxValue - 1);
 
         // The filtered, sorted, limited participant read runs once; items and runes are then read by
         // participant id through their primary keys. (As a split query with two collection
         // projections, EF re-ran the whole participant read for each collection.)
         var participants = await participantQuery
-            .OrderByDescending(mp => mp.Match.MatchDate)
-            .ThenByDescending(mp => mp.Match.MatchId)
-            .Take(maxParticipantRows)
-            .Select(mp => new
+            .OrderByDescending(row => row.Participant.Match.MatchDate)
+            .ThenByDescending(row => row.Participant.Match.MatchId)
+            .ThenBy(row => row.Participant.ParticipantId)
+            .Take(maxParticipantRows + 1)
+            .Select(row => new
             {
-                mp.Id,
-                mp.Match.MatchId,
-                MatchGuid = mp.Match.Id,
-                mp.Match.MatchDate,
-                mp.Win,
-                mp.ParticipantId,
-                mp.SummonerSpell1Id,
-                mp.SummonerSpell2Id,
-                mp.Puuid,
-                mp.Summoner.GameName,
-                mp.Summoner.TagLine
+                row.Participant.Id,
+                row.Participant.Match.MatchId,
+                MatchGuid = row.Participant.Match.Id,
+                row.Participant.Match.MatchDate,
+                row.Participant.Win,
+                row.Participant.ParticipantId,
+                row.Participant.SummonerSpell1Id,
+                row.Participant.SummonerSpell2Id,
+                row.Player.Puuid,
+                row.Player.Platform,
+                row.Player.PlayerName,
+                row.Player.TeamName,
+                row.Player.Pro,
+                Specialist = row.Player.HighElo ? row.Player.OneTrickChampionId : null,
+                GameName = row.Participant.Summoner.Puuid == row.Player.Puuid &&
+                           row.Participant.Summoner.PlatformRegion == row.Player.Platform ? row.Participant.Summoner.GameName : null,
+                TagLine = row.Participant.Summoner.Puuid == row.Player.Puuid &&
+                          row.Participant.Summoner.PlatformRegion == row.Player.Platform ? row.Participant.Summoner.TagLine : null
             })
             .ToListAsync(ct);
+        if (participants.Count == 0)
+            return new ChampionProBuildsResponse(championId, patch, normalizedRole, normalizedRegion, normalizedScope, [], [], []);
+
+        var limited = participants.Count > maxParticipantRows;
+        if (limited) participants.RemoveAt(maxParticipantRows);
         var participantIds = participants.Select(mp => mp.Id).ToList();
         var itemsByParticipant = (await _context.MatchParticipantItems
                 .AsNoTracking()
@@ -173,19 +133,15 @@ public sealed class ChampionProComputeService : IChampionProComputeService
                 mp.SummonerSpell1Id,
                 mp.SummonerSpell2Id,
                 mp.Puuid,
+                Player = new ProPlayerContextDto(mp.Platform, mp.GameName, mp.TagLine, mp.Pro, mp.Specialist),
+                mp.PlayerName,
+                mp.TeamName,
                 mp.GameName,
                 mp.TagLine,
                 Items = itemsByParticipant[mp.Id].ToList(),
                 Runes = runesByParticipant[mp.Id].ToList()
             })
             .ToList();
-
-        if (rows.Count == 0)
-            return new ChampionProBuildsResponse(championId, patch, normalizedRole, normalizedRegion, normalizedScope, [], [], []);
-
-        var rosterByPuuid = proRoster
-            .GroupBy(x => x.Puuid, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
         var allRuneIds = rows
             .SelectMany(r => r.Runes.Select(x => x.RuneId))
@@ -226,9 +182,8 @@ public sealed class ChampionProComputeService : IChampionProComputeService
             .Select(r =>
             {
                 var runeInfo = ChampionBuildPathBuilder.BuildRuneInfo(r.Runes, runeMetadata);
-                rosterByPuuid.TryGetValue(r.Puuid ?? string.Empty, out var roster);
-                var playerName = !string.IsNullOrWhiteSpace(roster?.ProName)
-                    ? roster.ProName
+                var playerName = !string.IsNullOrWhiteSpace(r.PlayerName)
+                    ? r.PlayerName
                     : (r.GameName != null && r.TagLine != null ? $"{r.GameName}#{r.TagLine}" : r.GameName);
 
                 // Covered rows use the cleaned, purchase-ordered path; uncovered rows fall back to the
@@ -248,7 +203,10 @@ public sealed class ChampionProComputeService : IChampionProComputeService
                     r.MatchDate,
                     r.Win,
                     PlayerName = playerName,
-                    TeamName = roster?.TeamName,
+                    r.TeamName,
+                    r.Puuid,
+                    r.Player,
+                    HasPurchaseOrder = purchasePath is { Count: > 0 },
                     Items = orderedItems,
                     Spell1Id = r.SummonerSpell1Id,
                     Spell2Id = r.SummonerSpell2Id,
@@ -276,16 +234,19 @@ public sealed class ChampionProComputeService : IChampionProComputeService
                 r.RuneInfo.StatShards,
                 r.Spell1Id,
                 r.Spell2Id,
-                r.SkillOrder))
+                r.SkillOrder,
+                r.Player,
+                r.HasPurchaseOrder))
             .ToList();
 
         var topPlayers = projectedRows
-            .GroupBy(r => new { r.PlayerName, r.TeamName })
+            .GroupBy(r => new { r.Puuid, r.Player.PlatformRegion })
             .Select(g => new ProPlayerSummaryDto(
-                g.Key.PlayerName,
-                g.Key.TeamName,
+                g.First().PlayerName,
+                g.First().TeamName,
                 g.Count(),
-                g.Count() > 0 ? (double)g.Count(x => x.Win) / g.Count() : 0.0))
+                (double)g.Count(x => x.Win) / g.Count(),
+                g.First().Player))
             .OrderByDescending(p => p.Games)
             .ThenByDescending(p => p.WinRate)
             .Take(10)
@@ -313,7 +274,10 @@ public sealed class ChampionProComputeService : IChampionProComputeService
             normalizedScope,
             recentMatches,
             topPlayers,
-            commonBuilds);
+            commonBuilds,
+            ObservedGames: projectedRows.Count,
+            ObservedPlayers: projectedRows.Select(r => r.Puuid).Distinct().Count(),
+            IsTruncated: limited);
     }
 
     public async Task<ProChampionPlayrateResponse> ComputeProChampionPlayrateAsync(
@@ -325,48 +289,14 @@ public sealed class ChampionProComputeService : IChampionProComputeService
         var normalizedRegion = string.IsNullOrWhiteSpace(region) ? "ALL" : region.Trim().ToUpperInvariant();
         var normalizedScope = NormalizeProScope(scope);
 
-        var rosterQuery = _context.TrackedProSummoners
-            .AsNoTracking()
-            .Where(x => x.IsActive);
-
-        rosterQuery = normalizedScope switch
-        {
-            "highelo" => rosterQuery.Where(x => x.IsHighEloOtp),
-            "all" => rosterQuery.Where(x => x.IsPro || x.IsHighEloOtp),
-            _ => rosterQuery.Where(x => x.IsPro)
-        };
-
-        if (!string.Equals(normalizedRegion, "ALL", StringComparison.Ordinal))
-        {
-            var platforms = AnalyticsScopeMath.ResolvePlatformsForRegion(normalizedRegion);
-            rosterQuery = rosterQuery.Where(x => platforms.Contains(x.PlatformRegion.ToUpper()));
-        }
-
-        var rosterPuuids = await rosterQuery
-            .Select(x => x.Puuid)
-            .ToListAsync(ct);
-
-        var trackedPuuids = rosterPuuids
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        if (trackedPuuids.Count == 0)
-            return new ProChampionPlayrateResponse(patch, normalizedRegion, normalizedScope, []);
-
-        var rows = await _context.MatchParticipants
-            .AsNoTracking()
-            .OnPatch(patch)
-            .FromSuccessfulMatches()
-            .InRankedSoloQueue()
-            .Where(mp => mp.Puuid != null && trackedPuuids.Contains(mp.Puuid))
-            .GroupBy(mp => mp.ChampionId)
+        var rows = await ProRosterSource.Games(_context, patch, normalizedRegion, normalizedScope)
+            .GroupBy(row => row.Participant.ChampionId)
             .Select(g => new
             {
                 ChampionId = g.Key,
                 Games = g.Count(),
-                Wins = g.Sum(mp => mp.Win ? 1 : 0),
-                UniquePlayers = g.Select(mp => mp.Puuid).Distinct().Count()
+                Wins = g.Sum(row => row.Participant.Win ? 1 : 0),
+                UniquePlayers = g.Select(row => row.Player.Puuid).Distinct().Count()
             })
             .ToListAsync(ct);
 

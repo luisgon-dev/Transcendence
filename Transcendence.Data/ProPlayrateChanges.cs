@@ -15,12 +15,13 @@ internal static class ProPlayrateChanges
                         e.State == EntityState.Modified && e.Properties.Any(p => p.IsModified &&
                             p.Metadata.Name is nameof(MatchParticipant.Puuid) or nameof(MatchParticipant.MatchId)
                                 or nameof(MatchParticipant.ChampionId) or nameof(MatchParticipant.Win)
-                                or nameof(MatchParticipant.TeamPosition)))
+                                or nameof(MatchParticipant.TeamPosition) or nameof(MatchParticipant.GameEndedInEarlySurrender)))
             .ToList();
         var matches = changed.Where(e => e.Entity is Match)
             .Where(e => e.State == EntityState.Deleted || e.State == EntityState.Modified && e.Properties.Any(p =>
                 p.IsModified && p.Metadata.Name is nameof(Match.Status) or nameof(Match.Patch)
-                    or nameof(Match.QueueId) or nameof(Match.QueueType)))
+                    or nameof(Match.QueueId) or nameof(Match.QueueType) or nameof(Match.PlatformRegion)
+                    or nameof(Match.EndOfGameResult)))
             .ToList();
         if (participants.Count == 0 && matches.Count == 0) return;
 

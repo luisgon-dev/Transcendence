@@ -7,7 +7,7 @@ import type { components } from "@transcendence/api-client";
 import { AnalyticsRegionFilter } from "@/components/AnalyticsRegionFilter";
 import { BackendErrorCard } from "@/components/BackendErrorCard";
 import { ItemStrip, RunePair } from "@/components/ProBuildBits";
-import { ProScopeToggle } from "@/components/ProScopeToggle";
+import { OneTrickCriteria, ProScopeFilter } from "@/components/ProScopeFilter";
 import { DataBar } from "@/components/ui/DataBar";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Toolbar } from "@/components/ui/Toolbar";
@@ -17,8 +17,10 @@ import { cn } from "@/lib/cn";
 import { getBackendBaseUrl, getErrorVerbosity } from "@/lib/env";
 import { formatDateTimeMs, formatGames, formatRelativeTime } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
-import { buildProBuildPageHref, normalizeProBuildScope, type ProBuildScope } from "@/lib/proBuilds";
-import { encodeRiotIdPath } from "@/lib/riotid";
+import { buildProBuildPageHref, normalizeProBuildPatch, normalizeProBuildScope, proProfileHref, type ProBuildScope } from "@/lib/proBuilds";
+import { AnalyticsPatchFilter } from "@/components/AnalyticsPatchFilter";
+import { buttonClassName } from "@/components/ui/buttonStyles";
+import { fetchLolAnalyticsPatches } from "@/lib/lolAnalyticsPatches";
 import {
   championIconUrl,
   fetchChampionMap,
@@ -62,16 +64,19 @@ type ProFeedRow = {
 function buildProHomeHref({
   scope,
   region,
-  query
+  query,
+  patch
 }: {
   scope: string;
   region: string;
   query: string | null;
+  patch: string | null;
 }) {
   const params = new URLSearchParams();
   if (scope && scope !== "pro") params.set("scope", scope);
   if (region && region !== "ALL") params.set("region", region);
   if (query) params.set("q", query);
+  if (patch) params.set("patch", patch);
   const qs = params.toString();
   return qs ? `/lol/pro-builds?${qs}` : "/lol/pro-builds";
 }
@@ -91,14 +96,6 @@ function compareChampionQueryRelevance(a: ChampionLookup, b: ChampionLookup, que
   return aName.localeCompare(bName);
 }
 
-function proProfileHref(pro: ProPlayerDto): string | null {
-  if (!pro.gameName || !pro.tagLine || !pro.platformRegion) return null;
-  return `/lol/summoners/${pro.platformRegion.toLowerCase()}/${encodeRiotIdPath({
-    gameName: pro.gameName,
-    tagLine: pro.tagLine
-  })}`;
-}
-
 // Esports fans read a roster by team, so the tracked list is grouped that way; bigger teams first.
 function groupRosterByTeam(players: ProPlayerDto[]) {
   const teams = new Map<string, ProPlayerDto[]>();
@@ -112,7 +109,7 @@ function groupRosterByTeam(players: ProPlayerDto[]) {
 export default async function ProBuildsIndexPage({
   searchParams
 }: {
-  searchParams?: Promise<{ q?: string; region?: string; scope?: string }>;
+  searchParams?: Promise<{ q?: string; patch?: string; region?: string; scope?: string }>;
 }) {
   const verbosity = getErrorVerbosity();
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
@@ -121,12 +118,15 @@ export default async function ProBuildsIndexPage({
   );
   const championQuery = normalizeChampionQuery(resolvedSearchParams?.q);
   const scope = normalizeProBuildScope(resolvedSearchParams?.scope);
-  const includeOneTricks = scope !== "pro";
+  const patchFilter = normalizeProBuildPatch(resolvedSearchParams?.patch);
+  const playrateQuery = new URLSearchParams({ scope, region: activeRegion });
+  if (patchFilter) playrateQuery.set("patch", patchFilter);
 
-  const [{ version, champions }, playrateRes, rosterRes] = await Promise.all([
+  const [{ version, champions }, patchOptions, playrateRes, rosterRes] = await Promise.all([
     fetchChampionMap(),
+    fetchLolAnalyticsPatches(),
     fetchBackendJson<ProChampionPlayrateResponse>(
-      `${getBackendBaseUrl()}/api/lol/analytics/pro/champions?scope=${encodeURIComponent(scope)}&region=${encodeURIComponent(activeRegion)}`,
+      `${getBackendBaseUrl()}/api/lol/analytics/pro/champions?${playrateQuery}`,
       { next: { revalidate: 60 * 30 } }
     ),
     fetchBackendJson<ProRosterResponse>(
@@ -159,7 +159,7 @@ export default async function ProBuildsIndexPage({
   const allPlayrates = playrateRes.ok ? playrateRes.body?.champions ?? [] : [];
   const playrateChampions = allPlayrates.slice(0, MAX_PLAYRATE_ROWS);
   const trackedGames = allPlayrates.reduce((sum, entry) => sum + (entry.games ?? 0), 0);
-  const patch = playrateRes.ok ? playrateRes.body?.patch : null;
+  const patch = (playrateRes.ok && playrateRes.body?.patch) || patchFilter;
   const rosterPlayers = rosterRes.ok ? rosterRes.body?.players ?? [] : [];
   const rosterTeams = groupRosterByTeam(rosterPlayers);
 
@@ -192,7 +192,7 @@ export default async function ProBuildsIndexPage({
         .filter((championId) => championId > 0);
 
   const detailHref = (championId: number) =>
-    buildProBuildPageHref(championId, { role: "ALL", region: activeRegion, scope, patch: null });
+    buildProBuildPageHref(championId, { role: "ALL", region: activeRegion, scope, patch });
 
   return (
     <div className="grid grid-cols-1 gap-4">
@@ -204,25 +204,23 @@ export default async function ProBuildsIndexPage({
             <span>{activeRegionLabel}</span>
             {trackedGames > 0 ? (
               <span className="type-tabular tabular-nums">
-                {formatGames(trackedGames)} games from tracked {SCOPE_NOUN[scope]}
+                {formatGames(trackedGames)} picks by tracked {SCOPE_NOUN[scope]}
               </span>
             ) : null}
           </>
         }
         actions={
-          <ProScopeToggle
-            checked={includeOneTricks}
-            href={buildProHomeHref({
-              scope: includeOneTricks ? "pro" : "all",
-              region: activeRegion,
-              query: championQuery
-            })}
+          <ProScopeFilter
+            scope={scope}
+            hrefFor={(value) => buildProHomeHref({ scope: value, region: activeRegion, query: championQuery, patch: patchFilter })}
           />
         }
         filters={
           <>
             <AnalyticsRegionFilter options={regionOptions} activeRegion={activeRegion} variant="select" />
-            <form action="/lol/pro-builds" method="get" className="flex min-w-0 flex-1 items-center gap-2">
+            <AnalyticsPatchFilter patches={patchOptions} activePatch={patchFilter} className="control-select max-w-52" />
+            <form action="/lol/pro-builds" method="get" className="flex min-w-0 grow basis-full items-center gap-2 md:basis-72">
+              {patchFilter ? <input type="hidden" name="patch" value={patchFilter} /> : null}
               {activeRegion !== "ALL" ? <input type="hidden" name="region" value={activeRegion} /> : null}
               {scope !== "pro" ? <input type="hidden" name="scope" value={scope} /> : null}
               <label className="min-w-0 flex-1 sm:max-w-sm">
@@ -231,13 +229,14 @@ export default async function ProBuildsIndexPage({
                   type="search"
                   name="q"
                   defaultValue={championQuery ?? ""}
-                  placeholder="Find a champion's pro builds"
-                  className="control-input h-9"
+                  placeholder="Find a champion"
+                  className="control-input min-h-11"
                 />
               </label>
+              <button type="submit" className={buttonClassName({ variant: "outline", size: "sm" })}>Search</button>
               {championQuery ? (
                 <Link
-                  href={buildProHomeHref({ scope, region: activeRegion, query: null })}
+                  href={buildProHomeHref({ scope, region: activeRegion, query: null, patch: patchFilter })}
                   className="type-ui rounded-sm text-muted transition-colors hover:text-fg"
                 >
                   Clear
@@ -284,12 +283,13 @@ export default async function ProBuildsIndexPage({
               Most played champions
             </h2>
             <p className="type-caption mt-1 text-muted">
-              This patch’s Ranked Solo/Duo games from the selected accounts.
+              Completed Ranked Solo/Duo games from tracked {SCOPE_NOUN[scope]}.
             </p>
+            {scope !== "pro" ? <OneTrickCriteria /> : null}
           </div>
           {playrateChampions.length === 0 ? (
             <p className="border-t border-border px-5 py-6 text-sm text-muted">
-              No tracked games match these filters yet.
+              {playrateRes.ok ? "No qualifying games recorded. Try another region or patch." : "Champion counts are unavailable right now."}
             </p>
           ) : (
             <div className="overflow-x-auto border-t border-border">
@@ -306,7 +306,7 @@ export default async function ProBuildsIndexPage({
                     Games
                   </th>
                   <th scope="col" className="type-overline hidden py-2.5 pr-3 text-right font-semibold text-muted sm:table-cell">
-                    Pros
+                    Players
                   </th>
                   <th scope="col" className="type-overline py-2.5 pr-4 text-right font-semibold text-muted sm:pr-5">
                     Win rate
@@ -364,12 +364,13 @@ export default async function ProBuildsIndexPage({
             version={version}
             activeRegion={activeRegion}
             scope={scope}
+            patch={patch}
             searching={championQuery != null}
           />
         </Suspense>
       </div>
 
-      {rosterTeams.length > 0 ? (
+      {scope !== "highelo" && rosterTeams.length > 0 ? (
         <section aria-labelledby="roster-heading" className="page-panel px-4 py-4 sm:px-5">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <h2 id="roster-heading" className="type-title text-fg">
@@ -454,6 +455,7 @@ async function RecentProMatches({
   version,
   activeRegion,
   scope,
+  patch,
   searching
 }: {
   championIds: number[];
@@ -461,8 +463,11 @@ async function RecentProMatches({
   version: string;
   activeRegion: string;
   scope: ProBuildScope;
+  patch: string | null;
   searching: boolean;
 }) {
+  const query = new URLSearchParams({ region: activeRegion, role: "ALL", scope });
+  if (patch) query.set("patch", patch);
   const [itemStatic, runeStatic, proResponses] = await Promise.all([
     fetchItemMap(),
     fetchRunesReforged(),
@@ -470,14 +475,16 @@ async function RecentProMatches({
       championIds.map(async (championId) => ({
         championId,
         response: await fetchBackendJson<ChampionProBuildsResponse>(
-          `${getBackendBaseUrl()}/api/lol/analytics/champions/${championId}/pro-builds?region=${encodeURIComponent(activeRegion)}&role=ALL&scope=${encodeURIComponent(scope)}`,
+          `${getBackendBaseUrl()}/api/lol/analytics/champions/${championId}/pro-builds?${query}`,
           { next: { revalidate: 60 * 30 } }
         )
       }))
     )
   ]);
 
-  const successfulFeeds = proResponses.filter((row) => row.response.ok && row.response.body);
+  const successfulFeeds = proResponses.filter((row) =>
+    row.response.ok && row.response.body && (!patch || row.response.body.patch === patch)
+  );
   const rows: ProFeedRow[] = successfulFeeds.flatMap((row) =>
     (row.response.body?.recentProMatches ?? [])
       .slice(0, MAX_MATCHES_PER_CHAMPION)
@@ -496,8 +503,8 @@ async function RecentProMatches({
     .slice(0, MAX_FEED_ROWS);
   const failedFeedCount = proResponses.length - successfulFeeds.length;
   const subtitle = searching
-    ? "Recent games for the champions in your search."
-    : "Recent games on the most played champions.";
+    ? "Recent games in each matching champion’s main role."
+    : "Recent games in each popular champion’s main role.";
 
   return (
     <section aria-labelledby="pro-feed-heading" className="page-panel overflow-hidden">
@@ -516,7 +523,7 @@ async function RecentProMatches({
             return (
               <li key={`${match.matchId ?? "match"}-${championId}-${idx}`} className="max-w-none border-b border-border/50 last:border-b-0">
                 <Link
-                  href={buildProBuildPageHref(championId, { role: "ALL", region: activeRegion, scope, patch: null })}
+                  href={buildProBuildPageHref(championId, { role: "ALL", region: activeRegion, scope, patch })}
                   className={cn("flex items-center gap-3 px-4 py-2.5 sm:px-5", ROW_LINK)}
                 >
                   <span className="flex shrink-0 items-center gap-1">
@@ -553,7 +560,12 @@ async function RecentProMatches({
                       ) : null}
                     </span>
                   </span>
-                  <ItemStrip itemIds={match.items} itemStatic={itemStatic} size={24} className="hidden shrink-0 flex-nowrap sm:flex" />
+                  <span className="hidden max-w-44 gap-1 sm:grid">
+                    <ItemStrip itemIds={match.items} itemStatic={itemStatic} size={24} />
+                    {match.items?.length ? (
+                      <span className="type-caption text-muted">{match.hasPurchaseOrder ? "Purchase order" : "Final inventory"}</span>
+                    ) : null}
+                  </span>
                   <span
                     className={cn(
                       "type-ui w-9 shrink-0 text-right font-semibold",

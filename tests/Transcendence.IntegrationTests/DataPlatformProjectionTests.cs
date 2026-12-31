@@ -73,14 +73,15 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
         var roster = live.Where(r => r.Pro || r.HighElo).DistinctBy(r => r.Player).Select(r => new TrackedProSummoner
         {
             Id = Guid.NewGuid(), Puuid = players[r.Player].Puuid, PlatformRegion = r.RosterRegion,
-            IsPro = r.Pro, IsHighEloOtp = r.HighElo
+            IsPro = r.Pro, IsHighEloOtp = r.HighElo, OtpEvaluatedAtUtc = patch.ReleaseDate,
+            OtpSampleSize = 50, OtpGames = 30, OtpChampionId = r.Champion
         }).ToList();
         db.AddRange(roster);
         db.AddRange(players.Values);
         var participants = live.Select((r, i) => new MatchParticipant
         {
             Id = Guid.NewGuid(), Match = new Match { Id = Guid.NewGuid(), MatchId = $"capture-{i}", Patch = patch.Version,
-                Status = FetchStatus.Success, QueueId = i % 2 == 1 ? 420 : 0, QueueType = "420", PlatformRegion = r.Region },
+                Status = FetchStatus.Success, EndOfGameResult = "GameComplete", QueueId = i % 2 == 1 ? 420 : 0, QueueType = "420", PlatformRegion = r.Region },
             Summoner = players[r.Player], Puuid = players[r.Player].Puuid, ParticipantId = 1, TeamPosition = r.Role,
             Win = r.Win, ChampionId = r.Champion, SummonerSpell1Id = r.Spell1, SummonerSpell2Id = r.Spell2,
             Items = r.Items.Select((item, slot) => new MatchParticipantItem { SlotIndex = slot, ItemId = item, PatchVersion = patch.Version }).ToList(),
@@ -150,6 +151,21 @@ public sealed class DataPlatformProjectionTests(PostgresIntegrationFixture fixtu
 
         try
         {
+            (await projection.ReadAsync(patch.Version, default)).Should().BeNull();
+            await CompareRosterAsync();
+            var tracked = participants.First(p => p.Puuid == roster.First(r => r.IsPro).Puuid);
+            var cached = db.Set<ProPlayratePlayer>().Where(p => p.Patch == patch.Version && p.Puuid == tracked.Puuid);
+            await cached.ExecuteUpdateAsync(u => u.SetProperty(p => p.Counts, "[]"));
+            (await projection.ReadAsync(patch.Version, default)).Should().BeNull("legacy counts contain no platform");
+            await CompareRosterAsync();
+            var initialRegion = tracked.Match.PlatformRegion;
+            tracked.Match.PlatformRegion = initialRegion == "KR" ? "NA1" : "KR";
+            await db.SaveChangesAsync();
+            (await projection.ReadAsync(patch.Version, default)).Should().BeNull("platform edits invalidate prior counts");
+            await CompareRosterAsync();
+            tracked.Match.PlatformRegion = initialRegion;
+            tracked.GameEndedInEarlySurrender = tracked.GameEndedInEarlySurrender != true;
+            await db.SaveChangesAsync();
             (await projection.ReadAsync(patch.Version, default)).Should().BeNull();
             await CompareRosterAsync();
             await CompareBuildsAsync();

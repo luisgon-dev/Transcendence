@@ -1,3 +1,32 @@
+import { knownLolRegionSlug } from "@/lib/lolRegions";
+import { encodeRiotIdPath } from "@/lib/riotid";
+
+export function proProfileHref(player?: {
+  gameName?: string | null;
+  tagLine?: string | null;
+  platformRegion: string;
+} | null): string | null {
+  const gameName = player?.gameName?.trim();
+  const tagLine = player?.tagLine?.trim();
+  const region = player?.platformRegion && knownLolRegionSlug(player.platformRegion);
+  if (!gameName || !tagLine || !region) return null;
+  return `/lol/summoners/${region}/${encodeRiotIdPath({ gameName, tagLine })}`;
+}
+
+// Count the six runes shown on the page. Changing a minor rune changes the choice.
+export function proRunePageKey(match: {
+  primaryRunes: number[];
+  subRunes: number[];
+  subStyleId: number;
+}): string | null {
+  const primary = match.primaryRunes ?? [];
+  const secondary = match.subRunes ?? [];
+  if (primary.length !== 4 || secondary.length !== 2 || !match.subStyleId) return null;
+  const ids = [...primary, ...secondary];
+  if (new Set(ids).size !== 6 || ids.some((id) => !Number.isInteger(id) || id <= 0)) return null;
+  return [match.subStyleId, ...ids.sort((a, b) => a - b)].join(",");
+}
+
 export const PRO_BUILD_ROLES = [
   "ALL",
   "TOP",

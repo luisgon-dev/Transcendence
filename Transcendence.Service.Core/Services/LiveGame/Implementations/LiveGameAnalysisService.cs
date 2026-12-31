@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Transcendence.Data;
+using Transcendence.Service.Core.Queries;
+using Transcendence.Service.Core.Services.Analysis;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.LiveGame.Interfaces;
@@ -89,7 +91,8 @@ public class LiveGameAnalysisService(
         {
             recentGamesBySummonerId[summonerId] = await db.MatchParticipants
                 .AsNoTracking()
-                .Where(mp => mp.SummonerId == summonerId)
+                .FromSuccessfulMatches()
+                .Where(mp => mp.SummonerId == summonerId && mp.GameEndedInEarlySurrender != true)
                 .OrderByDescending(mp => mp.Match.MatchDate)
                 .ThenByDescending(mp => mp.Id)
                 .Select(mp => new RecentParticipantGame(
@@ -120,7 +123,7 @@ public class LiveGameAnalysisService(
 
             if (summoner != null)
             {
-                var solo = summoner.Ranks.FirstOrDefault(x => x.QueueType == "RANKED_SOLO_5x5");
+                var solo = summoner.Ranks.LatestSoloRank();
                 tier = solo?.Tier;
                 division = solo?.RankNumber;
                 lp = solo?.LeaguePoints;
@@ -129,8 +132,8 @@ public class LiveGameAnalysisService(
                 {
                     recentGames = games.Count;
                     recentWinRate = (double)games.Count(game => game.Win) / games.Count;
-                    recentKda = (games.Average(game => game.Kills) + games.Average(game => game.Assists))
-                                / Math.Max(1.0, games.Average(game => game.Deaths));
+                    recentKda = games.Sum(game => game.Kills + game.Assists)
+                                / Math.Max(1.0, games.Sum(game => game.Deaths));
                     var latestResult = games[0].Win;
                     var streakLength = games.TakeWhile(game => game.Win == latestResult).Count();
                     currentStreak = latestResult ? streakLength : -streakLength;

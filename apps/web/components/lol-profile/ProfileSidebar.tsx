@@ -106,7 +106,7 @@ export function ProfileSidebar({
             {rankedEntries.map(({ label, rank }) => {
               const emblem = rankEmblemUrl(rank.tier);
               const totalGames = rank.wins + rank.losses;
-              const wr = totalGames > 0 ? (rank.wins / totalGames) * 100 : null;
+              const wr = totalGames > 0 ? rank.wins / totalGames : null;
 
               return (
                 <div key={label} className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-3 py-3 first:pt-1">
@@ -139,7 +139,7 @@ export function ProfileSidebar({
                       </span>
                       {wr != null ? (
                         <span className={winRateColorClass(wr)}>
-                          {formatPercent(wr, { input: "percent", decimals: 1 })}
+                          {formatPercent(wr, { input: "ratio", decimals: 1 })}
                         </span>
                       ) : null}
                     </p>
@@ -206,7 +206,10 @@ export function ProfileSidebar({
                   <span className="truncate text-sm font-semibold text-fg group-hover:text-primary">
                     {championDisplayName(champion)}
                   </span>
-                  <DataBar value={championStat.winRate} games={championStat.games} />
+                  <DataBar
+                    value={championStat.games > 0 ? championStat.wins / championStat.games : null}
+                    games={championStat.games}
+                  />
                 </span>
                 <span className="type-caption type-tabular grid shrink-0 text-right tabular-nums text-muted">
                   <span>
@@ -334,7 +337,7 @@ function FrequentPartners({ summonerId, initial, region }: {
       <SectionHeading>Played with</SectionHeading>
       <div className="mt-2 grid">
         {partners.map((mate) => {
-          const wr = mate.sameTeamGames >= 2 ? (mate.sameTeamWins / mate.sameTeamGames) * 100 : null;
+          const wr = mate.sameTeamGames >= 2 ? mate.sameTeamWins / mate.sameTeamGames : null;
           return (
             <Link
               key={mate.summonerId}

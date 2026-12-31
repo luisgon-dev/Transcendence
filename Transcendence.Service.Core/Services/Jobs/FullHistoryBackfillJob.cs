@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Repositories.Interfaces;
-using Transcendence.Service.Core.Services.Analysis;
+using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Jobs.Configuration;
 using Transcendence.Service.Core.Services.Jobs.Interfaces;
 using Transcendence.Service.Core.Services.Operations;
@@ -27,7 +27,6 @@ public sealed class FullHistoryBackfillJob(
     ILogger<FullHistoryBackfillJob> logger,
     IBackgroundOperationTracker operations)
 {
-    private const string RankedSoloQueueType = "RANKED_SOLO_5x5";
     private const string RankedSoloQueueScope = QueueCatalog.QueueFamilyRankedSoloDuo;
     private const int AggregationVersion = 1;
 
@@ -151,7 +150,7 @@ public sealed class FullHistoryBackfillJob(
         var backfill = await GetOrStartBackfillAsync(operationId, summonerId, requestedByUserAccountId, now, ct);
         if (IsTerminalStatus(backfill.Status))
         {
-            await RecomputeSeasonAggregatesAsync(summonerId, activeSeason.SeasonKey, backfill.Status, now, ct);
+            await RecomputeSeasonAggregatesAsync(summonerId, activeSeason, activeSeason.SeasonKey, backfill.Status, now, ct);
             await cache.RemoveByTagAsync($"summoner-stats:{summonerId}", ct);
             await CompleteOperationAsync(operationId, backfill, ct);
             return;
@@ -160,7 +159,7 @@ public sealed class FullHistoryBackfillJob(
         if (backfill.CursorEndEpochSeconds.HasValue &&
             backfill.CursorEndEpochSeconds.Value <= lowerBoundEpochSeconds)
         {
-            await CompleteBackfillAsync(operationId, backfill, summonerId, activeSeason.SeasonKey, touchedSeasons, now, ct);
+            await CompleteBackfillAsync(operationId, backfill, summonerId, activeSeason, touchedSeasons, now, ct);
             return;
         }
 
@@ -210,7 +209,7 @@ public sealed class FullHistoryBackfillJob(
 
             if (pageIds.Count == 0)
             {
-                await CompleteBackfillAsync(operationId, backfill, summonerId, activeSeason.SeasonKey, touchedSeasons, now, ct);
+                await CompleteBackfillAsync(operationId, backfill, summonerId, activeSeason, touchedSeasons, now, ct);
                 return;
             }
 
@@ -352,7 +351,7 @@ public sealed class FullHistoryBackfillJob(
                 (backfill.CursorEndEpochSeconds.HasValue &&
                  backfill.CursorEndEpochSeconds.Value <= lowerBoundEpochSeconds))
             {
-                await CompleteBackfillAsync(operationId, backfill, summonerId, activeSeason.SeasonKey, touchedSeasons, now, ct);
+                await CompleteBackfillAsync(operationId, backfill, summonerId, activeSeason, touchedSeasons, now, ct);
                 return;
             }
 
@@ -360,7 +359,7 @@ public sealed class FullHistoryBackfillJob(
         }
 
         foreach (var seasonKey in touchedSeasons.Append(activeSeason.SeasonKey).Distinct(StringComparer.OrdinalIgnoreCase))
-            await RecomputeSeasonAggregatesAsync(summonerId, seasonKey, backfill.Status, now, ct);
+            await RecomputeSeasonAggregatesAsync(summonerId, activeSeason, seasonKey, backfill.Status, now, ct);
 
         await cache.RemoveByTagAsync($"summoner-stats:{summonerId}", ct);
 
@@ -591,7 +590,7 @@ public sealed class FullHistoryBackfillJob(
         Guid operationId,
         SummonerFullHistoryBackfill backfill,
         Guid summonerId,
-        string activeSeasonKey,
+        RankedSeasonWindow activeSeason,
         IEnumerable<string> touchedSeasonKeys,
         DateTime now,
         CancellationToken ct)
@@ -606,8 +605,8 @@ public sealed class FullHistoryBackfillJob(
         backfill.UpdatedAtUtc = now;
         await db.SaveChangesAsync(ct);
 
-        foreach (var seasonKey in touchedSeasonKeys.Append(activeSeasonKey).Distinct(StringComparer.OrdinalIgnoreCase))
-            await RecomputeSeasonAggregatesAsync(summonerId, seasonKey, backfill.Status, now, ct);
+        foreach (var seasonKey in touchedSeasonKeys.Append(activeSeason.SeasonKey).Distinct(StringComparer.OrdinalIgnoreCase))
+            await RecomputeSeasonAggregatesAsync(summonerId, activeSeason, seasonKey, backfill.Status, now, ct);
 
         await cache.RemoveByTagAsync($"summoner-stats:{summonerId}", ct);
         await CompleteOperationAsync(operationId, backfill, ct);
@@ -656,6 +655,7 @@ public sealed class FullHistoryBackfillJob(
 
     private async Task RecomputeSeasonAggregatesAsync(
         Guid summonerId,
+        RankedSeasonWindow activeSeason,
         string seasonKey,
         string backfillStatus,
         DateTime now,
@@ -743,19 +743,15 @@ public sealed class FullHistoryBackfillJob(
             }
         }
 
-        var soloRank = await db.Ranks
-            .AsNoTracking()
-            .Where(r => r.SummonerId == summonerId && r.QueueType == RankedSoloQueueType)
-            .OrderByDescending(r => r.UpdatedAt)
-            .FirstOrDefaultAsync(ct);
-
-        var riotWins = soloRank?.Wins;
-        var riotLosses = soloRank?.Losses;
-        var riotTotal = soloRank == null ? (int?)null : soloRank.Wins + soloRank.Losses;
-        var delta = riotTotal.HasValue ? facts.Count - riotTotal.Value : (int?)null;
-        var coverageStatus = riotTotal.HasValue
-            ? delta == 0 ? "MATCHED_RIOT_TOTAL" : "COUNT_MISMATCH"
-            : "NO_RIOT_RANK_TOTAL";
+        var soloRank = seasonKey == activeSeason.SeasonKey
+            ? await db.Ranks.AsNoTracking()
+                .Where(r => r.SummonerId == summonerId)
+                .InAnalyticsRankQueue(RankedSoloQueueScope)
+                .OrderByDescending(r => r.UpdatedAt)
+                .ThenByDescending(r => r.Id)
+                .FirstOrDefaultAsync(ct)
+            : null;
+        var comparison = RankedCoverageComparison.Compare(facts.Count, soloRank, activeSeason, seasonKey);
 
         var coverage = await db.SummonerSeasonCoverages
             .FirstOrDefaultAsync(x => x.SummonerId == summonerId &&
@@ -775,11 +771,11 @@ public sealed class FullHistoryBackfillJob(
 
         coverage.BackfillStatus = backfillStatus;
         coverage.CompletedMatchCount = facts.Count;
-        coverage.RiotWins = riotWins;
-        coverage.RiotLosses = riotLosses;
-        coverage.RiotTotal = riotTotal;
-        coverage.RankedCountDelta = delta;
-        coverage.CoverageStatus = coverageStatus;
+        coverage.RiotWins = comparison.Wins;
+        coverage.RiotLosses = comparison.Losses;
+        coverage.RiotTotal = comparison.Total;
+        coverage.RankedCountDelta = comparison.Delta;
+        coverage.CoverageStatus = comparison.Status;
         coverage.ClassifierVersion = RankedMatchCountClassifier.Version;
         coverage.LastComparedAtUtc = now;
         coverage.LastBackfilledAtUtc = now;

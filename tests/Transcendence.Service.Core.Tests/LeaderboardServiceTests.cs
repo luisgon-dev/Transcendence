@@ -41,6 +41,7 @@ public sealed class LeaderboardServiceTests
         repository.Setup(x => x.GetChampionAsync("KR", 420, 157, "MIDDLE", 10, 10, It.IsAny<CancellationToken>()))
             .ReturnsAsync([
                 Row("Diamond", "DIAMOND", 20, 15, 40, 20, 50, 100, 40, 60),
+                Row("DiamondIV", "DIAMOND", 99, 15, 40, 20, 50, 100, 40, 60) with { Division = "IV" },
                 Row("Master", "MASTER", 30, 12, 40, 20, 50, 100, 40, 60),
                 Row("MoreGames", "PLATINUM", 5, 3, 50, 30, 60, 120, 60, 80)
             ]);
@@ -50,7 +51,7 @@ public sealed class LeaderboardServiceTests
         var result = await service.GetAsync("KR", "solo", 157, "mid", 10, 10);
 
         result.Role.Should().Be("MIDDLE");
-        result.Entries.Select(entry => entry.GameName).Should().Equal("MoreGames", "Master", "Diamond");
+        result.Entries.Select(entry => entry.GameName).Should().Equal("MoreGames", "Master", "Diamond", "DiamondIV");
         result.Entries[0].ChampionWinRate.Should().Be(60);
         result.Entries[0].ChampionKda.Should().Be(3);
     }

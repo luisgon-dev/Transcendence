@@ -495,7 +495,11 @@ Keep host access details, diagnostic commands and recovery procedures in the pri
     counts in one transaction for global ALL, EMERALD_PLUS and MASTER_PLUS. Reads apply
     the current formula to stored inputs on both sides of a patch comparison, including
     retained patches without raw matches. Specific regions and individual ranks score
-    from the aggregate counts on demand and omit movement.
+    from the aggregate counts on demand. The board resolver also selects the latest
+    earlier published patch in the queue. Each patch uses its own timestamped
+    entries cache. After applying identical visibility rules the API compares
+    positions, grades and rates only for same-role picks with sufficient games.
+    Champion profile reads skip this second publication lookup.
   - Published tier lists (`analytics:tierlist:v5:`), profile grades and published
     win rates key their cache entries by the publication's computation time. A new
     publication of the same patch bypasses old entries in API memory and Redis.

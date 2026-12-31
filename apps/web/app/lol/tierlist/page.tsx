@@ -5,6 +5,7 @@ import { BackendErrorCard } from "@/components/BackendErrorCard";
 import { TierListEmpty } from "@/components/TierListEmpty";
 import { TierListCoverage } from "@/components/TierListCoverage";
 import { TierListFilterBar } from "@/components/TierListFilterBar";
+import { TierPatchChanges } from "@/components/TierPatchChanges";
 import { TierListTable } from "@/components/TierListTable";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
@@ -41,6 +42,7 @@ type TierListSearchParams = {
   includeLowSample?: string;
   includeOffMeta?: string;
   compare?: string;
+  view?: string;
 };
 
 export async function generateMetadata({
@@ -122,7 +124,9 @@ export default async function TierListPage({
     effectiveRegionLabel,
     fallbackMessage
   } = resolveAnalyticsRegionPresentation(activeRegion, activeRegionLabel, regionOptions, usedGlobalFallback);
+  const changes = resolvedSearchParams.view === "changes";
   const sharedFilterParams = {
+    ...(changes ? { view: "changes" } : {}),
     ...(activeRegion !== GLOBAL_ANALYTICS_REGION ? { region: activeRegion } : {}),
     ...(selectedPatch ? { patch: selectedPatch } : {}),
     ...(activeQueue !== "solo" ? { queue: activeQueue } : {}),
@@ -305,10 +309,22 @@ export default async function TierListPage({
         />
       ) : null}
 
-      {hasRows ? (
+      {hasRows && changes ? (
+        <TierPatchChanges
+          key={scope}
+          scope={scope}
+          entries={entries}
+          previousPatch={tierlist.previousPatch}
+          patch={tierlist.patch}
+          champions={champions}
+          version={version}
+          showRoles={queueOption.hasRoles}
+        />
+      ) : hasRows ? (
         <TierListTable
           key={`${roleParam}:${rankTierValue}:${tierlist.patch}:${effectiveRegion}:${activeQueue}:${comparison ?? ""}`}
           shareScope={scope}
+          previousPatch={tierlist.previousPatch}
           comparison={comparison}
           entries={entries}
           lowSampleCount={tierlist.lowSampleCount}

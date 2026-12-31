@@ -8194,6 +8194,7 @@ export interface components {
             /** Format: int32 */
             rank: number;
             grade: string;
+            previous?: components["schemas"]["TierListPreviousEntry"] | null;
         };
         TierListBoardResponse: {
             patch: string;
@@ -8214,6 +8215,20 @@ export interface components {
             /** Format: int32 */
             offMetaCount: number;
             rankSamples?: components["schemas"]["TierListRankSample"][] | null;
+            previousPatch?: string | null;
+        };
+        TierListPreviousEntry: {
+            /** Format: int32 */
+            rank: number;
+            grade: string;
+            /** Format: int32 */
+            games: number;
+            /** Format: double */
+            winRate: number;
+            /** Format: double */
+            pickRate: number;
+            /** Format: double */
+            banRate: number;
         };
         TierListRankSample: {
             rankTier: string;

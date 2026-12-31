@@ -108,6 +108,7 @@ export function TierListTable({
   showRoles = true,
   comparison,
   shareScope = "",
+  previousPatch,
   minGames
 }: {
   entries: RowEntry[];
@@ -126,6 +127,7 @@ export function TierListTable({
   showRoles?: boolean;
   comparison?: string;
   shareScope?: string;
+  previousPatch?: string | null;
   /** Games floor at which a row reads as a "Stable" sample (from the response sample). */
   minGames?: number;
 }) {
@@ -443,9 +445,9 @@ export function TierListTable({
         <td className="hidden px-3 py-2.5 text-center lg:table-cell">
           <span
             className={cn("text-sm font-semibold", movementClass(entry.movement))}
-            title={entry.previousTier ? `Previous: ${entry.previousTier}` : movementLabel(entry.movement)}
+            title={entry.previousTier ? `${previousPatch ?? "Previous"} · ${entry.previousTier}` : movementLabel(entry.movement)}
           >
-            {movementIcon(entry.movement)}
+            <span aria-hidden="true">{movementIcon(entry.movement)}</span>
             <span className="sr-only">{movementLabel(entry.movement)}</span>
           </span>
         </td>
@@ -494,13 +496,20 @@ export function TierListTable({
             className="h-10 pl-9"
           />
         </div>
+        {previousPatch ? (
+          <Link href={`/lol/tierlist?${shareScope}&view=changes`} prefetch={false}
+            className={buttonClassName({ variant: "outline", size: "sm", className: "max-sm:px-2" })}
+            aria-label="Patch changes">
+            <span className="sm:hidden">Changes</span><span className="hidden sm:inline">Patch changes</span>
+          </Link>
+        ) : null}
         {entries.length >= 2 || comparison ? (
           <Button variant="outline" size="sm" aria-expanded={comparing}
-            className="h-10 shrink-0" onClick={() => setComparing(!comparing)}>
+            className="h-10 shrink-0 max-sm:px-2" onClick={() => setComparing(!comparing)}>
             {comparing ? "Close comparison" : "Compare"}
           </Button>
         ) : null}
-        <div className="ml-auto hidden items-center gap-3 text-xs tabular-nums text-muted sm:flex">
+        <div className="ml-auto hidden items-center gap-3 text-xs tabular-nums text-muted lg:flex">
           <span>{formatGames(summary.totalGames)} picks shown</span>
           {summary.averageWinRate != null ? (
             <span className="border-l border-border pl-3">

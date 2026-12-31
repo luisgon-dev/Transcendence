@@ -573,8 +573,8 @@ public sealed class ChampionWinRateComputeService : IChampionWinRateComputeServi
         var tierFilter = RankTierCatalog.ResolveScopeTiers(scopeToken);
         var regionFilter = AnalyticsRegionCatalog.NormalizeToFilter(region);
 
-        // Fast path: the persisted grade table is the single source of truth for the default scopes
-        // and the only place patch-over-patch movement exists.
+        // Default scopes use persisted grade inputs. The public board compares filtered
+        // results across publications for both persisted and on-demand scopes.
         var isPersistedScope = regionFilter == null
             && RankTierCatalog.PersistedGradeScopes.Contains(scopeToken);
         if (isPersistedScope && await HasGradesAsync(patch, normalizedQueue, scopeToken, ct))

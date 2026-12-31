@@ -22,7 +22,7 @@ export function ChampionPortrait({
     <div className={cn("flex items-center gap-2", className)}>
       <Image
         src={championIconUrl(version, championSlug)}
-        alt={championName}
+        alt={showName ? "" : championName}
         width={size}
         height={size}
         className="rounded-md transition-transform duration-150 ease-[cubic-bezier(0.25,1,0.5,1)] hover:scale-105 motion-reduce:transition-none motion-reduce:hover:scale-100"

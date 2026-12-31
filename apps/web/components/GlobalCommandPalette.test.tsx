@@ -77,6 +77,14 @@ describe("GlobalCommandPalette", () => {
     expect(document.activeElement).toBe(launcher);
   });
 
+  it("can be dismissed without a hardware keyboard", async () => {
+    const user = userEvent.setup();
+    render(<GlobalCommandPalette />);
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByRole("button", { name: "Close search" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Global search" })).toBeNull());
+  });
+
   it("routes a complete Riot ID directly from the keyboard", async () => {
     const user = userEvent.setup();
     render(<GlobalCommandPalette />);

@@ -2,11 +2,22 @@ import { describe, expect, it } from "vitest";
 
 import {
   normalizeRankTierParam,
+  playerRankLabel,
   rankEmblemUrl,
   rankToLadderPoints,
   rankTierDisplayLabel,
   resolveDefaultedRankTier
 } from "@/lib/ranks";
+
+describe("playerRankLabel", () => {
+  it("only shows divisions where they exist", () => {
+    expect(playerRankLabel("MASTER", "I")).toBe("Master");
+    expect(playerRankLabel("grandmaster", "I")).toBe("Grandmaster");
+    expect(playerRankLabel("CHALLENGER", "I")).toBe("Challenger");
+    expect(playerRankLabel("PLATINUM", "II")).toBe("Platinum II");
+    expect(playerRankLabel(null, "I")).toBe("Unranked");
+  });
+});
 
 describe("normalizeRankTierParam", () => {
   it("normalizes supported values", () => {

@@ -11,7 +11,7 @@ import { DataBar } from "@/components/ui/DataBar";
 import { Sparkline } from "@/components/ui/Sparkline";
 import { formatPercent, plural, winRateColorClass } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
-import { rankEmblemUrl, rankTierDisplayLabel, rankToLadderPoints } from "@/lib/ranks";
+import { playerRankLabel, rankEmblemUrl, rankTierDisplayLabel, rankToLadderPoints } from "@/lib/ranks";
 import { encodeRiotIdPath } from "@/lib/riotid";
 import { championIconUrl } from "@/lib/staticData";
 
@@ -72,7 +72,7 @@ export function ProfileSidebar({
     .filter((entry) => (entry.queueType ?? "").toUpperCase().includes("SOLO"))
     .map((entry) => ({
       value: rankToLadderPoints(entry.tier, entry.rankNumber, entry.leaguePoints),
-      label: `${rankTierDisplayLabel(entry.tier)} ${entry.rankNumber ?? ""} · ${entry.leaguePoints} LP`,
+      label: `${playerRankLabel(entry.tier, entry.rankNumber)} · ${entry.leaguePoints} LP`,
       recordedAt: entry.dateRecorded
     }))
     .filter((point): point is { value: number; label: string; recordedAt: string } => point.value != null);
@@ -85,7 +85,7 @@ export function ProfileSidebar({
         ...soloHistoryPoints,
         {
           value: currentLadderPoints,
-          label: `${rankTierDisplayLabel(soloRank?.tier)} ${soloRank?.division ?? ""} · ${soloRank?.leaguePoints ?? 0} LP (current)`,
+          label: `${playerRankLabel(soloRank?.tier, soloRank?.division)} · ${soloRank?.leaguePoints ?? 0} LP (current)`,
           recordedAt: new Date().toISOString()
         }
       ]
@@ -130,7 +130,7 @@ export function ProfileSidebar({
                   <div className="min-w-0">
                     <p className="type-caption text-muted">{label}</p>
                     <p className={`truncate text-lg font-semibold ${rankColorClass(rank.tier)}`}>
-                      {rankTierDisplayLabel(rank.tier)} {rank.division}
+                      {playerRankLabel(rank.tier, rank.division)}
                     </p>
                     <p className="type-tabular mt-0.5 flex flex-wrap items-center gap-x-2 text-xs tabular-nums text-fg/72">
                       <span>{rank.leaguePoints} LP</span>
@@ -185,7 +185,7 @@ export function ProfileSidebar({
 
       <Card className="profile-section-card p-5">
         <SectionHeading>Most played</SectionHeading>
-        <div className="mt-2 grid">
+        <div className="mt-2 grid grid-cols-1">
           {(profile.topChampions ?? []).slice(0, 6).map((championStat) => {
             const champion = championStatic?.champions[String(championStat.championId)];
             return (
@@ -202,9 +202,9 @@ export function ProfileSidebar({
                   <span className="size-[34px] shrink-0 rounded-md border border-border/50 bg-surface-2" />
                 )}
                 {/* The bar sits under the name: beside it, a 20rem sidebar leaves the name ~70px. */}
-                <span className="grid min-w-0 flex-1 gap-1">
-                  <span className="truncate text-sm font-semibold text-fg group-hover:text-primary">
-                    {championDisplayName(champion)}
+                <span className="grid min-w-0 flex-1 grid-cols-1 gap-1">
+                  <span className="wrap-anywhere text-sm font-semibold text-fg group-hover:text-primary">
+                    {champion ? championDisplayName(champion) : `Champion #${championStat.championId}`}
                   </span>
                   <DataBar
                     value={championStat.games > 0 ? championStat.wins / championStat.games : null}
@@ -226,7 +226,7 @@ export function ProfileSidebar({
       {(profile.topMastery?.length ?? 0) > 0 ? (
         <Card className="profile-section-card p-5">
           <SectionHeading>Mastery</SectionHeading>
-          <div className="mt-2 grid">
+          <div className="mt-2 grid grid-cols-1">
             {profile.topMastery!.map((m) => {
               const champion = championStatic?.champions[String(m.championId)];
               const highMastery = m.championLevel >= 7;
@@ -243,8 +243,8 @@ export function ProfileSidebar({
                   ) : (
                     <span className="size-[30px] shrink-0 rounded-md border border-border/50 bg-surface-2" />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg group-hover:text-primary">
-                    {championDisplayName(champion)}
+                  <span className="min-w-0 flex-1 wrap-anywhere text-sm font-medium text-fg group-hover:text-primary">
+                    {champion ? championDisplayName(champion) : `Champion #${m.championId}`}
                   </span>
                   <span className="type-caption type-tabular tabular-nums text-muted">
                     {m.championPoints.toLocaleString()}
@@ -335,7 +335,7 @@ function FrequentPartners({ summonerId, initial, region }: {
   return (
     <Card className="profile-section-card p-5">
       <SectionHeading>Played with</SectionHeading>
-      <div className="mt-2 grid">
+      <div className="mt-2 grid grid-cols-1">
         {partners.map((mate) => {
           const wr = mate.sameTeamGames >= 2 ? mate.sameTeamWins / mate.sameTeamGames : null;
           return (
@@ -344,8 +344,8 @@ function FrequentPartners({ summonerId, initial, region }: {
               href={`/lol/summoners/${region}/${encodeRiotIdPath({ gameName: mate.gameName, tagLine: mate.tagLine })}`}
               className={LIST_ROW}
             >
-              <span className="grid min-w-0 flex-1">
-                <span className="truncate text-sm font-medium text-fg group-hover:text-primary">
+              <span className="grid min-w-0 flex-1 grid-cols-1">
+                <span className="wrap-anywhere text-sm font-medium text-fg group-hover:text-primary">
                   {mate.gameName}
                   <span className="text-muted">#{mate.tagLine}</span>
                 </span>

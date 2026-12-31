@@ -20,6 +20,7 @@ import {
 } from "@/lib/leaderboards";
 import { normalizeLolRegionSlug, platformRegionToSlug } from "@/lib/lolRegions";
 import { encodeRiotIdPath } from "@/lib/riotid";
+import { playerRankLabel } from "@/lib/ranks";
 import { roleDisplayLabel } from "@/lib/roles";
 import { socialImageUrl } from "@/lib/seo";
 import { fetchChampionMap, profileIconUrl } from "@/lib/staticData";
@@ -44,8 +45,7 @@ export const metadata: Metadata = {
 
 function rankLabel(tier: string | null, division: string | null, leaguePoints: number | null) {
   if (!tier) return "Unranked";
-  const divisionLabel = ["MASTER", "GRANDMASTER", "CHALLENGER"].includes(tier) ? "" : ` ${division ?? ""}`;
-  return `${tier.charAt(0)}${tier.slice(1).toLowerCase()}${divisionLabel} · ${leaguePoints ?? 0} LP`;
+  return `${playerRankLabel(tier, division)} · ${leaguePoints ?? 0} LP`;
 }
 
 export default async function LeaderboardsPage({
@@ -59,7 +59,7 @@ export default async function LeaderboardsPage({
   const { version, champions } = await fetchChampionMap();
   return (
     <div className="grid gap-4">
-      <Toolbar eyebrow="Ranked" title="Leaderboards" filters={<LeaderboardFilters filters={filters} champions={champions} />} />
+      <Toolbar title="Leaderboards" filters={<LeaderboardFilters filters={filters} champions={champions} />} />
       <Suspense fallback={<Card className="grid gap-3 p-6">{Array.from({ length: 8 }, (_, index) => <Skeleton key={index} className="h-12 w-full" />)}</Card>}>
         <LeaderboardResults filters={filters} version={version} champions={champions} />
       </Suspense>
@@ -83,14 +83,23 @@ async function LeaderboardResults({ filters, version, champions }: {
     : filters.queue === "flex" ? "Regional Flex ladder" : "Regional Solo/Duo ladder";
 
   if (!response.ok || !response.body) {
+    const regional = leaderboardSearchParams({ ...filters, championId: null, role: null });
     return (
       <div className="grid gap-4">
         <BackendErrorCard
           title="Leaderboard unavailable"
-          message="We couldn't load this ranked board right now."
-          hint="Try another region or queue, or check back in a moment."
+          message={response.errorKind === "timeout"
+            ? "This board took too long to load."
+            : "We couldn't load this ranked board right now."}
+          hint={activeChampion ? undefined : "Try another region or queue, or check back in a moment."}
           requestId={response.requestId}
-        />
+        >
+          {activeChampion && (
+            <Link href={`/lol/leaderboards?${regional}`} className="inline-flex min-h-11 items-center font-semibold text-primary hover:underline">
+              View all champions in this region and queue
+            </Link>
+          )}
+        </BackendErrorCard>
       </div>
     );
   }
@@ -102,10 +111,14 @@ async function LeaderboardResults({ filters, version, champions }: {
     <div className="grid gap-4">
       <div className="type-note flex flex-wrap items-center gap-2 text-muted">
         <Badge className="border-primary/40 bg-primary/10 text-primary">{boardLabel}</Badge>
-        <span>{board.entries.length} tracked players</span>
-        <span aria-hidden="true">·</span>
-        <UpdatedAgo timestamp={board.generatedAtUtc} />
+        <span>{board.entries.length} tracked {board.entries.length === 1 ? "player" : "players"}</span>
+        <UpdatedAgo timestamp={board.generatedAtUtc} prefix="Generated" />
       </div>
+      {activeChampion ? (
+        <p className="type-note text-muted">
+          Ranked by games played on {activeChampion.name}. The record covers all champions in this queue.
+        </p>
+      ) : null}
 
       <Card className="overflow-hidden p-0">
         {board.entries.length === 0 ? (
@@ -117,48 +130,63 @@ async function LeaderboardResults({ filters, version, champions }: {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-sm">
+            <table aria-label={boardLabel} className="w-full table-fixed text-left text-sm lg:table-auto">
               <thead className="type-overline text-muted">
                 <tr className="border-b border-border/50 bg-surface-2/35">
-                  <th className="w-16 px-4 py-3 text-right">Rank</th>
-                  <th className="px-4 py-3">Player</th>
-                  <th className="px-4 py-3">Ladder</th>
-                  <th className="px-4 py-3 text-right">Record</th>
-                  {filters.championId ? <th className="px-4 py-3 text-right">Champion games</th> : null}
-                  {filters.championId ? <th className="px-4 py-3 text-right">Win rate</th> : null}
-                  {filters.championId ? <th className="px-4 py-3 text-right">KDA</th> : null}
+                  <th className="w-10 py-3 text-center sm:w-16"><span className="sm:hidden" aria-label="Rank">#</span><span className="hidden sm:inline">Rank</span></th>
+                  <th className="px-1 py-3 sm:px-4">Player</th>
+                  <th className="hidden px-4 py-3 lg:table-cell">Ladder</th>
+                  <th className="w-24 py-3 pr-3 text-right sm:w-36 sm:px-4">Record</th>
+                  {filters.championId ? <>
+                    <th className="hidden px-4 py-3 text-right lg:table-cell">Champion games</th>
+                    <th className="hidden px-4 py-3 text-right lg:table-cell">Win rate</th>
+                    <th className="hidden px-4 py-3 text-right lg:table-cell">KDA</th>
+                  </> : null}
                 </tr>
               </thead>
               <tbody>
                 {board.entries.map((entry) => {
                   const profileHref = `/lol/summoners/${profileRegion}/${encodeRiotIdPath(entry)}`;
+                  const rank = rankLabel(entry.tier, entry.division, entry.leaguePoints);
+                  const games = entry.rankedWins + entry.rankedLosses;
+                  const championRate = formatPercent(entry.championWinRate, { input: "percent" });
+                  const kda = entry.championKda?.toFixed(2) ?? "—";
                   return (
                     <tr key={entry.summonerId} className="border-b border-border/25 last:border-b-0 hover:bg-surface-2/35">
-                      <td className="type-tabular px-4 py-3 text-right font-semibold text-muted">{entry.position}</td>
-                      <td className="px-4 py-3">
-                        <Link href={profileHref} className="group flex min-w-0 items-center gap-3 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35">
+                      <td className="type-tabular py-3 text-center font-semibold text-muted">{entry.position}</td>
+                      <td className="px-1 py-2 sm:px-4">
+                        <Link href={profileHref} prefetch={false} className="group flex min-h-11 min-w-0 items-center gap-2 rounded-md focus-visible:ring-2 focus-visible:ring-primary sm:gap-3">
                           <Image
                             src={profileIconUrl(version, entry.profileIconId)}
                             alt=""
                             width={36}
                             height={36}
                             sizes="36px"
-                            className="rounded-lg bg-surface-2"
+                            className="hidden shrink-0 rounded-lg bg-surface-2 min-[365px]:block"
                           />
                           <span className="min-w-0">
-                            <span className="block truncate font-semibold text-fg group-hover:text-primary">{entry.gameName}</span>
+                            <span className="block font-semibold text-fg group-hover:text-primary [overflow-wrap:anywhere]">{entry.gameName}</span>
                             <span className="block truncate text-xs text-muted">#{entry.tagLine}</span>
                           </span>
                         </Link>
+                        <span className="mt-1 block text-xs text-muted lg:hidden">{rank}</span>
+                        {filters.championId ? (
+                          <span className="mt-1 block text-xs tabular-nums text-fg/85 lg:hidden">
+                            {entry.championGames ?? 0} games · {championRate} WR · {kda} KDA
+                          </span>
+                        ) : null}
                       </td>
-                      <td className="type-tabular px-4 py-3 text-fg/82">{rankLabel(entry.tier, entry.division, entry.leaguePoints)}</td>
-                      <td className="type-tabular px-4 py-3 text-right tabular-nums">
+                      <td className="type-tabular hidden px-4 py-3 text-fg/82 lg:table-cell">{rank}</td>
+                      <td className="type-tabular py-3 pr-3 text-right tabular-nums sm:px-4">
+                        <span className="block font-semibold">{games ? formatPercent(entry.rankedWins / games, { input: "ratio" }) : "—"}</span>
                         <span className="text-success">{entry.rankedWins}W</span>{" "}
                         <span className="text-muted">{entry.rankedLosses}L</span>
                       </td>
-                      {filters.championId ? <td className="type-tabular px-4 py-3 text-right tabular-nums">{entry.championGames ?? 0}</td> : null}
-                      {filters.championId ? <td className="type-tabular px-4 py-3 text-right tabular-nums">{formatPercent(entry.championWinRate ?? 0, { decimals: 1 })}</td> : null}
-                      {filters.championId ? <td className="type-tabular px-4 py-3 text-right tabular-nums">{(entry.championKda ?? 0).toFixed(2)}</td> : null}
+                      {filters.championId ? <>
+                        <td className="type-tabular hidden px-4 py-3 text-right tabular-nums lg:table-cell">{entry.championGames ?? 0}</td>
+                        <td className="type-tabular hidden px-4 py-3 text-right tabular-nums lg:table-cell">{championRate}</td>
+                        <td className="type-tabular hidden px-4 py-3 text-right tabular-nums lg:table-cell">{kda}</td>
+                      </> : null}
                     </tr>
                   );
                 })}

@@ -110,10 +110,10 @@ export async function BuildResourceIndex({
             <form
               action={`/lol/${kind}`}
               method="get"
-              className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+              className="flex min-w-0 grow basis-72 flex-wrap items-center gap-2"
             >
               {activeRegion !== "ALL" ? <input type="hidden" name="region" value={activeRegion} /> : null}
-              <label className="min-w-[12rem] flex-1">
+              <label className="min-w-0 grow basis-48">
                 <span className="sr-only">Find {isItems ? "an item" : "a rune"}</span>
                 <input
                   name="q"
@@ -210,7 +210,7 @@ export async function BuildResourceIndex({
                             <span aria-hidden className="h-9 w-9 shrink-0 rounded-md border border-border/60 bg-surface-2" />
                           )}
                           <span className="grid min-w-0">
-                            <span className="truncate font-semibold text-fg transition-colors group-hover:text-primary">
+                            <span className="font-semibold text-fg transition-colors group-hover:text-primary [overflow-wrap:anywhere]">
                               {entry.name}
                             </span>
                             {description ? (

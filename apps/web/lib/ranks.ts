@@ -80,6 +80,14 @@ const RANK_COLOR_CLASS: Record<string, string> = {
   CHALLENGER: "text-rank-challenger"
 };
 
+export function playerRankLabel(tier?: string | null, division?: string | null): string {
+  if (!tier) return "Unranked";
+  const label = rankTierDisplayLabel(tier);
+  return !division || ["MASTER", "GRANDMASTER", "CHALLENGER"].includes(tier.toUpperCase())
+    ? label
+    : `${label} ${division}`;
+}
+
 export function rankTierColorClass(tier: string | null | undefined): string {
   if (!tier) return "text-muted";
   return RANK_COLOR_CLASS[tier.toUpperCase()] ?? "text-muted";

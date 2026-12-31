@@ -22,7 +22,7 @@ export async function AccountNav() {
   }
 
   return (
-    <div className="inline-flex items-center gap-1 sm:gap-2">
+    <div className="inline-flex flex-wrap items-center gap-1 sm:gap-2">
       {hasAdminRole(me.roles) ? (
         <Link
           className="type-ui inline-flex min-h-11 items-center rounded-full px-3 py-2 font-medium text-fg/70 transition-[color,background-color,transform] duration-200 ease-[cubic-bezier(0.25,1,0.5,1)] hover:-translate-y-px hover:bg-surface-2/55 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/26 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"

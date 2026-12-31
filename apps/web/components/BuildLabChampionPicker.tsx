@@ -39,7 +39,7 @@ export function BuildLabChampionPicker({
         aria-label="Search champions for Build Lab"
         className="max-w-xl"
       />
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-card border border-border/60 bg-border/50 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+      <div className="grid grid-cols-1 gap-px overflow-hidden rounded-card border border-border/60 bg-border/50 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
         {filtered.map((champion) => (
           <Link
             key={champion.championId}
@@ -54,7 +54,7 @@ export function BuildLabChampionPicker({
               className="size-10 rounded-control border border-border/55"
             />
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-fg">{champion.name}</span>
+              <span className="block wrap-anywhere text-sm font-semibold text-fg">{champion.name}</span>
               <span className="block truncate text-xs text-muted">{champion.title}</span>
             </span>
           </Link>

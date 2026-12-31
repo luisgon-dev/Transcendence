@@ -298,7 +298,7 @@ export default async function LandingPage() {
 
           {/* gap-px over a border-colored track draws the hairlines in every wrap configuration;
               at lg the lanes flow into as many equal columns as there is data for. */}
-          <div className="grid gap-px border-t border-border bg-border sm:grid-cols-2 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none">
+          <div className="grid grid-cols-1 gap-px border-t border-border bg-border sm:grid-cols-2 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none">
             {lanes.map(({ role, picks, starter }, laneIndex) => {
               // An odd lane out spans both columns of the two-up grid and keeps one-line rows there.
               const spans = laneIndex === lanes.length - 1 && lanes.length % 2 === 1;
@@ -315,7 +315,7 @@ export default async function LandingPage() {
                     <LaneIcon role={role} className="h-4 w-4 text-muted" />
                     {roleDisplayLabel(role)}
                   </h3>
-                  <ol className="grid gap-0.5">
+                  <ol className="grid grid-cols-1 gap-0.5">
                     {picks.map((entry, index) => {
                       const champ = champions[String(entry.championId)];
                       const featured = index === 0;
@@ -334,17 +334,17 @@ export default async function LandingPage() {
                               sizes={`${size}px`}
                               className="shrink-0 rounded-md"
                             />
-                            {/* One line while a lane has the full width; name over bar once lanes sit side by side. */}
+                            {/* Stack the numbers under the name in narrow lanes. */}
                             <span
                               className={cn(
-                                "flex min-w-0 flex-1 items-center justify-between gap-3",
+                                "flex min-w-0 flex-1 items-center justify-between gap-3 max-[420px]:grid max-[420px]:gap-1",
                                 spans ? "lg:grid lg:gap-1" : "sm:grid sm:gap-1"
                               )}
                             >
                               <span className="flex min-w-0 items-center gap-2">
                                 <span
                                   className={cn(
-                                    "truncate font-semibold text-fg transition-colors group-hover:text-primary",
+                                    "wrap-anywhere font-semibold text-fg transition-colors group-hover:text-primary",
                                     featured ? "type-section" : "type-ui"
                                   )}
                                 >

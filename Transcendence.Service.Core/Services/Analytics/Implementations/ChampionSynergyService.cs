@@ -82,11 +82,13 @@ public sealed class ChampionSynergyService(
     private async Task<ChampionSynergiesResponse?> ReadSnapshotAsync(
         string key, string patch, DateTime? oldest, CancellationToken ct)
     {
-        var payload = await context.AnalyticsResponseSnapshots.AsNoTracking()
+        var snapshot = await context.AnalyticsResponseSnapshots.AsNoTracking()
             .Where(row => row.Feature == "synergies" && row.ScopeKey == key && row.Patch == patch &&
                           (oldest == null || row.ComputedAtUtc >= oldest))
-            .Select(row => row.Payload).SingleOrDefaultAsync(ct);
-        return payload == null ? null : JsonSerializer.Deserialize<ChampionSynergiesResponse>(payload);
+            .Select(row => new { row.Payload, row.ComputedAtUtc }).SingleOrDefaultAsync(ct);
+        return snapshot != null && JsonSerializer.Deserialize<ChampionSynergiesResponse>(snapshot.Payload) is { } result
+            ? result with { ComputedAtUtc = snapshot.ComputedAtUtc }
+            : null;
     }
 
     private static string CacheKey(int champion, string role, string tier, string region, string queue, string patch) =>
@@ -154,6 +156,7 @@ public sealed class ChampionSynergyService(
                 };
                 context.AnalyticsResponseSnapshots.Add(snapshot);
             }
+            results[i] = results[i] with { ComputedAtUtc = computedAt };
             snapshot.Payload = JsonSerializer.Serialize(results[i]);
             snapshot.ComputedAtUtc = computedAt;
         }
@@ -313,7 +316,7 @@ public sealed class ChampionSynergyService(
             .OrderByDescending(pair => pair.ConfidenceScore)
             .ThenByDescending(pair => pair.Games)
             .ThenBy(pair => pair.PartnerChampionId)
-            .Take(PartnersToShow)
+            .ThenBy(pair => pair.PartnerRole, StringComparer.Ordinal)
             .ToList();
 
         return new ChampionSynergiesResponse(
@@ -326,7 +329,9 @@ public sealed class ChampionSynergyService(
             baseline.Games,
             baseline.Wins,
             baselineWinRate,
-            partners);
+            partners.Take(PartnersToShow).ToArray(),
+            partners.Skip(PartnersToShow).ToArray(),
+            minimumGames);
     }
 
     private async Task<string> ResolvePatchAsync(string? requestedPatch, string queueFamily, CancellationToken ct)

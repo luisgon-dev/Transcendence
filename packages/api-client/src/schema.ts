@@ -6418,6 +6418,11 @@ export interface components {
             /** Format: double */
             baselineWinRate: number;
             bestPartners: components["schemas"]["ChampionSynergyEntryDto"][];
+            otherPartners?: components["schemas"]["ChampionSynergyEntryDto"][] | null;
+            /** Format: int32 */
+            minimumPairGames?: number | null;
+            /** Format: date-time */
+            computedAtUtc?: string | null;
         };
         ChampionSynergyEntryDto: {
             /** Format: int32 */

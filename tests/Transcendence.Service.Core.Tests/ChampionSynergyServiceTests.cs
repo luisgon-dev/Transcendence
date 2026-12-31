@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Account;
+using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
@@ -183,16 +184,61 @@ public sealed class ChampionSynergyServiceTests
         var service = new ChampionSynergyService(db, cache, new AnalyticsPatchQueryService(db));
         (await service.GetSynergiesAsync(266, "TOP", null, "NA1", "solo", "16.14")).Should().BeEquivalentTo(prior,
             "the raw/facts response contract is unchanged, so deployment must preserve existing warm cache entries");
-        db.AnalyticsResponseSnapshots.Add(new Transcendence.Data.Models.LoL.Analytics.AnalyticsResponseSnapshot
+        var storedAt = DateTime.UtcNow.AddHours(-3);
+        db.AnalyticsResponseSnapshots.Add(new AnalyticsResponseSnapshot
         {
             Id = Guid.NewGuid(), Feature = "synergies", Patch = "16.14",
             ScopeKey = "analytics:synergies:v2:266:TOP:all:NA1:RANKED_SOLO_DUO:16.14",
-            ComputedAtUtc = DateTime.UtcNow, Payload = System.Text.Json.JsonSerializer.Serialize(prior)
+            ComputedAtUtc = storedAt, Payload = System.Text.Json.JsonSerializer.Serialize(prior)
         });
         await db.SaveChangesAsync();
         await cache.RemoveAsync("analytics:synergies:v1:266:TOP:all:NA1:RANKED_SOLO_DUO:16.14");
-        (await service.GetSynergiesAsync(266, "TOP", null, "NA1", "solo", "16.14")).Should().BeEquivalentTo(prior,
-            "a cold cache must reuse the durable scopes introduced by the initial deployment");
+        (await service.GetSynergiesAsync(266, "TOP", null, "NA1", "solo", "16.14")).Should().BeEquivalentTo(
+            prior with { ComputedAtUtc = storedAt }, "older snapshots must keep their original computation date");
+    }
+
+    [Fact]
+    public async Task PublishedPairs_RetainTheTopTenAndIncludeTheRemainingEligiblePartners()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new SqliteCompatibleTranscendenceContext(
+            new DbContextOptionsBuilder<TranscendenceContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        const string patch = "16.14";
+        const string queue = "RANKED_SOLO_DUO";
+        db.AnalyticsResponseSnapshots.Add(new AnalyticsResponseSnapshot
+        {
+            Id = Guid.NewGuid(), Feature = ChampionSynergyFactMaterializer.CoverageFeature,
+            ScopeKey = "global", Patch = patch, ComputedAtUtc = DateTime.UtcNow, Payload = "true"
+        });
+        foreach (var partner in Enumerable.Range(1, 13))
+        for (var i = 0; i < (partner == 13 ? 29 : 30); i++)
+        {
+            var match = Guid.NewGuid();
+            foreach (var baseline in new[] { true, false })
+                db.ChampionSynergyFacts.Add(new ChampionSynergyFact
+                {
+                    MatchId = match, Patch = patch, QueueFamily = queue, ParticipantId = 4,
+                    ChampionId = 222, Role = "BOTTOM", PlatformRegion = "NA1", Win = i < 24 - partner,
+                    PartnerParticipantId = baseline ? 0 : 5, PartnerChampionId = baseline ? 0 : partner,
+                    PartnerRole = baseline ? "" : "UTILITY"
+                });
+        }
+        await db.SaveChangesAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHybridCache();
+        await using var provider = services.BuildServiceProvider();
+        var service = new ChampionSynergyService(db, provider.GetRequiredService<HybridCache>(), new AnalyticsPatchQueryService(db));
+        await service.RefreshSnapshotsAsync([(222, "BOTTOM")], "ALL", patch, default);
+        var data = await service.ReadPublishedSynergiesAsync(222, "BOTTOM", "ALL", "ALL", queue, patch);
+        data!.TotalGames.Should().Be(389);
+        data.MinimumPairGames.Should().Be(30);
+        data.ComputedAtUtc.Should().NotBeNull();
+        data.BestPartners.Select(p => p.PartnerChampionId).Should().Equal(Enumerable.Range(1, 10));
+        data.OtherPartners!.Select(p => p.PartnerChampionId).Should().Equal(11, 12);
+        data.OtherPartners!.Last().PickRate.Should().BeApproximately(30.0 / 389, .000001);
     }
 
     private static void AddParticipant(

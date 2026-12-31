@@ -78,3 +78,12 @@ export function matchupDraftHref(scope: MatchupDraft, opponentId: number) {
   };
   return parseDraftCode(draftCode(board)) ? draftHref(board) : null;
 }
+
+export function partnerDraftHref(scope: MatchupDraft, partnerId: number, role: string) {
+  const board: DraftRequest = {
+    ...blankDraft(), role: scope.role, region: scope.region, rankTier: scope.rankTier.toUpperCase(),
+    patch: scope.patch,
+    allies: [{ role: scope.role, championId: scope.championId }, { role, championId: partnerId }]
+  };
+  return parseDraftCode(draftCode(board)) ? draftHref(board) : null;
+}

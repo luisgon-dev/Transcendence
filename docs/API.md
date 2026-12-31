@@ -444,9 +444,12 @@ of the selected item/rune. These are descriptive correlations, not causal item/r
 `region`, `queue`, and `patch`. It measures actionable same-team role pairs: Bottom+Utility,
 Jungle+lane, and lane+Jungle. Each partner includes games, wins, pair win rate, pick rate within
 the focal champion-role sample, raw win-rate delta from that focal baseline, and a Wilson
-confidence score. `bestPartners` is ordered by confidence-adjusted lift so tiny lucky samples do
-not outrank supported pairings. The same `synergies` payload is included by the aggregate
-`/profile` response; roleless queues return an empty pairing set. In `/profile` the field is
+confidence score. `bestPartners` holds the first ten rows at most, ordered by the lower
+confidence bound minus the focal win rate. New results include `otherPartners` in the same
+order and `minimumPairGames`, the game count needed to enter either list. Older snapshots
+can omit these fields. A null second list means the full qualifying set is unknown. A saved
+snapshot exposes its original `computedAtUtc` when available. `/profile` includes the same
+payload. Roleless queues return an empty pairing set. In `/profile` the field is
 `null` when the scope's synergies are not cached and their computation does not finish within 2s
 (see the profile notes below).
 

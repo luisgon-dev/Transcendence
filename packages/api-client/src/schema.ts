@@ -7784,6 +7784,8 @@ export interface components {
             dateRecorded: string;
         };
         RankInfo: {
+            /** Format: date-time */
+            observedAtUtc?: string | null;
             tier: string;
             division: string;
             /** Format: int32 */
@@ -8037,6 +8039,7 @@ export interface components {
             profileIconId: number;
             soloRank?: components["schemas"]["RankInfo"] | null;
             flexRank?: components["schemas"]["RankInfo"] | null;
+            rankedFivesRank?: components["schemas"]["RankInfo"] | null;
             overviewStats?: components["schemas"]["ProfileOverviewStats"] | null;
             topChampions?: components["schemas"]["ProfileChampionStat"][] | null;
             activeSeason?: components["schemas"]["ProfileSeasonMetadata"] | null;

@@ -48,6 +48,13 @@ public class SummonerProfileServiceTests
             TagLine = "NA1",
             UpdatedAt = DateTime.UtcNow
         };
+        var observed = summoner.UpdatedAt.AddHours(-3);
+        summoner.Ranks = [
+            new Rank { QueueType = "RANKED_PREMADE_5x5", Tier = "DIAMOND", LeaguePoints = 30, UpdatedAt = observed },
+            new Rank { QueueType = "RANKED_PREMADE_5V5", Tier = "GOLD", UpdatedAt = observed.AddDays(-2) },
+            new Rank { QueueType = "JADE_RANKED_SOLO_5x5", Tier = "CHALLENGER", UpdatedAt = observed.AddHours(1) },
+            new Rank { QueueType = "RANKED_FLEX_TT", Tier = "MASTER", UpdatedAt = observed.AddHours(1) }
+        ];
         var repository = new Mock<ISummonerRepository>();
         repository
             .Setup(x => x.FindByRiotIdWithRanksAsync("NA1", "Kronic", "NA1", It.IsAny<CancellationToken>()))
@@ -77,6 +84,11 @@ public class SummonerProfileServiceTests
 
         var compact = await service.GetProfileByRiotIdAsync("NA1", "Kronic", "NA1", includePlayedWith: false);
         compact!.FrequentlyPlayedWith.Should().BeNull();
+        compact.SoloRank.Should().BeNull();
+        compact.FlexRank.Should().BeNull();
+        compact.RankedFivesRank!.Tier.Should().Be("DIAMOND");
+        compact.RankedFivesRank.ObservedAtUtc.Should().Be(observed);
+        compact.RankAge.FetchedAt.Should().Be(observed);
         stats.Verify(x => x.GetPlayedWithAsync(summoner.Id, 100, 6, It.IsAny<CancellationToken>()), Times.Never);
 
         var profile = await service.GetProfileByRiotIdAsync("NA1", "Kronic", "NA1");

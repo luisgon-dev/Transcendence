@@ -1,8 +1,9 @@
 "use client";
 
-import { useId, useState, type PointerEvent } from "react";
+import { useId, useState } from "react";
 
 import type { TimelineFrame } from "@/components/lol-profile/shared";
+import { ChartScrubber } from "@/components/ui/ChartScrubber";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { cn } from "@/lib/cn";
 import { formatCompactNumber } from "@/lib/format";
@@ -49,15 +50,6 @@ export function MatchLeadChart({ frames, profileTeam }: { frames: TimelineFrame[
     }
   }
 
-  // Pointer position follows elapsed time. Keyboard and assistive tech move
-  // exactly one observation at a time, even across gaps in recording.
-  function seek(event: PointerEvent<HTMLInputElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const fraction = (event.clientX - rect.left) / rect.width;
-    setSelection(points.reduce((best, p, i) =>
-      Math.abs(p.x - fraction) < Math.abs(points[best].x - fraction) ? i : best, 0));
-  }
-
   return (
     <section className="surface-subtle grid gap-2 rounded-control px-3 py-3 tabular-nums" aria-label="Team lead">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -95,17 +87,8 @@ export function MatchLeadChart({ frames, profileTeam }: { frames: TimelineFrame[
                 <span className="absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-fg"
                   style={{ top: `${y(current.diff)}%` }} />
               </div>
-              <input type="range" min={0} max={last} value={selected} aria-label="Inspect team lead"
-                aria-valuetext={`${clock}, ${lead}, Blue ${count.format(current.blue)}, Red ${count.format(current.red)}`}
-                onChange={e => setSelection(Number(e.target.value))}
-                onPointerDown={e => {
-                  e.preventDefault();
-                  e.currentTarget.focus({ preventScroll: true });
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  seek(e);
-                }}
-                onPointerMove={e => { if (e.pointerType === "mouse" || e.currentTarget.hasPointerCapture(e.pointerId)) seek(e); }}
-                className="absolute inset-0 size-full cursor-crosshair touch-pan-y opacity-0" />
+              <ChartScrubber points={points} selected={selected} onSelect={setSelection} label="Inspect team lead"
+                valueText={`${clock}, ${lead}, Blue ${count.format(current.blue)}, Red ${count.format(current.red)}`} />
             </div>
           </div>
           <div className="flex justify-between gap-1 pl-10 text-xs text-muted">

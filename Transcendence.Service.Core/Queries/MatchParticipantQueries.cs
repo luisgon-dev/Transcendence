@@ -77,12 +77,7 @@ public static class MatchParticipantQueries
     public static IQueryable<Rank> InAnalyticsRankQueue(
         this IQueryable<Rank> ranks,
         string queueFamily) =>
-        queueFamily == QueueCatalog.QueueFamilyRankedFlex
-            ? ranks.Where(rank => rank.QueueType.StartsWith("RANKED_FLEX"))
-            : ranks.Where(rank =>
-                rank.QueueType == "RANKED_SOLO_5x5" ||
-                rank.QueueType == "RANKED_SOLO_5X5" ||
-                rank.QueueType == "RANKED_SOLO_5V5");
+        ranks.InRankedLadder(queueFamily == QueueCatalog.QueueFamilyRankedFlex);
 
     /// <summary>Participants whose match is on the given patch.</summary>
     public static IQueryable<MatchParticipant> OnPatch(this IQueryable<MatchParticipant> participants, string patch) =>

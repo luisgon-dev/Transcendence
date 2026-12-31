@@ -33,6 +33,25 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
     }
 
     [Fact]
+    public async Task Regional_KeepsOtherLaddersOutOfSoloAndRiftFlex()
+    {
+        var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();
+        var now = DateTime.UtcNow;
+        await using var db = NewDb();
+        var player = AddSummoner(db, region, "Ranked", "TEST", "GOLD", 75, 20, 5, now);
+        foreach (var queue in new[] { "RANKED_FLEX_SR", "RANKED_FLEX_TT", "JADE_RANKED_SOLO_5x5", "RANKED_PREMADE_5x5" })
+            db.Ranks.Add(new Rank
+            {
+                SummonerId = player.Id, QueueType = queue, Tier = queue == "RANKED_FLEX_SR" ? "DIAMOND" : "MASTER",
+                RankNumber = "I", LeaguePoints = 50, UpdatedAt = queue == "RANKED_FLEX_SR" ? now.AddDays(-1) : now.AddMinutes(3)
+            });
+        await db.SaveChangesAsync();
+        var repository = new LeaderboardRepository(db);
+        (await repository.GetRegionalAsync(region, false, 10)).Should().ContainSingle().Which.Tier.Should().Be("GOLD");
+        (await repository.GetRegionalAsync(region, true, 10)).Should().ContainSingle().Which.Tier.Should().Be("DIAMOND");
+    }
+
+    [Fact]
     public async Task Champion_UsesCalendarFallbackAndExcludesRemakesAndAbortedGames()
     {
         var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();

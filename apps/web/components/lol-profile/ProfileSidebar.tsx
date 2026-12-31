@@ -8,10 +8,10 @@ import { buildLolPublicSummonerByIdPath } from "@/lib/lolPublicApi";
 import { LiveGameCard } from "@/components/LiveGameCard";
 import { Card } from "@/components/ui/Card";
 import { DataBar } from "@/components/ui/DataBar";
-import { Sparkline } from "@/components/ui/Sparkline";
+import { RankProgression, savedRankDate } from "@/components/lol-profile/RankProgression";
 import { formatPercent, plural, winRateColorClass } from "@/lib/format";
 import { championDisplayName } from "@/lib/gameDisplay";
-import { playerRankLabel, rankEmblemUrl, rankTierDisplayLabel, rankToLadderPoints } from "@/lib/ranks";
+import { playerRankLabel, rankEmblemUrl, rankTierDisplayLabel } from "@/lib/ranks";
 import { encodeRiotIdPath } from "@/lib/riotid";
 import { championIconUrl } from "@/lib/staticData";
 
@@ -65,45 +65,18 @@ export function ProfileSidebar({
   gameName: string;
   tagLine: string;
 }) {
-  // Solo/Duo progression uses the durable app-observed snapshots, normalized across
-  // tier/division boundaries into one monotonic ladder-points scale.
-  const soloRank = rankedEntries.find((entry) => entry.label === "Solo/Duo")?.rank;
-  const soloHistoryPoints = (rankHistory ?? [])
-    .filter((entry) => (entry.queueType ?? "").toUpperCase().includes("SOLO"))
-    .map((entry) => ({
-      value: rankToLadderPoints(entry.tier, entry.rankNumber, entry.leaguePoints),
-      label: `${playerRankLabel(entry.tier, entry.rankNumber)} · ${entry.leaguePoints} LP`,
-      recordedAt: entry.dateRecorded
-    }))
-    .filter((point): point is { value: number; label: string; recordedAt: string } => point.value != null);
-  const currentLadderPoints = soloRank
-    ? rankToLadderPoints(soloRank.tier, soloRank.division, soloRank.leaguePoints)
-    : null;
-  const lastObserved = soloHistoryPoints.at(-1)?.value;
-  const soloProgression = currentLadderPoints != null && currentLadderPoints !== lastObserved
-    ? [
-        ...soloHistoryPoints,
-        {
-          value: currentLadderPoints,
-          label: `${playerRankLabel(soloRank?.tier, soloRank?.division)} · ${soloRank?.leaguePoints ?? 0} LP (current)`,
-          recordedAt: new Date().toISOString()
-        }
-      ]
-    : soloHistoryPoints;
-  const soloSeries = soloProgression.map((point) => point.value);
-  const soloDelta = soloSeries.length >= 2 ? soloSeries.at(-1)! - soloSeries[0] : null;
-
   return (
     <aside className="grid min-w-0 content-start gap-5 [&>*]:min-w-0 [&>*]:max-w-full xl:sticky xl:top-24">
       <Card className="profile-section-card p-5">
-        <SectionHeading aside={`Updated ${profile.rankAge?.ageDescription ?? "recently"}`}>Ranked</SectionHeading>
+        <SectionHeading>Ranked</SectionHeading>
         {rankedEntries.length === 0 ? (
           <p className="mt-4 text-sm text-fg/80">
             Unranked in Solo/Duo and Flex.
           </p>
         ) : (
           <div className="mt-3 grid divide-y divide-border/70">
-            {rankedEntries.map(({ label, rank }) => {
+            {rankedEntries.map(({ label, rank }, index) => {
+              const saved = savedRankDate(rank.observedAtUtc);
               const emblem = rankEmblemUrl(rank.tier);
               const totalGames = rank.wins + rank.losses;
               const wr = totalGames > 0 ? rank.wins / totalGames : null;
@@ -118,6 +91,7 @@ export function ProfileSidebar({
                       <Image
                         src={emblem}
                         alt={`${rankTierDisplayLabel(rank.tier)} emblem`}
+                        loading={index === 0 ? "eager" : "lazy"}
                         width={256}
                         height={256}
                         sizes="256px"
@@ -128,7 +102,10 @@ export function ProfileSidebar({
                     <div className="size-[72px] rounded-control border border-border/60 bg-surface-2" />
                   )}
                   <div className="min-w-0">
-                    <p className="type-caption text-muted">{label}</p>
+                    <p className="type-caption flex flex-wrap justify-between gap-x-2 text-muted">
+                      <span>{label}</span>
+                      {saved ? <time dateTime={rank.observedAtUtc ?? undefined}>Saved {saved}</time> : null}
+                    </p>
                     <p className={`truncate text-lg font-semibold ${rankColorClass(rank.tier)}`}>
                       {playerRankLabel(rank.tier, rank.division)}
                     </p>
@@ -149,30 +126,7 @@ export function ProfileSidebar({
             })}
           </div>
         )}
-        {soloSeries.length >= 2 ? (
-          <div className="mt-2 grid gap-2.5 border-t border-border/70 pt-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="type-caption font-semibold text-fg/85">Solo/Duo climb</p>
-                <p className="type-caption text-muted">
-                  {soloSeries.length} rank checks · {new Date(soloProgression[0].recordedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}–{new Date(soloProgression.at(-1)!.recordedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
-                </p>
-              </div>
-              <p className={soloDelta != null && soloDelta >= 0 ? "type-caption font-semibold text-success" : "type-caption font-semibold text-danger"}>
-                {soloDelta != null && soloDelta >= 0 ? "+" : ""}{soloDelta} LP-equivalent
-              </p>
-            </div>
-            <Sparkline values={soloSeries} width={240} height={44} className="h-11 w-full" />
-            <p className="type-caption text-muted">
-              Estimated rank change across divisions, based on saved rank checks.
-            </p>
-            <ol className="sr-only">
-              {soloProgression.map((point, index) => (
-                <li key={`${point.recordedAt}-${index}`}>{new Date(point.recordedAt).toLocaleDateString()}: {point.label}</li>
-              ))}
-            </ol>
-          </div>
-        ) : null}
+        <RankProgression history={rankHistory} ranks={rankedEntries} />
 
         {unrankedQueues.length > 0 && rankedEntries.length > 0 ? (
           <p className="type-caption mt-2 text-muted">{unrankedQueues.join(" · ")}</p>

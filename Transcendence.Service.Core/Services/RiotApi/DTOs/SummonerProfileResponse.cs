@@ -12,6 +12,7 @@ public class SummonerProfileResponse
     // Rank data
     public RankInfo? SoloRank { get; set; }
     public RankInfo? FlexRank { get; set; }
+    public RankInfo? RankedFivesRank { get; set; }
 
     // Overview statistics (from all matches)
     public ProfileOverviewStats? OverviewStats { get; set; }
@@ -41,6 +42,7 @@ public class SummonerProfileResponse
 
 public class RankInfo
 {
+    public DateTime? ObservedAtUtc { get; set; }
     public string Tier { get; set; } = string.Empty;
     public string Division { get; set; } = string.Empty;
     public int LeaguePoints { get; set; }

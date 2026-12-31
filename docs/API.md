@@ -95,7 +95,8 @@ Default stats scope:
 - `GET /api/lol/summoners/{region}/{name}/{tag}` reports active-season Solo/Duo games. Each compact fact controls eligibility for its match. Eligible recent imports supplement compact history while their detail remains available. A player with no history backfill receives only the eligible retained sample.
 - Summoner win rates use percentages (0–100). Aggregate KDA divides total kills plus assists by total deaths, with a denominator of at least one. CS per minute divides total lane and neutral minions by total minutes played.
 - `matches/recent` defaults to full stored history and can be filtered by queue metadata.
-- `stats/rank-history` is app-observed history from stored snapshots. Riot League-V4 exposes current league entries, not an official per-account past-season rank history endpoint. The web profile converts tier + division + LP into a monotonic ladder-points series so promotions do not look like LP resets, labels it as observed (not per-game Riot history), and appends the current rank only when it differs from the latest snapshot.
+- Profiles expose optional `soloRank`, `flexRank` and `rankedFivesRank` with a nullable `observedAtUtc` for each saved state. The timestamp marks when that state was saved. An unchanged rank can predate a recent refresh.
+- `stats/rank-history` returns app-saved snapshots. Riot League-V4 exposes current league entries. Older snapshots may be dated when the stored state was replaced. New snapshots preserve the original save time. The profile plots one step per saved check, separately for Solo/Duo, Rift Flex and Ranked 5s, and includes a changed current rank only with a non-stale timestamp. The estimate counts 100 LP per division through Diamond and uses one continuous LP scale across Master, Grandmaster and Challenger. It can include season resets.
 - A Riot ID lookup with `includePlayedWith=false` skips partner aggregation and returns a null `frequentlyPlayedWith`. The default includes partners. The standalone partner endpoint uses the same data and ordering.
 - Profile champion entries (`topChampions[]`, `topMastery[]`) carry `championId` only; champion display names are resolved client-side from static (DDragon) data, so `championId` is the single source of truth.
 
@@ -105,7 +106,7 @@ Profile responses include additional season/history metadata:
 
 `GET /api/lol/summoners/{summonerId}/matches/recent` supports:
 - `page` / `pageSize`
-- `queueFamily` (optional; e.g. `ALL`, `RANKED_SOLO_DUO`, `RANKED_FLEX`, `NORMAL_SR`, `ARAM`, `CLASH`, `ARENA`, `ROTATING`, `BOT`, `CUSTOM`, `OTHER`)
+- `queueFamily` (optional, accepts `ALL`, `RANKED_SOLO_DUO`, `RANKED_FLEX`, `RANKED_5S`, `NORMAL_SR`, `ARAM`, `CLASH`, `ARENA`, `ROTATING`, `BOT`, `CUSTOM`, `OTHER`). Ranked 5s uses queue 710. The history filters expose individual variants within shared families when present.
 - `queueIds` (optional repeated query param for explicit queue IDs)
 - `championId` (optional; filters before pagination)
 - `role` accepts `TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY` or `ALL` (default). The filter uses the recorded team position.

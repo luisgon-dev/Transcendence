@@ -352,11 +352,35 @@ class DeploymentTests(ReleaseFixture):
 
     def test_research_store_starts_and_passes_readiness_before_worker_migration(self):
         engine = FakeEngine(self)
-        engine.config["services"]["clickhouse"] = dict(image="clickhouse/clickhouse-server:26@sha256:" + "b" * 64,
+        image = "clickhouse/clickhouse-server:26@sha256:" + "b" * 64
+        engine.config["services"]["clickhouse"] = dict(image=image,
             environment={"RESEARCH_READER_PASSWORD": "a" * 32, "RESEARCH_PUBLISHER_PASSWORD": "b" * 32})
-        self.apply(engine)
+        running = {"Image": "sha256:local", "State": {"Health": {"Status": "healthy"}}}
+        with patch.object(engine, "compose", wraps=engine.compose) as compose, \
+                patch.object(engine, "run", return_value="sha256:local\n") as run, \
+                patch.object(engine, "inspect", return_value=running) as inspect:
+            self.apply(engine)
+        pulls = [call.args for call in compose.call_args_list if call.args[0] == "pull"]
+        self.assertEqual(pulls, [("pull", "--policy", "missing", "clickhouse")])
+        run.assert_called_once_with(["docker", "image", "inspect", image, "--format", "{{.Id}}"])
+        inspect.assert_called_once_with("clickhouse")
         self.assertLess(engine.events.index("replace:clickhouse"), engine.events.index("health:clickhouse"))
         self.assertLess(engine.events.index("health:clickhouse"), engine.events.index("migrate"))
+
+    def test_different_research_image_blocks_schema_and_worker_changes(self):
+        engine = FakeEngine(self)
+        engine.config["services"]["clickhouse"] = dict(image="clickhouse/clickhouse-server:26@sha256:" + "b" * 64,
+            environment={"RESEARCH_READER_PASSWORD": "a" * 32, "RESEARCH_PUBLISHER_PASSWORD": "b" * 32})
+        running = {"Image": "sha256:other", "State": {"Health": {"Status": "healthy"}}}
+        with patch.object(engine, "compose", wraps=engine.compose) as compose, \
+                patch.object(engine, "run", return_value="sha256:local"), \
+                patch.object(engine, "inspect", return_value=running), \
+                self.assertRaisesRegex(RuntimeError, "ClickHouse image"):
+            self.apply(engine)
+        self.assertFalse(any(call.args[0] == "exec" and "clickhouse-client" in call.args for call in compose.call_args_list))
+        self.assertNotIn("migrate", engine.events)
+        self.assertNotIn("replace:service", engine.events)
+        self.assertFalse((self.state / "current.json").exists())
 
     def test_first_adoption_rollback_releases_container_and_retains_analytical_volume(self):
         engine = deploy.Engine(self.bundle, self.state, self.env)

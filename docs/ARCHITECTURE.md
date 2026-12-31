@@ -1253,6 +1253,8 @@ maps, and expose a retry with a twelve-second client deadline and unmount abort.
 
 Scouting links share an encoded identity/region/queue vocabulary across profiles,
 multi-search and live views. Existing match-history filters survive refreshes.
+Lobby search prerenders an inert copy of its empty form until URL parameters resolve.
+Repeated query keys use their first value, and prefilled IDs require explicit submission.
 Lobby search batches up to five distinct visible identities per platform. Each
 player's form, lane shares and champion pool use one bounded Solo/Duo read over
 eligible compact history and new imports. Ties carry no main role. Missing

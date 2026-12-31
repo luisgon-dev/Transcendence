@@ -22,7 +22,24 @@ export const metadata: Metadata = {
   twitter: { card: "summary_large_image", title, description, images: [image] }
 };
 
-export default async function MultiSearchPage({ searchParams }: { searchParams: Promise<{ region?: string; riotId?: string; queue?: string }> }) {
+type QueryValue = string | string[] | undefined;
+
+function first(value: QueryValue) {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+export default async function MultiSearchPage({ searchParams }: {
+  searchParams: Promise<{ region?: QueryValue; riotId?: QueryValue; queue?: QueryValue }>;
+}) {
   const params = await searchParams;
-  return <MultiSearchClient key={JSON.stringify([params.region, params.riotId?.slice(0, 512)])} initialRegion={normalizeLolRegionSlug(params.region)} initialRiotId={params.riotId?.slice(0, 512)} queue={params.queue?.slice(0, 64)} />;
+  const region = normalizeLolRegionSlug(first(params.region));
+  const riotId = first(params.riotId)?.slice(0, 512);
+  return (
+    <MultiSearchClient
+      key={JSON.stringify([region, riotId])}
+      initialRegion={region}
+      initialRiotId={riotId}
+      queue={first(params.queue)?.slice(0, 64)}
+    />
+  );
 }

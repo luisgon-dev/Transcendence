@@ -768,7 +768,10 @@ The timeline feeder checkpoints two indexed scans in `TimelineDiscoveryCursor`. 
   records the source external ID on the durable PUUID-backed roster row.
 - `high-elo-profile-refresh` uses Riot's current Master/Grandmaster/Challenger leagues for
   one-trick discovery. It sets `IsHighEloOtp` only when the account has a complete latest-50 Ranked
-  Solo/Duo sample with at least 30 games on one champion. The job stores champion, sample, and
+  Solo/Duo sample with at least 30 games on one champion. The worker uses the account ID returned
+  by the upsert. The sample combines completed ranked games and compact facts for that same
+  platform, newest first. Each compact fact owns eligibility for its match, including any
+  exclusions, just as it does on the ranked profile. The job stores champion, sample, and
   evaluation evidence and retires legacy auto-created rows that lack that evidence. A full pass over
   every region can outlast its schedule, so one run holds the `high-elo-refresh` lock (a 30-minute
   lease renewed every save batch) and later ticks skip while it runs. Overlapping runs once filled all

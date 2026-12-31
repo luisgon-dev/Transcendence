@@ -134,16 +134,11 @@ public class SummonerStatsService(
         CancellationToken ct)
     {
         const string queueScope = QueueCatalog.QueueFamilyRankedSoloDuo;
-        var facts = db.SummonerMatchFacts.AsNoTracking().Where(f => f.SummonerId == summonerId);
-
-        // Recent imports can advance independently of full-history checkpoints. A compact fact
-        // owns the match (including explicit exclusions) even while its raw row is retained.
-        var recentImports = RetainedGames(summonerId)
-            .Where(p => p.Match.MatchDate >= season.StartMs && p.Match.MatchDate < season.EndExclusiveMs &&
-                        !facts.Any(f => f.MatchId == p.Match.MatchId));
+        var (facts, imports) = RankedSoloHistory.For(db, summonerId);
+        var recentImports = imports
+            .Where(p => p.Match.MatchDate >= season.StartMs && p.Match.MatchDate < season.EndExclusiveMs);
         var games = facts
-            .Where(f => f.SeasonKey == season.SeasonKey && f.QueueId == QueueCatalog.RankedSoloDuoQueueId &&
-                        f.CountsTowardRankedTotal)
+            .Where(f => f.SeasonKey == season.SeasonKey)
             .Select(f => new RankedGame
             {
                 MatchId = f.MatchId, MatchDate = f.MatchDate, ChampionId = f.ChampionId, Win = f.Win,

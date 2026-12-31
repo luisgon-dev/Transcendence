@@ -43,7 +43,7 @@ public record TeamObjectivesDto(
 public record ObjectiveStatDto(int Kills, bool First);
 
 /// <summary>
-/// Per-minute team gold/xp totals for a match, for the gold/xp-diff curve.
+/// Observed team gold and XP with complete, synchronized 5v5 snapshots only.
 /// Empty Frames when the match has no (or too few) timeline snapshots.
 /// </summary>
 public record MatchTimelineDto(
@@ -57,7 +57,8 @@ public record TimelineFrameDto(
     int BlueGold,
     int RedGold,
     int BlueXp,
-    int RedXp
+    int RedXp,
+    int FrameTimestampMs
 );
 
 /// <summary>

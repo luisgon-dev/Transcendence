@@ -16945,6 +16945,7 @@
         "required": [
           "blueGold",
           "blueXp",
+          "frameTimestampMs",
           "minuteMark",
           "redGold",
           "redXp"
@@ -16968,6 +16969,10 @@
             "format": "int32"
           },
           "redXp": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "frameTimestampMs": {
             "type": "integer",
             "format": "int32"
           }

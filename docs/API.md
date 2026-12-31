@@ -84,7 +84,7 @@ This is a navigational summary; the OpenAPI spec is the source of truth.
 - `GET /api/lol/summoners/{summonerId}/stats/rank-history`
 - `GET /api/lol/summoners/{summonerId}/matches/recent`
 - `GET /api/lol/summoners/{summonerId}/matches/{matchId}`
-- `GET /api/lol/summoners/{summonerId}/matches/{matchId}/timeline` (public, `expensive-read` rate limit; per-minute team gold/XP and difference curves, or `404` before timeline ingestion)
+- `GET /api/lol/summoners/{summonerId}/matches/{matchId}/timeline` is public under the `expensive-read` limit. Each frame contains team gold and XP totals from ten distinct participants at the same recorded `frameTimestampMs`. Use this match clock for display. `minuteMark` is the requested sampling minute and can differ from the recording. Frames can be irregular and stop before the game ends. A known match without complete observations returns `200` with `frames: []`. An unknown match returns `404`.
 
 Default stats scope:
 - The Riot-ID lookup always returns `200` with `SummonerLookupResponse`, whose `status` is `ready`,

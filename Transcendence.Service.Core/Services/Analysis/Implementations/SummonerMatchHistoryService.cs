@@ -25,7 +25,7 @@ public class SummonerMatchHistoryService(
     private const string RecentMatchesCacheKeyPrefix = "stats:recent:v3:";
     private const string LatestMatchDateCacheKeyPrefix = "stats:latest-match-date:";
     private const string MatchDetailCacheKeyPrefix = "match:detail:v3:";
-    private const string MatchTimelineCacheKeyPrefix = "match:timeline:";
+    private const string MatchTimelineCacheKeyPrefix = "match:timeline:v2:";
     private const string SummonerStatsCacheTagPrefix = "summoner-stats:";
 
     private static readonly HybridCacheEntryOptions StatsCacheOptions = new()
@@ -506,21 +506,29 @@ public class SummonerMatchHistoryService(
 
         var rows = await (
             from s in db.MatchParticipantTimelineSnapshots.AsNoTracking()
-            where s.MatchId == match.Id && (s.MinuteMark % 2 == 0 || s.MinuteMark == 15)
+            where s.MatchId == match.Id && s.MinuteMark > 0 && s.MinuteMark <= match.Duration / 60
             join p in db.MatchParticipants.AsNoTracking()
                 on new { s.MatchId, s.ParticipantId } equals new { p.MatchId, p.ParticipantId }
-            select new { s.MinuteMark, p.TeamId, s.Gold, s.Xp }
+            select new { s.MinuteMark, s.FrameTimestampMs, s.ParticipantId, p.TeamId, s.Gold, s.Xp }
         ).ToListAsync(ct);
 
+        // Join gaps, short games and prior-frame fallback can otherwise manufacture a lead,
+        // or label a repeated observation as a new event several minutes later.
         var frames = rows
-            .GroupBy(r => r.MinuteMark)
-            .OrderBy(g => g.Key)
+            .GroupBy(r => new { r.MinuteMark, r.FrameTimestampMs })
+            .Where(g => g.Count() == 10 && g.Select(x => x.ParticipantId).Distinct().Count() == 10 &&
+                        g.Count(x => x.TeamId == 100) == 5 && g.Count(x => x.TeamId == 200) == 5 &&
+                        g.All(x => x.Gold >= 0 && x.Xp >= 0) &&
+                        g.Key.FrameTimestampMs > 0 && g.Key.FrameTimestampMs < (match.Duration + 1L) * 1000)
+            .OrderBy(g => g.Key.FrameTimestampMs).ThenBy(g => g.Key.MinuteMark)
+            .DistinctBy(g => g.Key.FrameTimestampMs)
             .Select(g => new TimelineFrameDto(
-                g.Key,
+                g.Key.MinuteMark,
                 g.Where(x => x.TeamId == 100).Sum(x => x.Gold),
                 g.Where(x => x.TeamId == 200).Sum(x => x.Gold),
                 g.Where(x => x.TeamId == 100).Sum(x => x.Xp),
-                g.Where(x => x.TeamId == 200).Sum(x => x.Xp)))
+                g.Where(x => x.TeamId == 200).Sum(x => x.Xp),
+                g.Key.FrameTimestampMs))
             .ToList();
 
         return new MatchTimelineDto(matchId, match.Duration, frames);

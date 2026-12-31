@@ -256,6 +256,7 @@ export type MatchTeamObjectives = {
 
 export type TimelineFrame = {
   minuteMark: number;
+  frameTimestampMs?: number;
   blueGold: number;
   redGold: number;
   blueXp: number;

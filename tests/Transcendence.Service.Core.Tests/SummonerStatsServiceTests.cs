@@ -605,44 +605,56 @@ public class SummonerStatsServiceTests
     public async Task GetMatchTimelineAsync_BuildsOrderedPerMinuteTeamGoldXpSeries()
     {
         await using var harness = await SummonerStatsHarness.CreateAsync();
-        var summoner = harness.CreateSummoner();
-        var enemy = new Summoner
-        {
-            Id = Guid.NewGuid(), PlatformRegion = "NA1", Region = "americas",
-            Puuid = $"puuid-{Guid.NewGuid():N}", GameName = "Enemy", TagLine = "NA1",
-            GameNameNormalized = "ENEMY", TagLineNormalized = "NA1", SummonerLevel = 100, UpdatedAt = DateTime.UtcNow
-        };
-        harness.Db.Summoners.Add(enemy);
-
         var match = new Match
         {
-            Id = Guid.NewGuid(), MatchId = "NA1_tl1", MatchDate = 7000, Duration = 1800, Patch = "14.10",
+            Id = Guid.NewGuid(), MatchId = "NA1_tl1", MatchDate = 7000, Duration = 14 * 60 + 24, Patch = "14.10",
             QueueId = QueueCatalog.RankedSoloDuoQueueId, QueueFamily = QueueCatalog.QueueFamilyRankedSoloDuo,
             QueueType = "RANKED_SOLO_5x5", Status = FetchStatus.Success
         };
-        harness.Db.MatchParticipants.AddRange(
-            new MatchParticipant { Id = Guid.NewGuid(), Match = match, MatchId = match.Id, Summoner = summoner, SummonerId = summoner.Id, ParticipantId = 1, TeamId = 100, ChampionId = 222, Win = true },
-            new MatchParticipant { Id = Guid.NewGuid(), Match = match, MatchId = match.Id, Summoner = enemy, SummonerId = enemy.Id, ParticipantId = 6, TeamId = 200, ChampionId = 122, Win = false });
+        for (var id = 1; id <= 10; id++)
+        {
+            var player = harness.CreateSummoner();
+            player.GameName = player.GameNameNormalized = $"player{id}";
+            harness.Db.MatchParticipants.Add(new MatchParticipant
+            {
+                Id = Guid.NewGuid(), Match = match, MatchId = match.Id, Summoner = player, SummonerId = player.Id,
+                ParticipantId = id, TeamId = id <= 5 ? 100 : 200, ChampionId = id, Win = id <= 5
+            });
+        }
 
-        // Two frames (@10, @15) seeded out of order to prove ordering.
-        harness.Db.MatchParticipantTimelineSnapshots.AddRange(
-            new MatchParticipantTimelineSnapshot { Match = match, MatchId = match.Id, ParticipantId = 1, MinuteMark = 15, Gold = 8200, Xp = 9000, Cs = 130, Level = 12, FrameTimestampMs = 900000, DerivedAtUtc = DateTime.UtcNow },
-            new MatchParticipantTimelineSnapshot { Match = match, MatchId = match.Id, ParticipantId = 6, MinuteMark = 15, Gold = 7000, Xp = 8400, Cs = 115, Level = 11, FrameTimestampMs = 900000, DerivedAtUtc = DateTime.UtcNow },
-            new MatchParticipantTimelineSnapshot { Match = match, MatchId = match.Id, ParticipantId = 1, MinuteMark = 10, Gold = 5000, Xp = 6000, Cs = 80, Level = 9, FrameTimestampMs = 600000, DerivedAtUtc = DateTime.UtcNow },
-            new MatchParticipantTimelineSnapshot { Match = match, MatchId = match.Id, ParticipantId = 6, MinuteMark = 10, Gold = 4200, Xp = 5500, Cs = 70, Level = 8, FrameTimestampMs = 600000, DerivedAtUtc = DateTime.UtcNow });
+        void AddFrame(int minute, int timestamp, int count = 10, bool mixed = false)
+        {
+            for (var id = 1; id <= count; id++)
+                harness.Db.MatchParticipantTimelineSnapshots.Add(new MatchParticipantTimelineSnapshot
+                {
+                    Match = match, MatchId = match.Id, ParticipantId = id, MinuteMark = minute,
+                    Gold = (id <= 5 ? 500 : 420) * minute, Xp = (id <= 5 ? 600 : 550) * minute,
+                    FrameTimestampMs = mixed && id == 10 ? timestamp - 60000 : timestamp, DerivedAtUtc = DateTime.UtcNow
+                });
+        }
 
+        AddFrame(15, 864000); // short game's synthetic 15-minute anchor
+        AddFrame(14, 900000); // recorded after the match
+        AddFrame(13, 660500); // reuses the prior observation
+        AddFrame(12, 720000, mixed: true);
+        AddFrame(11, 660500);
+        AddFrame(10, 600000);
+        AddFrame(8, 480000, count: 9);
+        AddFrame(6, 0);
         await harness.Db.SaveChangesAsync();
 
         var result = await harness.MatchHistory.GetMatchTimelineAsync("NA1_tl1", CancellationToken.None);
 
         result.Should().NotBeNull();
-        result!.Duration.Should().Be(1800);
-        result.Frames.Select(f => f.MinuteMark).Should().Equal([10, 15]); // ordered ascending
-        result.Frames[0].BlueGold.Should().Be(5000);
-        result.Frames[0].RedGold.Should().Be(4200);
-        result.Frames[0].BlueXp.Should().Be(6000);
-        result.Frames[1].BlueGold.Should().Be(8200);
-        result.Frames[1].RedGold.Should().Be(7000);
+        result!.Duration.Should().Be(864);
+        result.Frames.Select(f => f.MinuteMark).Should().Equal([10, 11]);
+        result.Frames.Select(f => f.FrameTimestampMs).Should().Equal([600000, 660500]);
+        result.Frames[0].BlueGold.Should().Be(25000);
+        result.Frames[0].RedGold.Should().Be(21000);
+        result.Frames[0].BlueXp.Should().Be(30000);
+        result.Frames[0].RedXp.Should().Be(27500);
+        result.Frames[1].BlueGold.Should().Be(27500);
+        result.Frames[1].RedGold.Should().Be(23100);
     }
 
     [Fact]

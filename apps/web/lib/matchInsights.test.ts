@@ -152,15 +152,15 @@ describe("deriveMatchTakeaways", () => {
       duration: 1800,
       frames: [
         { minuteMark: 0, blueGold: 1000, redGold: 1000, blueXp: 0, redXp: 0 },
-        { minuteMark: 10, blueGold: 1000, redGold: 5000, blueXp: 0, redXp: 0 },
+        { minuteMark: 10, frameTimestampMs: 540_180, blueGold: 1000, redGold: 5000, blueXp: 0, redXp: 0 },
         { minuteMark: 20, blueGold: 8000, redGold: 5000, blueXp: 0, redXp: 0 }
       ]
     };
     const result = derive(baselineParticipants(), timeline);
-    expect(result).toEqual([{ tone: "bad", text: "Down 4.0k gold at 10:00" }]);
+    expect(result).toEqual([{ tone: "bad", text: "Down 4.0k gold at 9:00" }]);
   });
 
-  it("flags closing out a gold lead in a win", () => {
+  it("reports the recorded lead without assuming the game ended at the last snapshot", () => {
     const timeline: MatchTimeline = {
       matchId: "M1",
       duration: 1800,
@@ -170,7 +170,7 @@ describe("deriveMatchTakeaways", () => {
       ]
     };
     const result = derive(baselineParticipants(), timeline);
-    expect(result).toEqual([{ tone: "good", text: "Closed out a 5.0k gold lead" }]);
+    expect(result).toEqual([{ tone: "good", text: "Ahead by 5.0k gold at 25:00" }]);
   });
 
   it("caps the output at the limit and sorts by salience", () => {
@@ -194,7 +194,7 @@ describe("deriveMatchTakeaways", () => {
     expect(result).toHaveLength(4);
     expect(result.map((t) => t.text)).toEqual([
       "+10.0 CS/min on your lane opponent",
-      "Closed out a 5.0k gold lead",
+      "Ahead by 5.0k gold at 25:00",
       "Top vision score in the lobby (30)",
       "80% kill participation"
     ]);
@@ -204,7 +204,7 @@ describe("deriveMatchTakeaways", () => {
     const top2 = derive(players, timeline, 2);
     expect(top2.map((t) => t.text)).toEqual([
       "+10.0 CS/min on your lane opponent",
-      "Closed out a 5.0k gold lead"
+      "Ahead by 5.0k gold at 25:00"
     ]);
   });
 });

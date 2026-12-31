@@ -1,4 +1,5 @@
-import { formatCompactNumber, formatDurationSeconds } from "@/lib/format";
+import { formatCompactNumber } from "@/lib/format";
+import { frameClock } from "@/lib/matchTimeline";
 import {
   isCurrentProfilePlayer,
   normalizeRoleKey,
@@ -48,7 +49,7 @@ export function deriveMatchTakeaways(input: {
   const teamDamage = team.reduce((sum, p) => sum + p.totalDamageDealtToChampions, 0);
   const myDmgShare = teamDamage > 0 ? me.totalDamageDealtToChampions / teamDamage : 0;
   const maxTeamDamage = Math.max(...team.map((p) => p.totalDamageDealtToChampions));
-  const isTopTeamDamage = me.totalDamageDealtToChampions === maxTeamDamage && team.length > 1;
+  const isTopTeamDamage = maxTeamDamage > 0 && me.totalDamageDealtToChampions === maxTeamDamage && team.length > 1;
 
   const teamAvgDeaths = team.reduce((sum, p) => sum + p.deaths, 0) / team.length;
   const lobbyMaxVision = Math.max(...detail.participants.map((p) => p.visionScore));
@@ -120,8 +121,8 @@ export function deriveMatchTakeaways(input: {
     candidates.push({ tone: "good", text: `Top vision score in the lobby (${me.visionScore})`, salience: 2 });
   }
 
-  // 7. Gold-curve inflection (deepest deficit, or a closed-out lead in a win).
-  if (timeline && timeline.frames.length >= 2) {
+  // 7. The latest recorded lead can be minutes before the match ends.
+  if (timeline?.matchId === detail.matchId && timeline.frames.length >= 2 && (me.teamId === 100 || me.teamId === 200)) {
     const teamDiff = (frame: { blueGold: number; redGold: number }) =>
       me.teamId === 100 ? frame.blueGold - frame.redGold : frame.redGold - frame.blueGold;
 
@@ -134,18 +135,19 @@ export function deriveMatchTakeaways(input: {
         minFrame = frame;
       }
     }
-    const endDiff = teamDiff(timeline.frames[timeline.frames.length - 1]);
+    const latest = timeline.frames[timeline.frames.length - 1];
+    const endDiff = teamDiff(latest);
 
     if (minDiff <= -2500) {
       candidates.push({
         tone: "bad",
-        text: `Down ${formatCompactNumber(Math.abs(minDiff))} gold at ${formatDurationSeconds(minFrame.minuteMark * 60)}`,
+        text: `Down ${formatCompactNumber(Math.abs(minDiff))} gold at ${frameClock(minFrame)}`,
         salience: Math.abs(minDiff) / 2000
       });
     } else if (endDiff >= 2500 && me.win) {
       candidates.push({
         tone: "good",
-        text: `Closed out a ${formatCompactNumber(endDiff)} gold lead`,
+        text: `Ahead by ${formatCompactNumber(endDiff)} gold at ${frameClock(latest)}`,
         salience: endDiff / 2000
       });
     }

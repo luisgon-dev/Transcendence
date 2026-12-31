@@ -8181,6 +8181,8 @@ export interface components {
             blueXp: number;
             /** Format: int32 */
             redXp: number;
+            /** Format: int32 */
+            frameTimestampMs: number;
         };
         TrackedProSummonerDto: {
             /** Format: uuid */

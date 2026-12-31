@@ -1,7 +1,5 @@
 using System.Diagnostics;
-using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Transcendence.Data;
@@ -126,32 +124,12 @@ public sealed class BuildResourceSnapshotRefresher(
                         : await LoadNextMatchBatchAsync(normalizedPatch, snapshot.Id, fullRebuild, batchSize, token);
                     if (matchIds.Count == 0) return 0;
                     var touched = await CountBatchAsync(matchIds, normalizedPatch, allowed, snapshot.Id, resources, populations, token);
-                    await using var transaction = await context.Database.BeginTransactionAsync(token);
+                    var changes = new BuildResourceBatch(snapshot.Id, matchIds);
                     foreach (var key in touched.Resources)
-                    {
-                        var row = resources[key];
-                        if (storedResources.Contains(key))
-                            MarkCountsModified(context.Attach(row), stat => stat.Games, stat => stat.Wins);
-                        else
-                            context.BuildResourceStats.Add(row);
-                    }
+                        (storedResources.Contains(key) ? changes.ChangedResources : changes.NewResources).Add(resources[key]);
                     foreach (var key in touched.Populations)
-                    {
-                        var row = populations[key];
-                        if (storedPopulations.Contains(key))
-                            MarkCountsModified(context.Attach(row), stat => stat.Games);
-                        else
-                            context.BuildResourcePopulationStats.Add(row);
-                    }
-                    context.BuildResourceProcessedMatches.AddRange(matchIds.Select(matchId =>
-                        new BuildResourceProcessedMatch { SnapshotId = snapshot.Id, MatchId = matchId }));
-                    await context.SaveChangesAsync(token);
-                    await context.BuildResourceSnapshots.Where(row => row.Id == snapshot.Id)
-                        .ExecuteUpdateAsync(setters => setters
-                            .SetProperty(row => row.ProcessedMatchCount, row => row.ProcessedMatchCount + matchIds.Count)
-                            .SetProperty(row => row.CompletedAtUtc, row => fullRebuild ? row.CompletedAtUtc : DateTime.UtcNow), token);
-                    await transaction.CommitAsync(token);
-                    context.ChangeTracker.Clear();
+                        (storedPopulations.Contains(key) ? changes.ChangedPopulations : changes.NewPopulations).Add(populations[key]);
+                    await changes.CommitAsync(context, fullRebuild, token);
                     replayAfter = matchIds[^1];
                     storedResources.UnionWith(touched.Resources);
                     storedPopulations.UnionWith(touched.Populations);
@@ -277,14 +255,6 @@ public sealed class BuildResourceSnapshotRefresher(
         return touched;
     }
 
-    private static void MarkCountsModified<T>(
-        EntityEntry<T> entry,
-        params Expression<Func<T, int>>[] counts) where T : class
-    {
-        foreach (var count in counts)
-            entry.Property(count).IsModified = true;
-    }
-
     private async Task<AllowedResources> LoadAllowedResourcesAsync(string patch, CancellationToken ct) =>
         new(
             await LoadAllowedItemIdsAsync(patch, ct),
@@ -383,7 +353,7 @@ public sealed class BuildResourceSnapshotRefresher(
             {
                 row = new BuildResourcePopulationStat
                 {
-                    Id = Guid.NewGuid(),
+                    Id = Guid.CreateVersion7(),
                     SnapshotId = snapshotId,
                     PlatformRegion = group.Key.Region,
                     ChampionId = group.Key.ChampionId,
@@ -421,7 +391,7 @@ public sealed class BuildResourceSnapshotRefresher(
             {
                 stat = new BuildResourceStat
                 {
-                    Id = Guid.NewGuid(),
+                    Id = Guid.CreateVersion7(),
                     SnapshotId = snapshotId,
                     PlatformRegion = group.Key.Region,
                     ResourceType = group.Key.ResourceType,

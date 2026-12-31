@@ -56,6 +56,83 @@ public sealed class BuildResourceSnapshotRefresherTests
             .Should().OnlyContain(row => row.Games == 3 && row.Wins == 2);
     }
 
+    [Fact]
+    public async Task Only_completed_lane_games_contribute_to_both_usage_and_population()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var legacy = harness.AddMatch("LEGACY", true);
+        legacy.Match.QueueId = 0;
+        legacy.Match.Duration = 300;
+        legacy.Match.EndOfGameResult = "gamecomplete";
+        harness.AddMatch("NORMAL", false);
+        harness.AddMatch("NON_LANE", true).TeamPosition = "Invalid";
+        harness.AddMatch("UNKNOWN_CHAMPION", true, 0);
+        harness.AddMatch("REMAKE", true).Match.Duration = 299;
+        harness.AddMatch("EARLY", true).GameEndedInEarlySurrender = true;
+        harness.AddMatch("INCOMPLETE", true).Match.EndOfGameResult = "Abort";
+        harness.AddMatch("UNKNOWN", true).Match.EndOfGameResult = null;
+        harness.AddMatch("FLEX", true).Match.QueueId = 440;
+        await harness.Db.SaveChangesAsync();
+
+        var result = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        (await harness.Db.BuildResourcePopulationStats.AsNoTracking().SingleAsync()).Games.Should().Be(2);
+        (await harness.Db.BuildResourceStats.AsNoTracking().ToListAsync()).Should().HaveCount(2)
+            .And.OnlyContain(row => row.Games == 2 && row.Wins == 1 && row.Role == "TOP");
+        var again = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        again.SnapshotId.Should().Be(result.SnapshotId);
+        again.ProcessedMatchCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Legacy_repair_replays_exact_membership_across_deferral_then_collects_new_arrivals()
+    {
+        var gate = new SourceSliceGate();
+        await using var harness = await Harness.CreateAsync(matchBatchSize: 1, gate: gate);
+        harness.AddMatch("KEEP_1", true);
+        harness.AddMatch("KEEP_2", false);
+        harness.AddMatch("SHORT", true);
+        await harness.Db.SaveChangesAsync();
+        var original = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        await harness.Db.BuildResourceSnapshots.ExecuteUpdateAsync(x => x.SetProperty(s => s.EligibilityVersion, 0));
+        await harness.Db.Matches.Where(x => x.MatchId == "SHORT").ExecuteUpdateAsync(x => x.SetProperty(m => m.Duration, 18));
+        harness.AddMatch("NEW", true);
+        await harness.Db.SaveChangesAsync();
+
+        gate.RemainingSourceSlices = 1;
+        var partial = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        partial.FullRebuild.Should().BeTrue();
+        partial.ProcessedMatchCount.Should().Be(1);
+        (await harness.Db.BuildResourceSnapshots.SingleAsync(x => x.IsActive)).Id.Should().Be(original.SnapshotId);
+        gate.RemainingSourceSlices = int.MaxValue;
+        var resumed = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        resumed.SnapshotId.Should().Be(partial.SnapshotId);
+        resumed.ProcessedMatchCount.Should().Be(2);
+        var ready = await harness.Db.BuildResourceSnapshots.SingleAsync(x => x.IsActive);
+        ready.EligibilityVersion.Should().BePositive();
+        ready.ProcessedMatchCount.Should().Be(3);
+        var published = harness.Db.BuildResourceStats.AsNoTracking().Where(row => row.SnapshotId == ready.Id);
+        (await published.ToListAsync()).Should().HaveCount(2).And.OnlyContain(row => row.Games == 2 && row.Wins == 1);
+        var next = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        next.ProcessedMatchCount.Should().Be(1);
+        (await published.ToListAsync()).Should().OnlyContain(row => row.Games == 3 && row.Wins == 2);
+    }
+
+    [Fact]
+    public async Task Absent_source_cannot_silently_replace_the_previous_generation()
+    {
+        await using var harness = await Harness.CreateAsync();
+        harness.AddMatch("LOST", true);
+        await harness.Db.SaveChangesAsync();
+        var first = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        await harness.Db.BuildResourceSnapshots.ExecuteUpdateAsync(x => x.SetProperty(s => s.EligibilityVersion, 0));
+        await harness.Db.Matches.ExecuteUpdateAsync(x => x.SetProperty(m => m.Status, FetchStatus.OutsideRetentionWindow));
+
+        var attempt = await harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+        attempt.Deferred.Should().BeTrue();
+        (await harness.Db.BuildResourceSnapshots.SingleAsync(x => x.IsActive)).Id.Should().Be(first.SnapshotId);
+        (await harness.Db.BuildResourceStats.ToListAsync()).Should().HaveCount(2).And.OnlyContain(row => row.Games == 1);
+    }
+
     private sealed class SourceSliceGate : IStorageMaintenanceSliceGate
     {
         public int RemainingSourceSlices { get; set; } = int.MaxValue;
@@ -301,7 +378,7 @@ public sealed class BuildResourceSnapshotRefresherTests
             return new Harness(connection, db, refresher);
         }
 
-        public void AddMatch(string matchId, bool win, int championId = 266)
+        public MatchParticipant AddMatch(string matchId, bool win, int championId = 266)
         {
             participantNumber++;
             var match = new MatchEntity
@@ -311,6 +388,8 @@ public sealed class BuildResourceSnapshotRefresherTests
                 MatchDate = DateTimeOffset.UtcNow.AddMinutes(participantNumber).ToUnixTimeMilliseconds(),
                 Patch = PatchVersion,
                 QueueId = 420,
+                Duration = 1740,
+                EndOfGameResult = "GameComplete",
                 QueueFamily = "RANKED_SOLO_DUO",
                 QueueType = "420",
                 PlatformRegion = "NA1",
@@ -363,6 +442,7 @@ public sealed class BuildResourceSnapshotRefresherTests
             Db.Matches.Add(match);
             Db.Summoners.Add(summoner);
             Db.MatchParticipants.Add(participant);
+            return participant;
         }
 
         public async ValueTask DisposeAsync()

@@ -604,6 +604,7 @@ public sealed class AnalyticsEquivalenceRealPostgresTests(PostgresIntegrationFix
             MatchId = matchId,
             MatchDate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             Duration = 1800,
+            EndOfGameResult = "GameComplete",
             Patch = patch,
             QueueId = 420,
             QueueFamily = "RANKED_SOLO_DUO",

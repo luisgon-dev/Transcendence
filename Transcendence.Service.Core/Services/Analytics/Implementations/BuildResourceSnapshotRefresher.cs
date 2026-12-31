@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using Transcendence.Data;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
+using Transcendence.Service.Core.Queries;
 using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.RiotApi;
@@ -28,6 +29,7 @@ public sealed class BuildResourceSnapshotRefresher(
     IBuildResourceAnalyticsService? readCache = null,
     IStorageMaintenanceSliceGate? storageGate = null) : IBuildResourceSnapshotRefresher
 {
+    internal const int EligibilityVersion = 1;
     private const int ParticipantChunkSize = 1_000;
     private const string ItemType = "item";
     private const string RuneType = "rune";
@@ -63,11 +65,12 @@ public sealed class BuildResourceSnapshotRefresher(
             snapshot = await Slice("build-atlas-manifest", async token =>
             {
                 await context.BuildResourceSnapshots.Where(row => row.Patch == normalizedPatch &&
-                        row.Status == BuildResourceSnapshotStatus.Building && !row.DurableBatchCounts)
+                        row.Status == BuildResourceSnapshotStatus.Building &&
+                        (!row.DurableBatchCounts || row.EligibilityVersion < EligibilityVersion))
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(row => row.Status, BuildResourceSnapshotStatus.Failed)
                         .SetProperty(row => row.CompletedAtUtc, DateTime.UtcNow)
-                        .SetProperty(row => row.FailureReason, "Legacy incomplete rebuild lacks transactional counts."), token);
+                        .SetProperty(row => row.FailureReason, "Incomplete rebuild predates current eligibility or transactional counts."), token);
 
                 var pending = await context.BuildResourceSnapshots.AsNoTracking()
                     .Where(row => row.Patch == normalizedPatch && row.Status == BuildResourceSnapshotStatus.Building && row.DurableBatchCounts)
@@ -76,7 +79,8 @@ public sealed class BuildResourceSnapshotRefresher(
                 var active = await context.BuildResourceSnapshots.AsNoTracking()
                     .Where(row => row.Patch == normalizedPatch && row.IsActive && row.Status == BuildResourceSnapshotStatus.Ready)
                     .OrderByDescending(row => row.CompletedAtUtc).FirstOrDefaultAsync(token);
-                if (active is not null && !forceFullRebuild) return active;
+                if (active is not null && !forceFullRebuild && active.EligibilityVersion >= EligibilityVersion)
+                    return active;
                 var building = new BuildResourceSnapshot
                 {
                     Id = Guid.NewGuid(),
@@ -84,6 +88,8 @@ public sealed class BuildResourceSnapshotRefresher(
                     Status = BuildResourceSnapshotStatus.Building,
                     IsFullRebuild = true,
                     DurableBatchCounts = true,
+                    EligibilityVersion = EligibilityVersion,
+                    ReplaySourceId = forceFullRebuild ? null : active?.Id,
                     StartedAtUtc = DateTime.UtcNow
                 };
                 context.BuildResourceSnapshots.Add(building);
@@ -92,8 +98,14 @@ public sealed class BuildResourceSnapshotRefresher(
                 return building;
             });
             fullRebuild = snapshot.Status == BuildResourceSnapshotStatus.Building;
+            Guid? replayAfter = null;
             var allowed = await Slice("build-atlas-counts", async token =>
             {
+                if (fullRebuild && snapshot.ReplaySourceId.HasValue)
+                    replayAfter = await context.BuildResourceProcessedMatches.AsNoTracking()
+                        .Where(row => row.SnapshotId == snapshot.Id)
+                        .OrderByDescending(row => row.MatchId).Select(row => (Guid?)row.MatchId)
+                        .FirstOrDefaultAsync(token);
                 resources = (await context.BuildResourceStats.AsNoTracking().Where(row => row.SnapshotId == snapshot.Id)
                         .ToListAsync(token))
                     .ToDictionary(row => new ResourceKey(row.PlatformRegion, row.ResourceType, row.ResourceId, row.ChampionId, row.Role));
@@ -109,7 +121,9 @@ public sealed class BuildResourceSnapshotRefresher(
             {
                 var written = await Slice("build-atlas-source", async token =>
                 {
-                    var matchIds = await LoadNextMatchBatchAsync(normalizedPatch, snapshot.Id, fullRebuild, batchSize, token);
+                    var matchIds = fullRebuild && snapshot.ReplaySourceId is { } source
+                        ? await LoadReplayBatchAsync(source, normalizedPatch, replayAfter, batchSize, token)
+                        : await LoadNextMatchBatchAsync(normalizedPatch, snapshot.Id, fullRebuild, batchSize, token);
                     if (matchIds.Count == 0) return 0;
                     var touched = await CountBatchAsync(matchIds, normalizedPatch, allowed, snapshot.Id, resources, populations, token);
                     await using var transaction = await context.Database.BeginTransactionAsync(token);
@@ -138,6 +152,7 @@ public sealed class BuildResourceSnapshotRefresher(
                             .SetProperty(row => row.CompletedAtUtc, row => fullRebuild ? row.CompletedAtUtc : DateTime.UtcNow), token);
                     await transaction.CommitAsync(token);
                     context.ChangeTracker.Clear();
+                    replayAfter = matchIds[^1];
                     storedResources.UnionWith(touched.Resources);
                     storedPopulations.UnionWith(touched.Populations);
                     logger.LogInformation(
@@ -148,7 +163,7 @@ public sealed class BuildResourceSnapshotRefresher(
                 if (written == 0)
                 {
                     if (fullRebuild)
-                        await Slice("build-atlas-promote", async token => { await PromoteAsync(snapshot.Id, normalizedPatch, token); return true; });
+                        await Slice("build-atlas-promote", async token => { await PromoteAsync(snapshot, normalizedPatch, token); return true; });
                     else
                         await Slice("build-atlas-manifest", token => context.BuildResourceSnapshots.Where(row => row.Id == snapshot.Id)
                             .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.LastScanCompletedAtUtc, DateTime.UtcNow), token));
@@ -202,11 +217,12 @@ public sealed class BuildResourceSnapshotRefresher(
         CancellationToken ct)
     {
         var touched = new TouchedKeys();
+        // Every scanned game gets a receipt. Only eligible participants enter either denominator.
         var participants = await context.MatchParticipants.IgnoreQueryFilters().AsNoTracking()
+            .FromCompletedRankedSoloGames()
             .Where(participant =>
-                matchIds.Contains(participant.MatchId) &&
-                participant.TeamPosition != null &&
-                participant.TeamPosition != "")
+                matchIds.Contains(participant.MatchId) && participant.Match.Duration >= 300 &&
+                participant.ChampionId > 0 && ChampionRoleResolver.LaneRoles.Contains(participant.TeamPosition!))
             .Select(participant => new ParticipantRow
             {
                 Id = participant.Id,
@@ -279,6 +295,34 @@ public sealed class BuildResourceSnapshotRefresher(
                 .Select(rune => rune.RuneId)
                 .ToArrayAsync(ct));
 
+    // Recount only the original ledger. Its immutable primary key doubles as the checkpoint:
+    // the new receipts commit with the counts, so the greatest ID is the last completed page.
+    private async Task<List<Guid>> LoadReplayBatchAsync(
+        Guid source, string patch, Guid? after, int batchSize, CancellationToken ct)
+    {
+        var rows = context.BuildResourceProcessedMatches.AsNoTracking().Where(row => row.SnapshotId == source);
+        if (after is { } cursor)
+            rows = context.Database.IsNpgsql()
+                ? rows.Where(row => EF.Functions.GreaterThan(
+                    ValueTuple.Create(row.SnapshotId, row.MatchId), ValueTuple.Create(source, cursor)))
+                : rows.Where(row => row.MatchId.CompareTo(cursor) > 0);
+        var ids = await rows.OrderBy(row => row.MatchId).Select(row => row.MatchId).Take(batchSize).ToListAsync(ct);
+        if (ids.Count == 0) return ids;
+
+        var retained = await RankedSource(patch).CountAsync(m => ids.Contains(m.Id) && m.Participants.Any(), ct);
+        if (retained != ids.Count)
+            throw new StorageMaintenanceDeferredException("build-atlas-replay-incomplete-source");
+        return ids;
+    }
+
+    private IQueryable<Match> RankedSource(string patch) =>
+        context.Matches.IgnoreQueryFilters().AsNoTracking()
+            .Where(match =>
+                match.Patch == patch &&
+                match.Status == FetchStatus.Success &&
+                (match.QueueId == QueueCatalog.RankedSoloDuoQueueId ||
+                 (match.QueueId == 0 && match.QueueType == "420")));
+
     private async Task<List<Guid>> LoadNextMatchBatchAsync(
         string patch,
         Guid snapshotId,
@@ -286,14 +330,7 @@ public sealed class BuildResourceSnapshotRefresher(
         int batchSize,
         CancellationToken ct)
     {
-        var eligible = context.Matches.IgnoreQueryFilters().AsNoTracking()
-            .Where(match =>
-                match.Patch == patch &&
-                match.Status == FetchStatus.Success &&
-                (match.QueueId == QueueCatalog.RankedSoloDuoQueueId ||
-                 (match.QueueId == 0 && match.QueueType == "420")));
-
-        eligible = eligible.Where(match =>
+        var eligible = RankedSource(patch).Where(match =>
             !context.BuildResourceProcessedMatches.Any(processed =>
                 processed.SnapshotId == snapshotId && processed.MatchId == match.Id));
 
@@ -435,9 +472,20 @@ public sealed class BuildResourceSnapshotRefresher(
         }
     }
 
-    private async Task PromoteAsync(Guid snapshotId, string patch, CancellationToken ct)
+    private async Task PromoteAsync(BuildResourceSnapshot target, string patch, CancellationToken ct)
     {
+        var snapshotId = target.Id;
         await using var transaction = await context.Database.BeginTransactionAsync(ct);
+        if (target.ReplaySourceId is { } source)
+        {
+            var total = await context.BuildResourceSnapshots.Where(row => row.Id == snapshotId)
+                .Select(row => row.ProcessedMatchCount).SingleAsync(ct);
+            if (!await context.BuildResourceSnapshots.AnyAsync(row => row.Id == source && row.Patch == patch &&
+                    row.IsActive && row.Status == BuildResourceSnapshotStatus.Ready && row.ProcessedMatchCount == total, ct))
+                throw new StorageMaintenanceDeferredException("build-atlas-replay-incomplete-ledger");
+        }
+        // A replay catches up on games fetched during repair at the next scheduled tick.
+        DateTime? lastScan = target.ReplaySourceId.HasValue ? null : DateTime.UtcNow;
         await context.BuildResourceSnapshots
             .Where(snapshot => snapshot.Patch == patch && snapshot.IsActive)
             .ExecuteUpdateAsync(setters => setters
@@ -449,7 +497,7 @@ public sealed class BuildResourceSnapshotRefresher(
                 .SetProperty(snapshot => snapshot.IsActive, true)
                 .SetProperty(snapshot => snapshot.Status, BuildResourceSnapshotStatus.Ready)
                 .SetProperty(snapshot => snapshot.CompletedAtUtc, DateTime.UtcNow)
-                .SetProperty(snapshot => snapshot.LastScanCompletedAtUtc, DateTime.UtcNow)
+                .SetProperty(snapshot => snapshot.LastScanCompletedAtUtc, lastScan)
                 .SetProperty(snapshot => snapshot.FailureReason, (string?)null), ct);
         await transaction.CommitAsync(ct);
     }

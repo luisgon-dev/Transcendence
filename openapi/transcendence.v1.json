@@ -16988,6 +16988,14 @@
           },
           "grade": {
             "type": "string"
+          },
+          "previous": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TierListPreviousEntry"
+              }
+            ],
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -17074,6 +17082,47 @@
               "$ref": "#/components/schemas/TierListRankSample"
             },
             "nullable": true
+          },
+          "previousPatch": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "TierListPreviousEntry": {
+        "required": [
+          "banRate",
+          "games",
+          "grade",
+          "pickRate",
+          "rank",
+          "winRate"
+        ],
+        "type": "object",
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "grade": {
+            "type": "string"
+          },
+          "games": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "winRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "pickRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "banRate": {
+            "type": "number",
+            "format": "double"
           }
         },
         "additionalProperties": false

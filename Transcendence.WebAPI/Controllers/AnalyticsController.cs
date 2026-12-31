@@ -46,7 +46,7 @@ public class AnalyticsController(
         if (!AnalyticsQueueCatalog.IsSupported(queue))
             return BadRequest("Invalid queue. Expected solo, aram, arena, or flex.");
 
-        var publication = await publicationService.ResolveAsync(queue, patch, ct, rankTier);
+        var publication = await publicationService.ResolveBoardAsync(queue, patch, ct, rankTier);
         var tierList = await analyticsService.GetPublishedTierListAsync(role, rankTier, region, queue, publication, ct);
         return Ok(TierListBoardResponse.From(tierList, includeLowSample, includeOffMeta));
     }

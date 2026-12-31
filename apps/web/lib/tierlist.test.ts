@@ -53,12 +53,13 @@ describe("decodeTierMovement", () => {
     expect(decodeTierMovement("up")).toBe("UP");
   });
 
-  it("falls back to SAME for unknown values", () => {
+  it("preserves an unknown movement for unknown values", () => {
     expect(decodeTierMovement(99 as unknown as components["schemas"]["TierMovement"])).toBe(
-      "SAME"
+      "UNKNOWN"
     );
-    expect(decodeTierMovement("SIDEWAYS")).toBe("SAME");
-    expect(decodeTierMovement(undefined)).toBe("SAME");
+    expect(decodeTierMovement("SIDEWAYS")).toBe("UNKNOWN");
+    expect(decodeTierMovement(null)).toBe("UNKNOWN");
+    expect(decodeTierMovement(undefined)).toBe("UNKNOWN");
   });
 });
 

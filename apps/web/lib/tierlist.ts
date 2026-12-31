@@ -3,7 +3,7 @@ import type { components } from "@transcendence/api-client";
 import { matchesChampion } from "@/lib/championSearch";
 
 export type UITierGrade = "S" | "A" | "B" | "C" | "D";
-export type UITierMovement = "NEW" | "UP" | "DOWN" | "SAME";
+export type UITierMovement = "NEW" | "UP" | "DOWN" | "SAME" | "UNKNOWN";
 export type UITierScopeConfidence = "RESOLVED" | "FLAT" | "INSUFFICIENT";
 
 export type UITierListEntry = {
@@ -18,6 +18,7 @@ export type UITierListEntry = {
   games: number;
   movement: UITierMovement;
   previousTier: UITierGrade | null;
+  previous?: components["schemas"]["TierListPreviousEntry"] | null;
   strengthScore: number;
   contestedScore: number;
   isLowSample: boolean;
@@ -110,7 +111,7 @@ export function decodeTierMovement(
     case "SAME":
       return "SAME";
     default:
-      return "SAME";
+      return "UNKNOWN";
   }
 }
 
@@ -192,8 +193,9 @@ export function movementLabel(movement: UITierMovement): string {
     case "NEW":
       return "New";
     case "SAME":
+      return "Same grade";
     default:
-      return "Same";
+      return "No comparable prior grade";
   }
 }
 
@@ -222,6 +224,7 @@ export function movementIcon(movement: UITierMovement): string {
     case "NEW":
       return "\u2605";
     case "SAME":
+      return "=";
     default:
       return "\u2013";
   }

@@ -367,7 +367,8 @@ Players tied on games at the cutoff participate in all ranking tie-breakers befo
   - `patchPhase` (`bootstrap`, `provisional`, `maturing`, `steady`)
   - `isProvisional`
 - `low_sample` and `no_data` are expected during early patch windows while ingestion ramps up.
-- Tier-list entries carry `movement` / `previousTier` for persisted global grades (`all`, `EMERALD_PLUS`, `MASTER_PLUS`). Specific regions and exact ranks derive grades from the materialized counts and omit movement. Movement compares adjacent patches with grades for the same scope.
+- Tier lists compare the selected board to the last earlier published patch for that queue using the same rank, region, role and visibility filters. `previousPatch` identifies that patch when it has entries in scope. Each comparable pick has `previous` with its rank, grade, games and win, pick and ban rates. Both ranks are one-based positions on their respective filtered boards. Rates are ratios.
+- `movement` describes the grade change from `previousTier`, independently of rank. `NEW` requires an eligible prior board with no record of this pick. Missing or hidden comparisons, lane changes and low samples have null movement. Reserve `SAME` for equal comparable grades.
 
 `queue` query semantics across tier list, patch options, champion profile, win rates, builds, and matchups:
 - `solo` (or omitted): Ranked Solo/Duo (`RANKED_SOLO_DUO`)

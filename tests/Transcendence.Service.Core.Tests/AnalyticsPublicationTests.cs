@@ -27,6 +27,50 @@ public class AnalyticsPublicationTests
     private const string Aram = QueueCatalog.QueueFamilyAram;
 
     [Fact]
+    public async Task BoardComparison_UsesSamePublishedScopeAndAnIndependentPriorStamp()
+    {
+        await using var harness = await Harness.CreateAsync();
+        AddPatch(harness.Db, Current, 0, true);
+        AddPatch(harness.Db, Previous, -14, false);
+        AddPatch(harness.Db, "16.13.1", -7, false);
+        AddPublication(harness.Db, Current, Solo, 911);
+        AddPublication(harness.Db, "16.13.1", Aram, 600, "ALL");
+        AddPublication(harness.Db, Previous, Solo, 1234);
+        harness.Db.ChampionRoleTierStats.AddRange(
+            Atom(Previous, Solo, 58, rank: "MASTER"), Atom(Previous, Solo, 700, role: "BOTTOM"),
+            Atom(Previous, Solo, 50, region: "NA1"));
+        await harness.Db.SaveChangesAsync();
+
+        var release = await harness.Publication.ResolveBoardAsync(Solo, Current, default, "DIAMOND");
+        Task<TierListResponse> Read(string role) =>
+            harness.Analytics.GetPublishedTierListAsync(role, "DIAMOND", "KR", Solo, release, default);
+        var current = await Read("TOP");
+        current.Entries.Single().Games.Should().Be(911);
+        current.Comparison!.Patch.Should().Be(Previous);
+        current.Comparison.Entries.Single().Games.Should().Be(1234);
+        var reads = harness.Guard.ReadCount;
+        (await Read("TOP")).Comparison!.Entries.Single().Games.Should().Be(1234);
+        harness.Guard.ReadCount.Should().Be(reads);
+
+        await harness.Db.ChampionScopeGradeStats.Where(g => g.Patch == Previous)
+            .ExecuteUpdateAsync(s => s.SetProperty(g => g.ComputedAtUtc, DateTime.UtcNow.AddHours(2)));
+        await harness.Db.ChampionRoleTierStats.Where(r => r.Patch == Previous && r.Role == "TOP")
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.Games, 2244));
+        release = await harness.Publication.ResolveBoardAsync(Solo, Current, default, "DIAMOND");
+        (await Read("TOP")).Comparison!.Entries.Single().Games.Should().Be(2244);
+        var first = await harness.Publication.ResolveBoardAsync(Solo, Previous, default, "DIAMOND");
+        (await harness.Analytics.GetPublishedTierListAsync("TOP", "DIAMOND", "KR", Solo, first, default))
+            .Comparison.Should().BeNull();
+
+        await harness.Db.ChampionScopeGradeStats.Where(g => g.Patch == Previous)
+            .ExecuteUpdateAsync(s => s.SetProperty(g => g.ComputedAtUtc, DateTime.UtcNow.AddHours(3)));
+        await harness.Db.ChampionRoleTierStats.Where(r => r.Patch == Previous && r.PlatformRegion == "KR" && r.Role == "TOP")
+            .ExecuteDeleteAsync();
+        release = await harness.Publication.ResolveBoardAsync(Solo, Current, default, "DIAMOND");
+        (await Read("TOP")).Comparison.Should().BeNull("a global or different lane sample cannot stand in for KR top");
+    }
+
+    [Fact]
     public async Task BoardCoverage_UsesThePublishedPrimaryLanesAndScopedRanksBeforeVisibilityFiltering()
     {
         await using var harness = await Harness.CreateAsync();

@@ -72,6 +72,7 @@ export default async function SummonerProfilePage({
 }: {
   params: Promise<{ region: string; riotId: string }>;
   searchParams?: Promise<{
+    view?: string;
     page?: string;
     queue?: string;
     role?: string;
@@ -150,6 +151,7 @@ export default async function SummonerProfilePage({
         riotId={riotId}
         paramsKeys={Object.keys(paramsAny)}
         riotIdRaw={riotIdRaw}
+        initialPool={resolvedSearchParams?.view === "champions"}
         initialPage={initialPage}
         initialQueue={resolvedSearchParams?.queue ?? "ALL"}
         initialRole={resolvedSearchParams?.role ?? "ALL"}
@@ -167,6 +169,7 @@ async function SummonerProfileData({
   riotId,
   paramsKeys,
   riotIdRaw,
+  initialPool,
   initialPage,
   initialQueue,
   initialRole,
@@ -179,6 +182,7 @@ async function SummonerProfileData({
   riotId: { gameName: string; tagLine: string };
   paramsKeys: string[];
   riotIdRaw: unknown;
+  initialPool: boolean;
   initialPage: number;
   initialQueue: string;
   initialRole: string;
@@ -279,6 +283,7 @@ async function SummonerProfileData({
       splitProfileReads={splitProfileReads}
       initialLookup={initialLookup}
       initialError={initialError}
+      initialPool={initialPool}
       initialPage={initialPage}
       initialQueue={initialQueue}
       initialRole={initialRole}

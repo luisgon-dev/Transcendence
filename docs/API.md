@@ -80,6 +80,7 @@ This is a navigational summary; the OpenAPI spec is the source of truth.
 - `GET /api/lol/summoners/{summonerId}/stats/played-with` returns up to six frequent partners from the most recent 100 retained matches.
 - `GET /api/lol/summoners/{summonerId}/stats/overview`
 - `GET /api/lol/summoners/{summonerId}/stats/champions`
+- `GET /api/lol/summoners/{summonerId}/stats/champion-pool`
 - `GET /api/lol/summoners/{summonerId}/stats/roles`
 - `GET /api/lol/summoners/{summonerId}/stats/rank-history`
 - `GET /api/lol/summoners/{summonerId}/matches/recent`
@@ -91,7 +92,8 @@ Default stats scope:
   `refreshing`, or `missing`. `profile` is populated only for `ready`; `refreshing` includes the poll
   URL and retry hint. This keeps the read response single-typed. The separate signed-in refresh POST
   retains `202 Accepted` because it queues work.
-- `stats/overview`, `stats/champions` and `stats/roles` use retained Solo/Duo matches across seasons. Eligible raw games have successful detail, a `GameComplete` result and no early-surrender flag. Queue 420 includes legacy records with queue ID 0 and queue type `420`.
+- `stats/overview`, `stats/champions` and `stats/roles` use all saved Solo/Duo matches across seasons. Archived summaries own the eligibility decision for their player and match ID. Eligible raw games with no summary have successful detail, a `GameComplete` result and no early-surrender flag. Queue 420 includes legacy records with queue ID 0 and queue type `420`.
+- `stats/champion-pool` returns `seasonKey`, `seasonDisplayName` and a list of `records` for the same games. Each record belongs to one champion, normalized lane and period (`currentSeason` true for the active season and false for all other saved games combined). Unknown lanes stay in the totals. Statistics are sums, duration is in seconds and `lastMatchDate` is Unix time in milliseconds. Combine totals before computing percentages, KDA and CS per minute. Empty history returns an empty list.
 - `GET /api/lol/summoners/{region}/{name}/{tag}` reports active-season Solo/Duo games. Each compact fact controls eligibility for its match. Eligible recent imports supplement compact history while their detail remains available. A player with no history backfill receives only the eligible retained sample.
 - Summoner win rates use percentages (0–100). Aggregate KDA divides total kills plus assists by total deaths, with a denominator of at least one. CS per minute divides total lane and neutral minions by total minutes played.
 - `matches/recent` defaults to full stored history and can be filtered by queue metadata.

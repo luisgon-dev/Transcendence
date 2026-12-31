@@ -69,6 +69,18 @@ public record ChampionStat(
     double AvgDamageToChamps
 );
 
+public record SummonerChampionPool(
+    string SeasonKey,
+    string SeasonDisplayName,
+    IReadOnlyList<ChampionPoolRecord> Records
+);
+
+public record ChampionPoolRecord(
+    int ChampionId, string Role, bool CurrentSeason, int Games, int Wins,
+    long Kills, long Deaths, long Assists, long Cs, long VisionScore,
+    long DamageToChampions, long DurationSeconds, long LastMatchDate
+);
+
 public record SummonerSeasonProfileStats(
     string SeasonKey,
     string SeasonDisplayName,

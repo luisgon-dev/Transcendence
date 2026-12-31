@@ -21,9 +21,9 @@ public class SummonerStatsService(
     : ISummonerStatsService
 {
     // Cache key prefixes
-    private const string OverviewCacheKeyPrefix = "stats:overview:v2:";
-    private const string ChampionsCacheKeyPrefix = "stats:champions:v2:";
-    private const string RolesCacheKeyPrefix = "stats:roles:v2:";
+    private const string OverviewCacheKeyPrefix = "stats:overview:v3:";
+    private const string ChampionsCacheKeyPrefix = "stats:champions:v3:";
+    private const string RolesCacheKeyPrefix = "stats:roles:v3:";
     private const string RankHistoryCacheKeyPrefix = "stats:rank-history:";
     private const string ActiveSeasonCacheKeyPrefix = "stats:active-season:";
     private const string ActiveSeasonProfileCacheKeyPrefix = "stats:active-season-profile:v2:";
@@ -66,7 +66,7 @@ public class SummonerStatsService(
     private async Task<SummonerOverviewStats> ComputeOverviewAsync(Guid summonerId, int recentGamesCount,
         CancellationToken ct)
     {
-        var games = ProjectGames(RetainedGames(summonerId));
+        var games = RankedGames(summonerId);
         return await BuildOverviewAsync(summonerId, games, await LoadTotalsAsync(games, ct), recentGamesCount, ct);
     }
 
@@ -87,7 +87,45 @@ public class SummonerStatsService(
 
     private async Task<IReadOnlyList<ChampionStat>> ComputeChampionStatsAsync(Guid summonerId, int top,
         CancellationToken ct) =>
-        TopChampions(await LoadTotalsAsync(ProjectGames(RetainedGames(summonerId)), ct), top);
+        TopChampions(await LoadTotalsAsync(RankedGames(summonerId), ct), top);
+
+    public async Task<SummonerChampionPool> GetChampionPoolAsync(Guid summonerId, CancellationToken ct)
+    {
+        var season = await ResolveActiveSeasonAsync(DateTime.UtcNow, ct);
+        var key = $"stats:champion-pool:v1:{summonerId}:{season.SeasonKey}:{season.StartMs}:{season.EndExclusiveMs}";
+        return await ExecuteStatsRequestAsync(
+            "Failed to compute champion pool.",
+            async token => await cache.GetOrCreateAsync(key,
+                cancel => new ValueTask<SummonerChampionPool>(ComputeChampionPoolAsync(summonerId, season, cancel)),
+                StatsCacheOptions, tags: [BuildSummonerStatsTag(summonerId)], cancellationToken: token),
+            ct);
+    }
+
+    private async Task<SummonerChampionPool> ComputeChampionPoolAsync(
+        Guid summonerId, RankedSeasonWindow season, CancellationToken ct)
+    {
+        // Keep additive totals so the client can combine lanes and periods without
+        // averaging per-lane percentages, per-game KDA or CS/min.
+        var rows = await RankedGames(summonerId, season)
+            .GroupBy(g => new { g.ChampionId, g.TeamPosition, g.CurrentSeason })
+            .Select(g => new
+            {
+                g.Key.ChampionId, g.Key.TeamPosition, g.Key.CurrentSeason,
+                Games = g.Count(), Wins = g.Sum(x => x.Win ? 1 : 0),
+                Kills = g.Sum(x => (long)x.Kills), Deaths = g.Sum(x => (long)x.Deaths),
+                Assists = g.Sum(x => (long)x.Assists), Cs = g.Sum(x => (long)x.Cs),
+                Vision = g.Sum(x => (long)x.Vision), Damage = g.Sum(x => (long)x.Damage),
+                Seconds = g.Sum(x => (long)x.Duration), Last = g.Max(x => x.MatchDate)
+            }).ToListAsync(ct);
+        var records = rows.GroupBy(r => new { r.ChampionId, Role = RankedSoloHistory.NormalizeRole(r.TeamPosition), r.CurrentSeason })
+            .Select(g => new ChampionPoolRecord(g.Key.ChampionId, g.Key.Role, g.Key.CurrentSeason,
+                g.Sum(r => r.Games), g.Sum(r => r.Wins), g.Sum(r => r.Kills), g.Sum(r => r.Deaths),
+                g.Sum(r => r.Assists), g.Sum(r => r.Cs), g.Sum(r => r.Vision), g.Sum(r => r.Damage),
+                g.Sum(r => r.Seconds), g.Max(r => r.Last)))
+            .OrderByDescending(r => r.CurrentSeason).ThenBy(r => r.ChampionId).ThenBy(r => r.Role, StringComparer.Ordinal)
+            .ToList();
+        return new SummonerChampionPool(season.SeasonKey, season.DisplayName, records);
+    }
 
     public async Task<SummonerSeasonProfileStats> GetActiveSeasonProfileStatsAsync(
         Guid summonerId,
@@ -134,19 +172,7 @@ public class SummonerStatsService(
         CancellationToken ct)
     {
         const string queueScope = QueueCatalog.QueueFamilyRankedSoloDuo;
-        var (facts, imports) = RankedSoloHistory.For(db, summonerId);
-        var recentImports = imports
-            .Where(p => p.Match.MatchDate >= season.StartMs && p.Match.MatchDate < season.EndExclusiveMs);
-        var games = facts
-            .Where(f => f.SeasonKey == season.SeasonKey)
-            .Select(f => new RankedGame
-            {
-                MatchId = f.MatchId, MatchDate = f.MatchDate, ChampionId = f.ChampionId, Win = f.Win,
-                Kills = f.Kills, Deaths = f.Deaths, Assists = f.Assists, Vision = f.VisionScore,
-                Damage = f.TotalDamageDealtToChampions, Cs = f.TotalMinionsKilled + f.NeutralMinionsKilled,
-                Duration = f.DurationSeconds
-            })
-            .Concat(ProjectGames(recentImports));
+        var games = RankedGames(summonerId, season).Where(g => g.CurrentSeason);
 
         var totals = await LoadTotalsAsync(games, ct);
         var overview = await BuildOverviewAsync(summonerId, games, totals, recentGamesCount, ct);
@@ -158,14 +184,11 @@ public class SummonerStatsService(
         };
     }
 
-    private IQueryable<MatchParticipant> RetainedGames(Guid summonerId) =>
-        db.MatchParticipants.AsNoTracking()
-            .Where(p => p.SummonerId == summonerId)
-            .FromCompletedRankedSoloGames();
-
     private sealed class RankedGame
     {
         public required string MatchId { get; init; }
+        public string? TeamPosition { get; init; }
+        public bool CurrentSeason { get; init; }
         public long MatchDate { get; init; }
         public int ChampionId { get; init; }
         public bool Win { get; init; }
@@ -178,14 +201,28 @@ public class SummonerStatsService(
         public int Duration { get; init; }
     }
 
-    private static IQueryable<RankedGame> ProjectGames(IQueryable<MatchParticipant> participants) =>
-        participants.Select(p => new RankedGame
+    private IQueryable<RankedGame> RankedGames(Guid summonerId, RankedSeasonWindow? season = null)
+    {
+        var (facts, imports) = RankedSoloHistory.For(db, summonerId);
+        var seasonKey = season?.SeasonKey;
+        var start = season?.StartMs ?? 0;
+        var end = season?.EndExclusiveMs ?? 0;
+        return facts.Select(f => new RankedGame
+        {
+            MatchId = f.MatchId, MatchDate = f.MatchDate, ChampionId = f.ChampionId, Win = f.Win,
+            TeamPosition = f.TeamPosition, CurrentSeason = f.SeasonKey == seasonKey,
+            Kills = f.Kills, Deaths = f.Deaths, Assists = f.Assists, Vision = f.VisionScore,
+            Damage = f.TotalDamageDealtToChampions, Cs = f.TotalMinionsKilled + f.NeutralMinionsKilled,
+            Duration = f.DurationSeconds
+        }).Concat(imports.Select(p => new RankedGame
         {
             MatchId = p.Match.MatchId, MatchDate = p.Match.MatchDate, ChampionId = p.ChampionId, Win = p.Win,
+            TeamPosition = p.TeamPosition, CurrentSeason = p.Match.MatchDate >= start && p.Match.MatchDate < end,
             Kills = p.Kills, Deaths = p.Deaths, Assists = p.Assists, Vision = p.VisionScore,
             Damage = p.TotalDamageDealtToChampions, Cs = p.TotalMinionsKilled + p.NeutralMinionsKilled,
             Duration = p.Match.Duration
-        });
+        }));
+    }
 
     private sealed record ChampionTotals(int ChampionId, int Games, int Wins, long Kills, long Deaths,
         long Assists, long Vision, long Damage, long Cs, long Duration);
@@ -300,7 +337,7 @@ public class SummonerStatsService(
     {
         // Aggregate raw TeamPosition server-side (GROUP BY TeamPosition); normalization/merge
         // ("top" → "TOP", null → "UNKNOWN") happens in C# on the small grouped result set.
-        var rawRows = await RetainedGames(summonerId)
+        var rawRows = await RankedGames(summonerId)
             .GroupBy(mp => mp.TeamPosition)
             .Select(g => new
             {
@@ -311,7 +348,7 @@ public class SummonerStatsService(
             .ToListAsync(ct);
 
         var list = rawRows
-            .GroupBy(row => NormalizeTeamPosition(row.TeamPosition))
+            .GroupBy(row => RankedSoloHistory.NormalizeRole(row.TeamPosition))
             .Select(g =>
             {
                 var games = g.Sum(x => x.Games);
@@ -466,14 +503,6 @@ public class SummonerStatsService(
         (kills + assists) / Math.Max(1.0, deaths);
 
     private static string BuildSummonerStatsTag(Guid summonerId) => $"{SummonerStatsCacheTagPrefix}{summonerId}";
-
-    private static string NormalizeTeamPosition(string? teamPosition)
-    {
-        if (string.IsNullOrWhiteSpace(teamPosition))
-            return "UNKNOWN";
-
-        return teamPosition.Trim().ToUpperInvariant();
-    }
 
     private static async Task<T> ExecuteStatsRequestAsync<T>(
         string failureMessage,

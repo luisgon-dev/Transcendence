@@ -4734,6 +4734,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/lol/summoners/{summonerId}/stats/champion-pool": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    summonerId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SummonerChampionPool"];
+                        "application/json": components["schemas"]["SummonerChampionPool"];
+                        "text/json": components["schemas"]["SummonerChampionPool"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/lol/summoners/{summonerId}/stats/roles": {
         parameters: {
             query?: never;
@@ -6195,6 +6243,32 @@ export interface components {
             timelineDataFreshnessUtc?: string | null;
             sample?: components["schemas"]["AnalyticsSampleMetadata"] | null;
             queueFamily: string;
+        };
+        ChampionPoolRecord: {
+            /** Format: int32 */
+            championId: number;
+            role: string;
+            currentSeason: boolean;
+            /** Format: int32 */
+            games: number;
+            /** Format: int32 */
+            wins: number;
+            /** Format: int64 */
+            kills: number;
+            /** Format: int64 */
+            deaths: number;
+            /** Format: int64 */
+            assists: number;
+            /** Format: int64 */
+            cs: number;
+            /** Format: int64 */
+            visionScore: number;
+            /** Format: int64 */
+            damageToChampions: number;
+            /** Format: int64 */
+            durationSeconds: number;
+            /** Format: int64 */
+            lastMatchDate: number;
         };
         ChampionProBuildsResponse: {
             /** Format: int32 */
@@ -8038,6 +8112,11 @@ export interface components {
         StaticVersionsResponse: {
             latest: string;
             versions: string[];
+        };
+        SummonerChampionPool: {
+            seasonKey: string;
+            seasonDisplayName: string;
+            records: components["schemas"]["ChampionPoolRecord"][];
         };
         SummonerLookupResponse: {
             /** @description Lookup state: ready, refreshing, or missing. */

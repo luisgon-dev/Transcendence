@@ -93,7 +93,7 @@ public class MultiSearchService(
                 100d * g.Count(x => x.Win) / g.Count(), Kda(g)))
             .OrderByDescending(c => c.Games).ThenByDescending(c => c.Wins).ThenBy(c => c.ChampionId)
             .Take(3).ToList();
-        var roles = games.GroupBy(g => NormalizeRole(g.Role))
+        var roles = games.GroupBy(g => RankedSoloHistory.NormalizeRole(g.Role))
             .Select(g => new MultiSearchRole(g.Key, g.Count()))
             .OrderByDescending(r => r.Games).ThenBy(r => r.Role, StringComparer.Ordinal).ToList();
         // Do not guess when players split roles evenly or the most common assignment is unknown.
@@ -105,16 +105,6 @@ public class MultiSearchService(
 
     private static double Kda(IEnumerable<RecentSoloGame> games) =>
         games.Sum(g => (long)g.Kills + g.Assists) / Math.Max(1d, games.Sum(g => (long)g.Deaths));
-
-    private static string NormalizeRole(string? value) => value?.Trim().ToUpperInvariant() switch
-    {
-        "SUPPORT" or "UTILITY" => "UTILITY",
-        "MID" or "MIDDLE" => "MIDDLE",
-        "BOT" or "BOTTOM" => "BOTTOM",
-        "TOP" => "TOP",
-        "JUNGLE" => "JUNGLE",
-        _ => "UNKNOWN"
-    };
 
     private static MultiSearchTeamAnalysis BuildTeamAnalysis(List<MultiSearchSummoner> summoners)
     {

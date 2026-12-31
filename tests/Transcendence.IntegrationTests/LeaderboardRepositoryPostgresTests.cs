@@ -58,6 +58,28 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
     }
 
     [Fact]
+    public async Task Champion_LeavesRankTieBreakingToServiceEvenWhenTheHighestTierLostAllGames()
+    {
+        var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();
+        var now = DateTime.UtcNow;
+        await using var db = NewDb();
+        for (var n = 0; n < 8; n++)
+        {
+            var player = AddSummoner(db, region, $"Tie{n}", "TEST", n == 7 ? "CHALLENGER" : "DIAMOND", 15, 10, 2, now);
+            AddGame(db, player, region, now, "BOTTOM", n != 7, 3, 2, 1);
+        }
+        var anonymous = AddSummoner(db, region, "Unknown", "TEST", "MASTER", 100, 20, 2, now);
+        anonymous.TagLine = null;
+        AddGame(db, anonymous, region, now, "BOTTOM", true, 10, 1, 9);
+        AddGame(db, anonymous, region, now, "BOTTOM", true, 10, 1, 9);
+        await db.SaveChangesAsync();
+
+        var candidates = await new LeaderboardRepository(db).GetChampionAsync(region, 420, 157, "BOTTOM", 1, 1);
+        candidates.Should().HaveCount(8);
+        candidates.Single(row => row.Tier == "CHALLENGER").ChampionWins.Should().Be(0);
+    }
+
+    [Fact]
     public async Task Regional_ExpandsOnlyWhenLegacyAliasesCrowdOutTheNextPlayer()
     {
         var region = $"T{Guid.NewGuid():N}"[..8].ToUpperInvariant();

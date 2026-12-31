@@ -324,6 +324,7 @@ Returns a public ranked leaderboard for one platform region. Query parameters:
 
 Regional boards use the latest queue observation and sort by tier, division, league points, wins, and losses. Champion boards use successful retained `GameComplete` matches without early surrender in the active season (UTC calendar year by default). They sort candidates by champion-game sample, ranked tier, division, league points, and champion win rate. Responses include the resolved platform region and queue, generation time, profile identity, current rank and record, plus champion games, wins, win rate, and KDA when champion filters are active.
 Champion-board region filtering uses the match's recorded platform region, so an account transfer does not move historical games between regional boards.
+Players tied on games at the cutoff participate in all ranking tie-breakers before the response limit is applied.
 
 - **Published champion analytics.** Tier lists and champion profiles default to the latest published patch for the selected queue. During rollover, an omitted `patch` can serve the previous published patch. The `patchSelection` object identifies the `activePatch`, `requestedPatch`, `effectivePatch`, and state.
 - An explicit `patch` stays pinned. An active patch awaiting its first rollup returns `200 OK` with `state: "Preparing"`, empty analytics, and no effective patch. An unknown or unpublished historical patch returns `state: "Unavailable"` and echoes the requested patch. A published patch with zero games for the selected filters stays `Ready`.

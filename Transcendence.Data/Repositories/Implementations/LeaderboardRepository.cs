@@ -88,50 +88,43 @@ public sealed class LeaderboardRepository(TranscendenceContext db) : ILeaderboar
         var startMs = season.StartMs;
         var endMs = season.EndExclusiveMs;
         var normalizedRole = string.IsNullOrWhiteSpace(role) ? null : role.Trim().ToUpperInvariant();
-        var candidateLimit = Math.Clamp(limit, 1, 100) * 4;
-
-        // Count possible games using the covering champion index. An early surrender can
-        // only reduce that count. Read the unique match/player row for potential qualifiers
-        // and recheck the minimum after exclusions, before ranking or limiting anyone.
-        // The exact GameComplete predicate also lets PostgreSQL use column statistics
-        // while the case-insensitive fallback retains older spellings.
+        var safeLimit = Math.Clamp(limit, 1, 100);
         var lane = normalizedRole ?? "";
+
+        // IX_MatchParticipants_ChampionLeaderboard covers the qualifying rows and all
+        // measures. Preserve every tie at the game-count boundary so the service can
+        // break ties by the latest rank, division, LP and win rate in that order.
         var aggregates = await db.Database.SqlQuery<ChampionCandidate>($"""
-            WITH picks AS (
-                SELECT p."SummonerId", p."MatchId", m."FetchedAt",
-                       count(*) OVER (PARTITION BY p."SummonerId") AS potential_games
+            WITH totals AS (
+                SELECT p."SummonerId", count(*)::int AS "Games",
+                       (count(*) FILTER (WHERE p."Win"))::int AS "Wins",
+                       sum(p."Kills") AS "Kills", sum(p."Deaths") AS "Deaths", sum(p."Assists") AS "Assists",
+                       max(m."FetchedAt") AS "UpdatedAtUtc"
                 FROM "MatchParticipants" p
                 JOIN "Matches" m ON m."Id" = p."MatchId"
                 WHERE p."ChampionId" = {championId}
                   AND ({lane} = '' OR p."TeamPosition" = {lane})
+                  AND p."GameEndedInEarlySurrender" IS NOT TRUE
                   AND m."Status" = {(int)FetchStatus.Success}
                   AND m."MatchDate" >= {startMs} AND m."MatchDate" < {endMs}
                   AND (m."EndOfGameResult" = 'GameComplete' OR upper(m."EndOfGameResult") = 'GAMECOMPLETE')
                   AND (m."QueueId" = {queueId} OR (m."QueueId" = 0 AND m."QueueType" = {queueId.ToString()}))
                   AND m."PlatformRegion" = {platformRegion}
-            ), totals AS (
-                SELECT e."SummonerId", count(*)::int AS "Games", (count(*) FILTER (WHERE a."Win"))::int AS "Wins",
-                       sum(a."Kills") AS "Kills", sum(a."Deaths") AS "Deaths", sum(a."Assists") AS "Assists",
-                       max(e."FetchedAt") AS "UpdatedAtUtc"
-                FROM picks e
-                CROSS JOIN LATERAL (
-                    SELECT p."Kills", p."Deaths", p."Assists", p."Win"
-                    FROM "MatchParticipants" p
-                    WHERE p."MatchId" = e."MatchId" AND p."SummonerId" = e."SummonerId"
-                      AND p."GameEndedInEarlySurrender" IS NOT TRUE
-                    LIMIT 1
-                ) a
-                WHERE e.potential_games >= {minimumGames}
-                GROUP BY e."SummonerId"
+                GROUP BY p."SummonerId"
                 HAVING count(*) >= {minimumGames}
+                ORDER BY "Games" DESC
             )
             SELECT t."SummonerId", s."GameName", s."TagLine", s."ProfileIconId",
                    t."Games", t."Wins", t."Kills", t."Deaths", t."Assists", t."UpdatedAtUtc"
             FROM totals t
-            JOIN "Summoners" s ON s."Id" = t."SummonerId"
-            WHERE s."GameName" IS NOT NULL AND s."TagLine" IS NOT NULL
-            ORDER BY t."Games" DESC, t."Wins" DESC, t."SummonerId"
-            LIMIT {candidateLimit}
+            CROSS JOIN LATERAL (
+                SELECT "GameName", "TagLine", "ProfileIconId"
+                FROM "Summoners"
+                WHERE "Id" = t."SummonerId" AND "GameName" IS NOT NULL AND "TagLine" IS NOT NULL
+                LIMIT 1
+            ) s
+            ORDER BY t."Games" DESC
+            FETCH FIRST {safeLimit} ROWS WITH TIES
             """).ToListAsync(ct);
 
         if (aggregates.Count == 0)

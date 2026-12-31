@@ -51,7 +51,7 @@ export function PerformanceIndicator({
       data-testid="performance-indicator"
     >
       <span>{label}</span>
-      <span className="opacity-75">{performance.score.toFixed(1)}</span>
+      <span className="font-bold tabular-nums">{performance.score.toFixed(1)}</span>
     </span>
   );
 }

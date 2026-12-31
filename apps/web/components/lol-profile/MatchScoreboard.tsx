@@ -143,7 +143,7 @@ function TeamObjectivesSummary({ team, side }: { team: MatchTeamObjectives | und
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className={`type-overline font-semibold ${side === "blue" ? "text-team-blue" : "text-team-red"}`}>
+      <span className={`type-overline font-semibold ${side === "blue" ? "text-info" : "text-danger"}`}>
         {side === "blue" ? "Blue" : "Red"}
       </span>
       {team?.firstBlood ? (

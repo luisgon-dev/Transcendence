@@ -4858,6 +4858,8 @@ export interface paths {
                     queueFamily?: string;
                     queueIds?: number[];
                     championId?: number;
+                    role?: string;
+                    sort?: string;
                 };
                 header?: never;
                 path: {
@@ -4876,6 +4878,15 @@ export interface paths {
                         "text/plain": components["schemas"]["RecentMatchSummaryDtoPagedResultDto"];
                         "application/json": components["schemas"]["RecentMatchSummaryDtoPagedResultDto"];
                         "text/json": components["schemas"]["RecentMatchSummaryDtoPagedResultDto"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
                     };
                 };
                 /** @description Too Many Requests */
@@ -7292,6 +7303,26 @@ export interface components {
             queueType: string;
             queueFamily: string;
         };
+        MatchHistoryTotals: {
+            /** Format: int32 */
+            wins: number;
+            /** Format: int32 */
+            losses: number;
+            /** Format: int32 */
+            earlyEnds: number;
+            /** Format: int64 */
+            kills: number;
+            /** Format: int64 */
+            deaths: number;
+            /** Format: int64 */
+            assists: number;
+            /** Format: int64 */
+            damageToChamps: number;
+            /** Format: int64 */
+            creepScore: number;
+            /** Format: int64 */
+            durationSeconds: number;
+        };
         MatchPerformanceSummary: {
             /** Format: double */
             score: number;
@@ -7795,6 +7826,7 @@ export interface components {
             runes: components["schemas"]["MatchRuneSummaryDto"];
             runesDetail: components["schemas"]["MatchRuneDetailDto"];
             performance: components["schemas"]["MatchPerformanceSummary"];
+            earlyEnd: boolean;
         };
         RecentMatchSummaryDtoPagedResultDto: {
             items: components["schemas"]["RecentMatchSummaryDto"][];
@@ -7807,6 +7839,7 @@ export interface components {
             /** Format: int32 */
             totalPages: number;
             facets?: components["schemas"]["MatchHistoryFacetsDto"] | null;
+            totals?: components["schemas"]["MatchHistoryTotals"] | null;
         };
         RecentPerformanceDto: {
             matchId: string;

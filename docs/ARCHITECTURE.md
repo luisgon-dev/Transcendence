@@ -865,6 +865,8 @@ one query per participant. Empty loadouts are cacheable; failed source reads nev
 partial entry. Rune patch, tree, selection index and style, and item slot/patch are retained;
 metadata fallback and the HTTP payload mapping remain in the match-history service.
 
+The match-history service applies the recorded role, queue and champion filters and the selected order in PostgreSQL before pagination. One aggregate over that filtered query provides the count and summary totals. Only the requested page needs loadout and team-impact enrichment. The recent-history v3 response key includes role and sort. Both recent and detail v3 responses preserve all seven inventory positions while continuing to use the existing raw loadout revision cache.
+
 PostgreSQL owns `MatchParticipant.LoadoutRevision`. The EF-generated migration adds a nullable
 column without a default/rewrite, and installs triggers atomically under a transaction-local
 five-second DDL lock timeout. A parent insert receives a fresh transaction token before its

@@ -17,7 +17,8 @@ public interface ISummonerMatchHistoryService
         IReadOnlyCollection<int>? queueIds,
         int? championId,
         bool includeFacets,
-        CancellationToken ct);
+        CancellationToken ct,
+        RecentMatchSelection selection = default);
 
     /// <summary>
     /// The date (Unix ms) of the summoner's newest stored match, or null when none is stored. Use this

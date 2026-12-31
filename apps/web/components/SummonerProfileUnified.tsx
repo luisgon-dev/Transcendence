@@ -77,6 +77,7 @@ export function SummonerProfileClient({
   initialError,
   initialPage = 1,
   initialQueue = "ALL",
+  initialRole = "ALL",
   initialExpandMatchId = null,
   initialSort = "DATE_DESC",
   initialChampion = "",
@@ -95,6 +96,7 @@ export function SummonerProfileClient({
   initialError: ApiErrorResponse | null;
   initialPage?: number;
   initialQueue?: string;
+  initialRole?: string;
   initialExpandMatchId?: string | null;
   initialSort?: string;
   initialChampion?: string;
@@ -129,6 +131,7 @@ export function SummonerProfileClient({
     championStatic: staticData.championStatic,
     initialPage,
     initialQueue,
+    initialRole,
     initialSort,
     initialChampion,
     initialExpandMatchId,
@@ -141,24 +144,26 @@ export function SummonerProfileClient({
     const params = new URLSearchParams();
     if (matches.page > 1) params.set("page", String(matches.page));
     if (matches.queue !== "ALL") params.set("queue", matches.queue);
+    if (matches.role !== "ALL") params.set("role", matches.role);
     if (matches.sort !== "DATE_DESC") params.set("sort", matches.sort.toLowerCase());
     if (matches.championFilter.trim()) params.set("champion", matches.championFilter.trim());
     if (matches.expandedMatchId) params.set("expandMatchId", matches.expandedMatchId);
     const next = params.toString();
-    window.history.replaceState(window.history.state, "", next ? `${pathname}?${next}` : pathname);
+    window.history.replaceState(window.history.state, "", `${pathname}${next ? `?${next}` : ""}${window.location.hash}`);
   }, [
     matches.championFilter,
     matches.expandedMatchId,
     matches.page,
     matches.queue,
+    matches.role,
     matches.sort,
     pathname
   ]);
 
-  const viewingSubset = matches.page > 1 || matches.queue !== "ALL" ||
+  const viewingSubset = matches.page > 1 || matches.queue !== "ALL" || matches.role !== "ALL" ||
     matches.sort !== "DATE_DESC" || Boolean(matches.championFilter.trim());
   const recentForm = useMemo(
-    () => [...(matches.history?.items ?? [])].sort((a, b) => b.matchDate - a.matchDate)
+    () => (matches.history?.items ?? []).filter((match) => !match.earlyEnd)
       .slice(0, RECENT_FORM_SLOTS).map((match) => match.win),
     [matches.history?.items]
   );
@@ -174,7 +179,7 @@ export function SummonerProfileClient({
     if (!lookup.profile?.flexRank) queues.push("Flex: Unranked");
     return queues;
   }, [lookup.profile]);
-  const dataAge = lookup.profile?.profileAge?.ageDescription ?? "updated recently";
+  const dataAge = lookup.profile?.profileAge?.ageDescription ?? "";
 
   return (
     <StaticDataProvider value={staticData}>
@@ -193,7 +198,8 @@ export function SummonerProfileClient({
           dataAge={dataAge}
           rankedEntries={rankedEntries}
           recentForm={recentForm}
-          historyLoaded={matches.history != null || Boolean(matches.historyError)}
+          historyLoaded={matches.history != null}
+          historyUnavailable={Boolean(matches.historyError || matches.championHint)}
           viewingSubset={viewingSubset}
           accepted={lookup.accepted}
           error={lookup.error}
@@ -275,6 +281,10 @@ export function SummonerProfileClient({
                 }}
                 filters={{
                   queue: matches.queue,
+                  role: matches.role,
+                  championHint: matches.championHint,
+                  onRoleChange: matches.setRole,
+                  onReset: matches.resetFilters,
                   championFilter: matches.championFilter,
                   sort: matches.sort,
                   queueOptions: matches.queueOptions,
@@ -290,6 +300,7 @@ export function SummonerProfileClient({
                   historyBusy: matches.historyBusy,
                   historyError: matches.historyError,
                   visibleMatches: matches.visibleMatches,
+                  onRetry: matches.retryHistory,
                   onPreviousPage: matches.previousPage,
                   onNextPage: matches.nextPage
                 }}

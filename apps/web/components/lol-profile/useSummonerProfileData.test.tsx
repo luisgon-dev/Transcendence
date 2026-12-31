@@ -177,7 +177,7 @@ describe("request-correlated summoner refresh", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { result, rerender } = renderHook(({ revision }) => useMatchHistory({
       summonerId: "summoner-id", championStatic: null, initialPage: 3,
-      initialQueue: "family:RANKED", initialSort: "KDA_DESC", initialChampion: "24",
+      initialQueue: "family:RANKED", initialRole: "BOTTOM", initialSort: "KDA_DESC", initialChampion: "24",
       initialExpandMatchId: null, initialHistory: null, refreshRevision: revision
     }), { initialProps: { revision: 0 } });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
@@ -187,7 +187,34 @@ describe("request-correlated summoner refresh", () => {
     expect(fetchMock.mock.calls[1][0]).toContain("page=3");
     expect(fetchMock.mock.calls[1][0]).toContain("championId=24");
     expect(fetchMock.mock.calls[1][0]).toContain("queueFamily=RANKED");
+    expect(fetchMock.mock.calls[1][0]).toContain("role=BOTTOM");
+    expect(fetchMock.mock.calls[1][0]).toContain("sort=KDA_DESC");
     expect(result.current.sort).toBe("KDA_DESC");
+  });
+
+  it("keeps old matches out of a new selection, even on failure, and supports retry", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(response({ items: [], page: 1, totalPages: 0, totalCount: 0, pageSize: 20 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useMatchHistory({
+      summonerId: "player", championStatic: { version: "16", champions: { "222": { name: "Jinx", id: "Jinx" } } },
+      initialPage: 1, initialQueue: "ALL", initialSort: "DATE_DESC", initialChampion: "",
+      initialExpandMatchId: null, initialHistory: {
+        items: [{ matchId: "A", championId: 1 } as MatchSummary], page: 1, pageSize: 20, totalCount: 1, totalPages: 1
+      }
+    }));
+    expect(result.current.visibleMatches).toHaveLength(1);
+    act(() => result.current.setChampionFilter("Jin"));
+    expect(result.current.championHint).toBeTruthy();
+    expect(result.current.visibleMatches).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    act(() => result.current.setChampionFilter("Jinx"));
+    expect(result.current.visibleMatches).toEqual([]);
+    await waitFor(() => expect(result.current.historyError).toBeTruthy());
+    expect(result.current.history).toBeNull();
+    act(() => result.current.retryHistory());
+    await waitFor(() => expect(result.current.history?.totalCount).toBe(0));
+    expect(fetchMock.mock.calls[1][0]).toContain("championId=222");
   });
 
   it("invalidates rank history after imports finish for the same summoner", async () => {

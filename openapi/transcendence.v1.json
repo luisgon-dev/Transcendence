@@ -6621,6 +6621,20 @@
               "type": "integer",
               "format": "int32"
             }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6640,6 +6654,16 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RecentMatchSummaryDtoPagedResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -13932,6 +13956,59 @@
         },
         "additionalProperties": false
       },
+      "MatchHistoryTotals": {
+        "required": [
+          "assists",
+          "creepScore",
+          "damageToChamps",
+          "deaths",
+          "durationSeconds",
+          "earlyEnds",
+          "kills",
+          "losses",
+          "wins"
+        ],
+        "type": "object",
+        "properties": {
+          "wins": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "losses": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "earlyEnds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kills": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deaths": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "assists": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "damageToChamps": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "creepScore": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "durationSeconds": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "MatchPerformanceSummary": {
         "required": [
           "csPerMin",
@@ -15520,6 +15597,7 @@
           "damageToChamps",
           "deaths",
           "durationSeconds",
+          "earlyEnd",
           "items",
           "kills",
           "matchDate",
@@ -15624,6 +15702,9 @@
                 "$ref": "#/components/schemas/MatchPerformanceSummary"
               }
             ]
+          },
+          "earlyEnd": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -15664,6 +15745,14 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/MatchHistoryFacetsDto"
+              }
+            ],
+            "nullable": true
+          },
+          "totals": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MatchHistoryTotals"
               }
             ],
             "nullable": true

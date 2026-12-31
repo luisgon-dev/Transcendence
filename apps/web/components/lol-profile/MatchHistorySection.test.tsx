@@ -64,6 +64,10 @@ function props(overrides: TestOverrides = {}): React.ComponentProps<typeof Match
     },
     filters: {
       queue: overrides.queue ?? "ALL",
+      role: "ALL",
+      championHint: null,
+      onRoleChange: vi.fn(),
+      onReset: vi.fn(),
       championFilter: "",
       sort: "DATE_DESC",
       queueOptions: [
@@ -82,6 +86,7 @@ function props(overrides: TestOverrides = {}): React.ComponentProps<typeof Match
       historyBusy: overrides.historyBusy ?? false,
       historyError: overrides.historyError ?? null,
       visibleMatches: overrides.visibleMatches ?? [],
+      onRetry: vi.fn(),
       onPreviousPage: vi.fn(),
       onNextPage: overrides.onNextPage ?? vi.fn()
     },
@@ -100,32 +105,51 @@ function props(overrides: TestOverrides = {}): React.ComponentProps<typeof Match
 describe("MatchHistorySection", () => {
   it("distinguishes loading, a genuinely empty history, and an empty filtered result", () => {
     const { rerender } = render(<MatchHistorySection {...props({ historyBusy: true })} />);
-    expect(screen.queryByText("No matches found for these filters. Try a different queue or champion.")).toBeNull();
+    expect(screen.getByText("Loading matches…")).toBeTruthy();
+    expect(screen.queryByText(/0 stored games/)).toBeNull();
+    expect(screen.queryByText("No matches found. Try another queue, lane or champion.")).toBeNull();
 
     rerender(<MatchHistorySection {...props()} />);
     expect(
-      screen.getByText("No ranked matches are on file. Refresh the profile to fetch recent games.")
+      screen.getByText("No matches are on file. Refresh the profile to fetch recent games.")
     ).toBeTruthy();
 
     rerender(<MatchHistorySection {...props({ queue: "RANKED_SOLO_DUO" })} />);
-    expect(screen.getByText("No matches found for these filters. Try a different queue or champion.")).toBeTruthy();
+    expect(screen.getByText("No matches found. Try another queue, lane or champion.")).toBeTruthy();
   });
 
-  it("renders errors and forwards pagination/filter actions", async () => {
+  it("offers a retry after failure without presenting an empty history", async () => {
     const user = userEvent.setup();
-    const onQueueChange = vi.fn();
-    const onNextPage = vi.fn();
-    render(
-      <MatchHistorySection
-        {...props({ historyError: "Match history is temporarily unavailable.", onQueueChange, onNextPage })}
-      />
-    );
-
+    const state = props({ historyError: "Match history is temporarily unavailable." });
+    render(<MatchHistorySection {...state} />);
     expect(screen.getByText("Match history is temporarily unavailable.")).toBeTruthy();
-    await user.click(screen.getByRole("radio", { name: "Solo/Duo" }));
-    expect(onQueueChange).toHaveBeenCalledWith("RANKED_SOLO_DUO");
+    expect(screen.queryByText(/No matches are on file/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry matches" }));
+    expect(state.pageState.onRetry).toHaveBeenCalledOnce();
+  });
+
+  it("shows filtered totals across pages and forwards pagination", async () => {
+    const user = userEvent.setup();
+    const state = props({ visibleMatches: [MATCH] });
+    state.pageState.history = {
+      items: [MATCH], page: 1, pageSize: 1, totalCount: 4, totalPages: 4,
+      totals: { wins: 2, losses: 1, earlyEnds: 1, kills: 12, assists: 13, deaths: 5,
+        damageToChamps: 60000, creepScore: 585, durationSeconds: 5400 }
+    };
+    render(<MatchHistorySection {...state} />);
+    expect(screen.getByText("66.7%")).toBeTruthy();
+    expect(screen.getByText("6.5")).toBeTruthy();
+    expect(screen.getByText("5.00")).toBeTruthy();
+    expect(screen.getByText(/1 early ending excluded/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(onNextPage).toHaveBeenCalledOnce();
+    expect(state.pageState.onNextPage).toHaveBeenCalledOnce();
+  });
+
+  it("flags early endings and omits the team award", () => {
+    render(<MatchHistorySection {...props({ visibleMatches: [{ ...MATCH, earlyEnd: true }] })} />);
+    expect(screen.getByText("EARLY END")).toBeTruthy();
+    expect(screen.queryByText("VICTORY")).toBeNull();
+    expect(screen.queryByText("MVP")).toBeNull();
   });
 
   it("groups champion loadout, items, core stats, and expansion in one snapshot", async () => {

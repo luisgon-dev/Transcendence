@@ -121,7 +121,9 @@ export function PerformanceCard({
     string,
     { games: number; wins: number; takedowns: number; deaths: number; champCounts: Map<number, number> }
   >();
-  for (const match of matches) {
+  const ranked = matches.filter(match => !match.earlyEnd && (match.queueId === 420 ||
+    (match.queueId === 0 && match.queueType === "420")));
+  for (const match of ranked) {
     const role = normalizeRoleKey(match.teamPosition);
     const bucket = buckets.get(role) ?? { games: 0, wins: 0, takedowns: 0, deaths: 0, champCounts: new Map() };
     bucket.games += 1;
@@ -159,7 +161,8 @@ export function PerformanceCard({
 
   const hasRoles = roleRows.length > 0;
   const hasAverages = overviewStats != null;
-  const recentForm = viewingSubset ? null : deriveRecentForm(matches);
+  const recentForm = viewingSubset ? null : deriveRecentForm(ranked);
+  const roleGames = roleRows.reduce((count, row) => count + row.games, 0);
   const coverageLabel = formatHistoryCoverage(fullHistory, overviewStats?.totalMatches, soloRank);
   if (!hasRoles && !hasAverages && !recentForm) return null;
 
@@ -182,7 +185,7 @@ export function PerformanceCard({
               <FormDirectionIcon tone={recentForm.tone} />
             </span>
             <div>
-              <p className="type-caption text-muted">Recent form</p>
+              <p className="type-caption text-muted">Recent Solo/Duo form</p>
               <p className="text-sm font-semibold text-fg">{recentForm.label}</p>
             </div>
           </div>
@@ -231,7 +234,7 @@ export function PerformanceCard({
               </svg>
               <span className="type-caption font-semibold text-fg/85">By role</span>
             </span>
-            <span className="type-caption text-muted">{formatGames(matches.length)} {plural(matches.length, "game")} on this page</span>
+            <span className="type-caption text-muted">{formatGames(roleGames)} Solo/Duo {plural(roleGames, "game")} on this page</span>
           </summary>
           <div className="mt-1 grid divide-y divide-border/70">
             {roleRows.map((row) => (

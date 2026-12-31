@@ -13,6 +13,7 @@ using Transcendence.Service.Core.Services.Analytics.Historical;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Diagnostics;
+using Transcendence.Service.Core.Services.Operations;
 
 namespace Transcendence.IntegrationTests;
 
@@ -117,6 +118,12 @@ public sealed partial class BuildLabRealPostgresTests
             var old = DateTime.UtcNow.AddHours(-2);
             await projected.ExecuteUpdateAsync(u => u.SetProperty(s => s.ComputedAtUtc, old));
             var itemPayload = await projected.Where(s => s.ScopeKey == itemId.ToString()).Select(s => s.Payload).SingleAsync();
+            var pressured = new ItemPurchaseSnapshots(db, reader, store, pressure: new SingleBatchPressureGate());
+            var attempt = () => pressured.RefreshAsync(patch, token);
+            (await attempt.Should().ThrowAsync<StorageMaintenanceDeferredException>())
+                .Which.Workload.Should().Be("item-timing-pressure");
+            (await projected.SingleAsync(s => s.ScopeKey == itemId.ToString())).Payload.Should().Be(itemPayload);
+            (await projected.CountAsync(s => s.ComputedAtUtc > old)).Should().Be(0);
             var participant = await db.MatchParticipants.IgnoreQueryFilters().FirstAsync(p => p.MatchId == matches[0]);
             var before = participant.ChampionId;
             var untouched = new ChampionBuildRefreshScope { Patch = patch, ChampionId = 998, Role = "TOP",

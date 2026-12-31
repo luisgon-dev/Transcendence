@@ -25,7 +25,8 @@ public sealed class BuildResourceSnapshotRefresher(
     IOptions<BuildResourceSnapshotOptions> optionsAccessor,
     ILogger<BuildResourceSnapshotRefresher> logger,
     IBuildResourceAnalyticsService? readCache = null,
-    IStorageMaintenanceSliceGate? storageGate = null) : IBuildResourceSnapshotRefresher
+    IStorageMaintenanceSliceGate? storageGate = null,
+    IAnalyticsPressureGate? pressure = null) : IBuildResourceSnapshotRefresher
 {
     internal const int EligibilityVersion = 1;
     private const int ParticipantChunkSize = 1_000;
@@ -52,6 +53,10 @@ public sealed class BuildResourceSnapshotRefresher(
 
         async Task<T> Slice<T>(string workload, Func<CancellationToken, Task<T>> work)
         {
+            // A storage lease protects backup and restore. Foreground traffic can also
+            // need the disk during a long replay, even while that lease is available.
+            if (pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Incremental, ct))
+                throw new StorageMaintenanceDeferredException("build-atlas-pressure");
             var remaining = Math.Clamp(options.MaxRunSeconds, 5, 1800) - elapsed.Elapsed.TotalSeconds;
             if (remaining <= 0) throw new StorageMaintenanceDeferredException("build-atlas-run-budget");
             return await StorageMaintenanceSlices.RunAsync(storageGate, workload, work, ct,
@@ -420,7 +425,7 @@ public sealed class BuildResourceSnapshotRefresher(
         IEnumerable<BuildResourcePopulationStat> populations,
         CancellationToken ct)
     {
-        if (readCache is null)
+        if (readCache is null || pressure != null && !await pressure.CanContinueAsync(AnalyticsProjectionMode.Backfill, ct))
             return;
 
         try

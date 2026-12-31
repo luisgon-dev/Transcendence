@@ -8,7 +8,9 @@ using Transcendence.Data.Models.LoL.Account;
 using Transcendence.Data.Models.LoL.Analytics;
 using Transcendence.Data.Models.LoL.Match;
 using Transcendence.Data.Models.LoL.Static;
+using Transcendence.Service.Core.Services.Analytics;
 using Transcendence.Service.Core.Services.Analytics.Implementations;
+using Transcendence.Service.Core.Services.Analytics.Interfaces;
 using Transcendence.Service.Core.Services.Analytics.Models;
 using Transcendence.Service.Core.Services.Operations;
 using Transcendence.Service.Core.Tests.Support;
@@ -18,6 +20,44 @@ namespace Transcendence.Service.Core.Tests;
 
 public sealed class BuildResourceSnapshotRefresherTests
 {
+    [Fact]
+    public async Task Pressure_can_stop_before_start_or_between_batches_and_resume_the_same_snapshot()
+    {
+        var pressure = new AtlasPressure();
+        await using var harness = await Harness.CreateAsync(matchBatchSize: 1, pressure: pressure);
+        harness.AddMatch("FIRST", win: false);
+        harness.AddMatch("NEXT", win: true);
+        await harness.Db.SaveChangesAsync();
+
+        Task<BuildResourceSnapshotRefreshResult> Refresh() =>
+            harness.Refresher.RefreshAsync(Harness.PatchVersion, false, CancellationToken.None);
+
+        (await Refresh()).Deferred.Should().BeTrue();
+        (await harness.Db.BuildResourceSnapshots.CountAsync()).Should().Be(0);
+        pressure.Budget = 3; // manifest, initial counts, one committed match
+        var partial = await Refresh();
+        partial.Deferred.Should().BeTrue();
+        partial.ProcessedMatchCount.Should().Be(1);
+        (await harness.Db.BuildResourceProcessedMatches.CountAsync()).Should().Be(1);
+        (await harness.Db.BuildResourceSnapshots.AsNoTracking().SingleAsync()).IsActive.Should().BeFalse();
+
+        pressure.Budget = int.MaxValue;
+        var finished = await Refresh();
+        finished.Deferred.Should().BeFalse();
+        finished.SnapshotId.Should().Be(partial.SnapshotId);
+        (await harness.Db.BuildResourceProcessedMatches.CountAsync()).Should().Be(2);
+        (await harness.Db.BuildResourceStats.AsNoTracking().ToListAsync())
+            .Should().HaveCount(2).And.OnlyContain(row => row.Games == 2 && row.Wins == 1);
+        (await harness.Db.BuildResourceSnapshots.AsNoTracking().SingleAsync()).IsActive.Should().BeTrue();
+    }
+
+    private sealed class AtlasPressure : IAnalyticsPressureGate
+    {
+        public int Budget { get; set; }
+        public ValueTask<bool> CanContinueAsync(AnalyticsProjectionMode mode, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Budget-- > 0);
+    }
+
     [Fact]
     public async Task Durable_rebuild_resumes_counts_and_keeps_previous_generation_visible_during_deferral()
     {
@@ -329,7 +369,8 @@ public sealed class BuildResourceSnapshotRefresherTests
         public SqliteCompatibleTranscendenceContext Db { get; }
         public BuildResourceSnapshotRefresher Refresher { get; }
 
-        public static async Task<Harness> CreateAsync(int matchBatchSize = 50, IStorageMaintenanceSliceGate? gate = null)
+        public static async Task<Harness> CreateAsync(int matchBatchSize = 50, IStorageMaintenanceSliceGate? gate = null,
+            IAnalyticsPressureGate? pressure = null)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -374,7 +415,7 @@ public sealed class BuildResourceSnapshotRefresherTests
                     MatchBatchSize = matchBatchSize,
                     CommandTimeoutSeconds = 30
                 }),
-                NullLogger<BuildResourceSnapshotRefresher>.Instance, storageGate: gate);
+                NullLogger<BuildResourceSnapshotRefresher>.Instance, storageGate: gate, pressure: pressure);
             return new Harness(connection, db, refresher);
         }
 

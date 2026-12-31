@@ -1,9 +1,9 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MatchScoreboard } from "./MatchScoreboard";
 import { TooltipProvider } from "@/components/ui/Tooltip";
-import type { MatchDetail, MatchParticipant } from "./shared";
+import type { MatchDetail, MatchParticipant, TimelineFrame } from "./shared";
 
 function participant(overrides: Partial<MatchParticipant>): MatchParticipant {
   return {
@@ -90,7 +90,69 @@ const DETAIL: MatchDetail = {
   objectives: []
 };
 
+const observations = [
+  { minuteMark: 2, frameTimestampMs: 60_012, blueGold: 500, redGold: 500, blueXp: 100, redXp: 110 },
+  { minuteMark: 4, frameTimestampMs: 180_128, blueGold: 3000, redGold: 1800, blueXp: 1200, redXp: 1200 },
+  { minuteMark: 5, frameTimestampMs: 240_100, blueGold: 3400, redGold: 2300, blueXp: 1240, redXp: 1400 }
+];
+
+function view(detail = DETAIL) {
+  return (
+    <TooltipProvider>
+      <MatchScoreboard detail={detail} summonerId="player" region="na" gameName="Kronic" tagLine="NA1" />
+    </TooltipProvider>
+  );
+}
+
+function timelineResponse(frames: TimelineFrame[] = observations, matchId = DETAIL.matchId) {
+  return Response.json({ matchId, duration: DETAIL.duration, frames });
+}
+
 describe("MatchScoreboard", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("inspects both teams at real observation times, including ties, metric changes and the largest swing", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(timelineResponse([
+      observations[2], observations[1], observations[0], observations[1],
+      { ...observations[0], blueXp: -1, frameTimestampMs: 900_000 },
+      { ...observations[1], frameTimestampMs: 1_900_000 }
+    ])));
+    render(view());
+    const slider = await screen.findByRole("slider", { name: "Inspect team lead" });
+    expect(slider.getAttribute("max")).toBe("2");
+    expect(slider.getAttribute("aria-valuetext")).toBe("4:00, Blue +1,100 gold, Blue 3,400, Red 2,300");
+    fireEvent.click(screen.getByRole("button", { name: /Largest swing · 1:00–3:00/ }));
+    expect(slider.getAttribute("aria-valuetext")).toContain("3:00, Blue +1,200 gold");
+    fireEvent.click(screen.getByRole("radio", { name: "XP" }));
+    expect(slider.getAttribute("aria-valuetext")).toBe("3:00, Even, Blue 1,200, Red 1,200");
+    fireEvent.change(slider, { target: { value: 2 } });
+    expect(slider.getAttribute("aria-valuetext")).toContain("4:00, Red +160 XP");
+  });
+
+  it("rejects mismatched results, supports retry and distinguishes a missing capture", async () => {
+    const request = vi.fn().mockResolvedValueOnce(timelineResponse(observations, "other"))
+      .mockResolvedValueOnce(timelineResponse([]));
+    vi.stubGlobal("fetch", request);
+    render(view());
+    fireEvent.click(await screen.findByRole("button", { name: "Retry timeline" }));
+    expect(await screen.findByText("No complete team snapshots for this game.")).toBeTruthy();
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides the old match immediately, aborts stale work and does not draw a curve through one point", async () => {
+    const request = vi.fn().mockResolvedValueOnce(timelineResponse())
+      .mockResolvedValueOnce(timelineResponse([{ ...observations[0], frameTimestampMs: undefined }], "next"));
+    vi.stubGlobal("fetch", request);
+    const { rerender } = render(view());
+    await screen.findByRole("slider");
+    rerender(view({ ...DETAIL, matchId: "next" }));
+    expect(request.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(await screen.findByText("One recorded snapshot")).toBeTruthy();
+    expect(screen.getByText("at 2:00")).toBeTruthy();
+  });
+
   it("always renders the detailed scoreboard without a density choice", () => {
     render(
       <TooltipProvider>

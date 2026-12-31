@@ -216,7 +216,7 @@ public class SummonerStatsController(
     }
 
     /// <summary>
-    ///     Gets the per-minute team gold/xp timeline for a match (the gold/xp-diff curve).
+    ///     Gets complete 5v5 team gold and XP at the available observation times.
     /// </summary>
     [HttpGet("matches/{matchId}/timeline")]
     [ProducesResponseType(typeof(MatchTimelineDto), StatusCodes.Status200OK)]

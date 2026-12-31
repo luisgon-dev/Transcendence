@@ -6,7 +6,8 @@ import Image from "next/image";
 import { ParticipantRuneCard } from "@/components/lol-profile/ParticipantRuneCard";
 import { ScoreboardTeamTable } from "@/components/lol-profile/ScoreboardTeamTable";
 import { useStaticData } from "@/components/lol-profile/StaticDataContext";
-import { GoldDiffChart } from "@/components/lol-profile/GoldDiffChart";
+import { MatchLeadChart } from "@/components/lol-profile/MatchLeadChart";
+import { recordedTimeline } from "@/lib/matchTimeline";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { cn } from "@/lib/cn";
 import { plural } from "@/lib/format";
@@ -17,6 +18,7 @@ import { buildLolPublicSummonerMatchTimelinePath } from "@/lib/lolPublicApi";
 
 import {
   buildAlignedParticipantRows,
+  isCurrentProfilePlayer,
   matchKdaRatio,
   participantDisplayName,
   type MatchDetail,
@@ -183,29 +185,29 @@ export function MatchScoreboard({
   tagLine: string;
 }) {
   const [tab, setTab] = useState<ScoreboardTab>("overview");
-  const [timeline, setTimeline] = useState<MatchTimeline | null>(null);
+  const [result, setResult] = useState<{ url: string; timeline: MatchTimeline | null }>();
+  const [attempt, setAttempt] = useState(0);
+  const matchId = detail.matchId;
+  const url = summonerId && matchId ? buildLolPublicSummonerMatchTimelinePath(summonerId, matchId) : "";
+  const timeline = result?.url === url ? result.timeline : undefined;
 
-  // Lazy-load the gold/xp-diff curve once the scoreboard mounts (i.e. the match is expanded).
-  // Optional decoration — only present for matches with ingested timeline frames.
   useEffect(() => {
-    if (!summonerId || !detail.matchId) return;
-    let cancelled = false;
+    if (!url) return;
+    const controller = new AbortController();
     (async () => {
       try {
-        const res = await fetch(buildLolPublicSummonerMatchTimelinePath(summonerId, detail.matchId), { cache: "no-store" });
-        if (!res.ok || cancelled) return;
-        const json = (await res.json().catch(() => null)) as MatchTimeline | null;
-        if (!cancelled && json && Array.isArray(json.frames)) setTimeline(json);
+        const res = await fetch(url, { cache: "no-store", signal: controller.signal });
+        const data = res.ok ? recordedTimeline(await res.json(), matchId) : null;
+        if (!controller.signal.aborted) setResult({ url, timeline: data });
       } catch {
-        // Timeline curve is optional — ignore fetch errors.
+        if (!controller.signal.aborted) setResult({ url, timeline: null });
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [summonerId, detail.matchId]);
+    return () => controller.abort();
+  }, [url, matchId, attempt]);
 
   const participants = detail.participants ?? [];
+  const profileTeam = participants.find(p => isCurrentProfilePlayer(p, gameName, tagLine))?.teamId;
   const blue = participants.filter((p) => p.teamId === 100);
   const red = participants.filter((p) => p.teamId === 200);
   const blueBans = detail.bans?.find((b) => b.teamId === 100)?.bannedChampionIds ?? [];
@@ -235,11 +237,20 @@ export function MatchScoreboard({
           {detail.objectives && detail.objectives.length > 0 ? (
             <ObjectivesStrip objectives={detail.objectives} />
           ) : null}
-          {timeline && timeline.frames.length >= 2 ? (
-            <div className="surface-subtle grid gap-1.5 rounded-control px-3 py-2.5">
-              <p className="type-overline text-muted">Gold lead</p>
-              <GoldDiffChart frames={timeline.frames} />
+          {timeline?.frames.length ? (
+            <MatchLeadChart key={matchId} frames={timeline.frames} profileTeam={profileTeam} />
+          ) : timeline === null ? (
+            <div className="flex flex-wrap items-center gap-x-3 text-sm text-muted">
+              Couldn&apos;t load the team timeline.
+              <button type="button" className="min-h-11 font-semibold text-primary hover:underline"
+                onClick={() => { setResult(undefined); setAttempt(value => value + 1); }}>
+                Retry timeline
+              </button>
             </div>
+          ) : url ? (
+            <p className="text-xs text-muted" role="status">
+              {timeline ? "No complete team snapshots for this game." : "Loading team timeline…"}
+            </p>
           ) : null}
           <ScoreboardTeamTable
             participants={blue}

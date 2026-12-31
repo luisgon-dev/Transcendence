@@ -16,10 +16,49 @@ public sealed class ForegroundLatencyTrackerTests
         var sample = tracker.Drain(now);
         sample.ObservedAtUtc.Should().Be(now);
         sample.Samples.Should().Be(100);
-        sample.P95Milliseconds.Should().Be(200);
+        sample.P95Milliseconds.Should().Be(101);
         for (var interval = 1; interval <= 3; interval++)
             tracker.Drain(now.AddSeconds(interval * 15)).Samples.Should().Be(100);
         tracker.Drain(now.AddMinutes(1)).Samples.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(751, 751)]
+    [InlineData(999.999, 999)]
+    [InlineData(1000, 1000)]
+    [InlineData(1501, 1501)]
+    [InlineData(2499.999, 2499)]
+    [InlineData(2500, 2500)]
+    [InlineData(90000, 60000)]
+    public void Histogram_does_not_round_up_across_pressure_limits(double elapsed, int expected)
+    {
+        var tracker = new ForegroundLatencyTracker();
+        tracker.Record(TimeSpan.FromMilliseconds(elapsed));
+        tracker.Drain(DateTimeOffset.UtcNow).P95Milliseconds.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Rolling_percentiles_match_the_last_four_intervals_including_empty_and_expired_slots()
+    {
+        var tracker = new ForegroundLatencyTracker();
+        var now = DateTimeOffset.UtcNow;
+        var random = new Random(121);
+        List<(DateTimeOffset At, int[] Samples)> intervals = [];
+        for (var tick = 0; tick < 60; tick++)
+        {
+            now = now.AddSeconds(tick % 5 == 0 ? 32 : 11);
+            var values = Enumerable.Range(0, random.Next(0, 21)).Select(_ => random.Next(0, 60_001)).ToArray();
+            foreach (var value in values) tracker.Record(TimeSpan.FromMilliseconds(value));
+            intervals.Add((now, values));
+
+            var expected = intervals.TakeLast(4).Where(x => now - x.At < TimeSpan.FromMinutes(1))
+                .SelectMany(x => x.Samples).Order().ToArray();
+            var result = tracker.Drain(now);
+            result.Samples.Should().Be(expected.Length);
+            var rank = (int)Math.Ceiling(expected.Length * 0.95);
+            result.P95Milliseconds.Should().Be(rank == 0 ? 0 : expected[rank - 1]);
+        }
     }
 
     [Fact]

@@ -59,9 +59,13 @@ public sealed class LeaderboardRepositoryPostgresTests(PostgresIntegrationFixtur
         await using var db = NewDb();
         await using var transaction = await db.Database.BeginTransactionAsync();
         await db.RankedSeasons.ExecuteDeleteAsync();
-        var firstDay = new DateTime(now.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        // Season 2026 runs through Jan 6, 2027, so resolve the active fallback window rather than
+        // assuming Jan 1 of now.Year is always the season start.
+        var active = await RankedSeasonResolver.GetActiveSeasonAsync(db, now, default, region);
+        var seasonStart = active.StartUtc;
+        var nextBoundary = active.EndUtc ?? new DateTime(now.Year + 1, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var player = AddSummoner(db, region, "Champ", "TEST", "DIAMOND", 99, 25, 20, now);
-        foreach (var date in new[] { firstDay.AddMilliseconds(-1), firstDay, firstDay.AddYears(1), now, now })
+        foreach (var date in new[] { seasonStart.AddMilliseconds(-1), seasonStart, nextBoundary, now, now })
             AddGame(db, player, region, date, "MIDDLE", true, 1, 2, 3);
         var games = db.MatchParticipants.Local.ToList();
         games[1].Match.EndOfGameResult = "gamecomplete";

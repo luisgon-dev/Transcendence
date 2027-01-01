@@ -37,6 +37,7 @@ import {
   type BuildLabState,
 } from "@/lib/buildLab";
 import { cn } from "@/lib/cn";
+import { buildRiotItemSet, riotItemSetFilename } from "@/lib/riotItemSet";
 import { roleDisplayLabel } from "@/lib/roles";
 import {
   championIconUrl
@@ -367,6 +368,22 @@ export function BuildLab({
           <RecommendedBuild
             summary={response.summary}
             lookups={lookups}
+            exportItemSet={(() => {
+              const title = [
+                `${championName}${state.role ? ` · ${roleDisplayLabel(state.role)}` : ""}`,
+                coverage?.includedPatches.length
+                  ? (pooled ? `Patches ${coverage.includedPatches.join(", ")}` : `Patch ${coverage.includedPatches[0]}`)
+                  : ""
+              ].filter(Boolean).join(" · ");
+              const itemSet = buildRiotItemSet({
+                championId,
+                title,
+                starterIds: response.summary.starter?.actionIds,
+                bootsIds: response.summary.boots?.actionIds,
+                coreIds: response.summary.items.flatMap((item) => item.actionIds)
+              });
+              return itemSet ? { itemSet, filename: riotItemSetFilename(championName, championId, state.role) } : null;
+            })()}
             onFollow={() => {
               const summary = response.summary!;
               updateState({
@@ -387,6 +404,23 @@ export function BuildLab({
         <BuildSummary
           state={state}
           lookups={lookups}
+          exportItemSet={(() => {
+            if (state.section !== "items") return null;
+            const title = [
+              `${championName}${state.role ? ` · ${roleDisplayLabel(state.role)}` : ""} · Build Lab`,
+              coverage?.includedPatches.length
+                ? (pooled ? `Patches ${coverage.includedPatches.join(", ")}` : `Patch ${coverage.includedPatches[0]}`)
+                : ""
+            ].filter(Boolean).join(" · ");
+            const itemSet = buildRiotItemSet({
+              championId,
+              title,
+              starterIds: state.starter,
+              bootsIds: state.boots ? [state.boots] : null,
+              coreIds: state.itemPath
+            });
+            return itemSet ? { itemSet, filename: riotItemSetFilename(championName, championId, state.role) } : null;
+          })()}
           onUndo={() => updateState(undoLastBuildLabSelection(state))}
           onClear={() => updateState(clearBuildLabSelection(state))}
         />

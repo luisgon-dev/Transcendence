@@ -3,7 +3,9 @@
 import Image from "next/image";
 import { useState } from "react";
 import { AbilityPill } from "@/components/ui/AbilityPill";
+import { ExportItemSet } from "@/components/ExportItemSet";
 import { Button } from "@/components/ui/Button";
+import type { RiotItemSet } from "@/lib/riotItemSet";
 import { DataBar } from "@/components/ui/DataBar";
 import { abilityLetter, buildLabRegionLabel, formatCompactCount, formatLift, formatPercent, isTerminalBuildLabFamily, liftToneClass,
   type BuildLabSection, type BuildLabStage, type BuildLabOption, type BuildLabResponse, type BuildLabSummary, type BuildLabState } from "@/lib/buildLab";
@@ -123,11 +125,13 @@ function Icons({
 export function RecommendedBuild({
   summary,
   lookups,
-  onFollow
+  onFollow,
+  exportItemSet
 }: {
   summary: BuildLabSummary;
   lookups: Lookups;
   onFollow: () => void;
+  exportItemSet?: { itemSet: RiotItemSet; filename: string } | null;
 }) {
   const pieces: { label: string; option: BuildLabOption; section: BuildLabSection; ids: number[] }[] = [];
   if (summary.starter) pieces.push({ label: "Start", option: summary.starter, section: "items", ids: summary.starter.actionIds });
@@ -145,11 +149,14 @@ export function RecommendedBuild({
 
   return (
     <section aria-labelledby="recommended-build" className="border-b border-border/50 px-4 py-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <h2 id="recommended-build" className="type-section">Recommended build</h2>
-        <Button size="sm" variant="outline" onClick={onFollow}>
-          Follow this build
-        </Button>
+        <div className="flex flex-wrap items-start gap-2">
+          {exportItemSet ? <ExportItemSet itemSet={exportItemSet.itemSet} filename={exportItemSet.filename} /> : null}
+          <Button size="sm" variant="outline" onClick={onFollow}>
+            Follow this build
+          </Button>
+        </div>
       </div>
       <p className="mt-1 text-xs text-muted">
         Core items follow the previous purchases. Other choices are counted separately.
@@ -189,12 +196,14 @@ export function BuildSummary({
   state,
   lookups,
   onUndo,
-  onClear
+  onClear,
+  exportItemSet
 }: {
   state: BuildLabState;
   lookups: Lookups;
   onUndo: () => void;
   onClear: () => void;
+  exportItemSet?: { itemSet: RiotItemSet; filename: string } | null;
 }) {
   const groups: { label: string; ids: number[] }[] = [];
   if (state.section === "items") {
@@ -225,12 +234,15 @@ export function BuildSummary({
           {group.ids.length === 1 ? entityName(group.ids[0], state.section, lookups) : null}
         </span>
       ))}
-      <Button size="sm" variant="ghost" className="ml-auto" onClick={onUndo}>
-        Undo
-      </Button>
-      <Button size="sm" variant="ghost" onClick={onClear}>
-        Clear
-      </Button>
+      <div className="ml-auto flex flex-wrap items-start gap-2">
+        {exportItemSet ? <ExportItemSet itemSet={exportItemSet.itemSet} filename={exportItemSet.filename} /> : null}
+        <Button size="sm" variant="ghost" onClick={onUndo}>
+          Undo
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onClear}>
+          Clear
+        </Button>
+      </div>
     </div>
   );
 }

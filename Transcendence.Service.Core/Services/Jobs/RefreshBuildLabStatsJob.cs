@@ -25,14 +25,37 @@ public sealed class RefreshBuildLabStatsJob(
     BuildLabTelemetry telemetry,
     ILogger<RefreshBuildLabStatsJob> logger,
     IBackgroundJobClient jobs,
-    AnalyticsProjectionTelemetry? projectionTelemetry = null)
+    AnalyticsProjectionTelemetry? projectionTelemetry = null,
+    Transcendence.Service.Core.Services.Analytics.Implementations.BuildLabGlobalSnapshots? globalSnapshots = null)
 {
     private const string ExecutionLockResource = "transcendence:build-lab-refresh";
 
     [Queue(HangfireQueues.AnalyticsBuildLab)]
     [AutomaticRetry(Attempts = 0)]
     [CoalesceAnalyticsRun]
-    public Task ExecuteAsync(CancellationToken ct) => ExecuteModeAsync(AnalyticsProjectionMode.Incremental, ct);
+    public async Task ExecuteAsync(CancellationToken ct)
+    {
+        await ExecuteModeAsync(AnalyticsProjectionMode.Incremental, ct);
+        if (globalSnapshots == null || !options.Value.Enabled || ct.IsCancellationRequested)
+            return;
+
+        // Refresh global Build Lab snapshots after releasing the counting advisory lock so
+        // prewarming popular champions never delays incremental or backfill counting.
+        try
+        {
+            var refreshed = await globalSnapshots.RefreshAsync(ct);
+            if (refreshed > 0)
+                logger.LogInformation("Refreshed {Count} global Build Lab snapshots.", refreshed);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            logger.LogWarning(error, "Global Build Lab snapshot refresh failed; previous snapshots remain intact.");
+        }
+    }
 
     [Queue(HangfireQueues.AnalyticsBuildLab)]
     [AutomaticRetry(Attempts = 0)]

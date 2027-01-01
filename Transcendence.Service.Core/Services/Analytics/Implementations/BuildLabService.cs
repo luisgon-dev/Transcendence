@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Options;
@@ -114,9 +115,81 @@ public sealed class BuildLabService(
             normalized = normalized with { Role = role };
         }
         var response = await GetAsync(normalized, coverage, ct, includeSummary);
-        return includeSummary && response.Available
+        return includeSummary && response.Available && response.Summary == null
             ? response with { Summary = await SummaryAsync(normalized, coverage, ct) }
             : response;
+    }
+
+    internal Task<BuildLabCoverageDto> ComputeDefaultCoverageAsync(CancellationToken ct) =>
+        CoverageAsync(requestedPatch: null, ct);
+
+    internal async Task<BuildLabGlobalSnapshot?> ComputeGlobalSnapshotAsync(
+        int championId, string role, BuildLabCoverageDto coverage, CancellationToken ct)
+    {
+        if (coverage.IncludedPatches.Count == 0)
+            return null;
+
+        var normalized = Normalize(new BuildLabQuery(
+            championId, role, null, null, null, "ITEMS", "SUPPORTED", [], []));
+        var opening = await ComputeStagesAsync(normalized, coverage, OpeningCells, recommendation: true, ct);
+        var starter = Best(opening, BuildLabFamily.Starter, stage: 0);
+        var boots = Best(opening, BuildLabFamily.Boots, stage: 1);
+        var path = new List<BuildLabOptionDto>();
+        var step = opening;
+        while (path.Count < SummaryItemDepth &&
+               Best(step, BuildLabFamily.Item, stage: path.Count + 1) is { } next)
+        {
+            path.Add(next);
+            if (path.Count == SummaryItemDepth)
+                break;
+            var nextQuery = normalized with { ItemPath = path.Select(item => item.ActionIds[0]).ToArray() };
+            step = await ComputeStagesAsync(nextQuery, coverage, RequestedCells(nextQuery, nextQuery.ItemPath), recommendation: true, ct);
+        }
+
+        var summary = new BuildLabSummaryDto(
+            starter,
+            path,
+            boots,
+            Best(opening, BuildLabFamily.RunePage, stage: 0),
+            Best(opening, BuildLabFamily.Spells, stage: 0),
+            Best(opening, BuildLabFamily.Skills, stage: 0));
+        var hasData = opening.Any(stage => stage.Options.Count > 0) ||
+                      summary.Items.Count > 0 || summary.RunePage != null || summary.SpellPair != null;
+        return hasData ? new BuildLabGlobalSnapshot(coverage, opening, summary) : null;
+    }
+
+    private async Task<BuildLabGlobalSnapshot?> ReadGlobalSnapshotAsync(
+        int championId, string role, BuildLabCoverageDto coverage, CancellationToken ct)
+    {
+        if (coverage.IncludedPatches.Count == 0)
+            return null;
+
+        var headPatch = coverage.IncludedPatches[0];
+        var scopeKey = BuildLabGlobalSnapshots.ScopeKey(championId, role);
+        var cacheKey = $"analytics:build-lab:global-snapshot:v1:{headPatch}:{scopeKey}";
+        var payload = await cache.GetOrCreateAsync(
+            cacheKey,
+            async cancel =>
+            {
+                var cutoff = DateTime.UtcNow - BuildLabGlobalSnapshots.MaxAge;
+                return await context.AnalyticsResponseSnapshots.AsNoTracking()
+                    .Where(row => row.Feature == BuildLabGlobalSnapshots.Feature &&
+                                  row.ScopeKey == scopeKey &&
+                                  row.Patch == headPatch &&
+                                  row.ComputedAtUtc >= cutoff)
+                    .Select(row => row.Payload)
+                    .FirstOrDefaultAsync(cancel);
+            },
+            ResponseCacheOptions,
+            tags: [$"build-lab:{headPatch}:{championId}:{role}", "analytics", "analytics:build-lab"],
+            cancellationToken: ct);
+        if (string.IsNullOrEmpty(payload))
+            return null;
+
+        var snapshot = JsonSerializer.Deserialize<BuildLabGlobalSnapshot>(payload, BuildLabGlobalSnapshots.SerializerOptions);
+        return snapshot != null && snapshot.Coverage.IncludedPatches.SequenceEqual(coverage.IncludedPatches)
+            ? snapshot
+            : null;
     }
 
     private async Task<string?> MostPlayedRoleAsync(
@@ -195,6 +268,17 @@ public sealed class BuildLabService(
         }
 
         var coverage = await CoverageAsync(normalized.Patch, ct);
+        if (normalized.Patch == null && normalized.OpponentChampionId == null && normalized.Region == null &&
+            await ReadGlobalSnapshotAsync(normalized.ChampionId, normalized.Role!, coverage, ct) is { } snapshot)
+        {
+            var snapshotAvailable = snapshot.Summary.Items.Count > 0 ||
+                                    snapshot.Summary.RunePage != null || snapshot.Summary.SpellPair != null;
+            return new ChampionRecommendationSummary(
+                snapshotAvailable,
+                snapshot.Coverage,
+                snapshotAvailable ? snapshot.Summary : null,
+                snapshotAvailable ? null : "Not enough games have been counted for this champion and role yet.");
+        }
         var summary = await SummaryAsync(normalized, coverage, ct);
         var available = summary.Items.Count > 0 || summary.RunePage != null || summary.SpellPair != null;
         return new ChampionRecommendationSummary(
@@ -262,6 +346,22 @@ public sealed class BuildLabService(
         // Cache the estimated stages together, then select the requested section.
         // A draft-only read stays narrow and later purchases retain their own paths.
         var shared = includeSummary && path.Count == 0 && query.Mode == "SUPPORTED";
+        if (shared && query.Patch == null && query.OpponentChampionId == null && query.Region == null &&
+            await ReadGlobalSnapshotAsync(query.ChampionId, query.Role!, coverage, ct) is { } snapshot)
+        {
+            var selected = snapshot.OpeningStages
+                .Where(stage => requested.Any(cell => FamilyName(cell.Family) == stage.Family))
+                .ToArray();
+            var hasStages = selected.Any(stage => stage.Options.Count > 0);
+            return new BuildLabResponse(
+                hasStages,
+                Context(query),
+                snapshot.Coverage,
+                path,
+                selected,
+                hasStages ? null : "Not enough games have been counted for this champion and role yet.",
+                snapshot.Summary);
+        }
         var cacheKey = string.Join(':',
             $"analytics:build-lab:v5:{UseFacts}",
             query.ChampionId, query.Role, query.OpponentChampionId ?? 0, query.Region ?? "ALL",
@@ -572,9 +672,12 @@ public sealed class BuildLabService(
             tags: ["analytics", "analytics:build-lab"],
             cancellationToken: ct);
 
-    private static BuildLabOptionDto? Best(BuildLabResponse response, BuildLabFamily family, int stage)
+    private static BuildLabOptionDto? Best(BuildLabResponse response, BuildLabFamily family, int stage) =>
+        Best(response.Stages, family, stage);
+
+    private static BuildLabOptionDto? Best(IReadOnlyList<BuildLabStageDto> stages, BuildLabFamily family, int stage)
     {
-        var decision = response.Stages
+        var decision = stages
             .FirstOrDefault(candidate => candidate.Family == FamilyName(family) && candidate.Stage == stage);
         if (decision == null || BuildLabEstimator.Recommend(decision.Options) is not { } choice)
             return null;

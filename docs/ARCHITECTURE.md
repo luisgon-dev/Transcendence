@@ -1076,7 +1076,13 @@ Readers see each committed batch immediately. Compaction preserves the same tota
    Pregame decisions use 2. A missing measured lead gets its own bucket (5). Previously published
    counts retain the old requested-minute assignment and middle-bucket fallback until recaptured.
 4. **Serve.** `BuildLabService` chooses which counts answer a request and `BuildLabEstimator` (pure
-   arithmetic) turns them into rates; the contract is in `docs/API.md` → *Build Lab*.
+   arithmetic) turns them into rates; the contract is in `docs/API.md` → *Build Lab*. After
+   releasing the counting advisory lock on incremental ticks, `BuildLabGlobalSnapshots` refreshes
+   up to two global default `SUPPORTED` opening and summary snapshots (`build-lab-global-v1` in
+   `AnalyticsResponseSnapshots`, missing highest-game roles first, cooling down failed scopes for
+   15 minutes). Reads still verify the serving ClickHouse inventory and exact `IncludedPatches`
+   before reusing a snapshot (max age 6 hours) and fall back to columnar live reads for explicit
+   patches, regions, opponents, modes, or locked paths.
 
 **Eligibility.** Ranked Solo/Duo (queue 420), `Match.Status` Success, duration ≥ 300s, and a
 timeline fetched at `SchemaVersion >= 2`. A match with any early-surrender participant is ledgered but
